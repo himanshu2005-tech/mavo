@@ -1,12 +1,14 @@
-import { LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Check, LoaderCircle, X } from "lucide-react";
+import { actionName } from "../lib/plainWords";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { ActionRequest, RunApproval } from "../types";
 import { titles as actionTitles } from "./GoogleActionsPanel";
+import { MailCard, letterOf, type MailLetter } from "./MailCard";
 
 /** A change waiting for the person's OK, as it is answered: a held command or script (run by its
  *  fingerprint, so only what was shown can run) or another change (approved as it is). */
-export interface Waiting { id: string; title: string; detail?: string; reason?: string | null; run?: RunApproval }
+export interface Waiting { id: string; title: string; mail?: MailLetter; detail?: string; reason?: string | null; run?: RunApproval; choices?: { say: string; go: boolean }[] }
 
 const RUNS = new Set(["terminal.run", "project.run"]);
 
@@ -18,7 +20,9 @@ export function waitingOf(runs: RunApproval[], actions: ActionRequest[], keep: (
   }));
   const ids = new Set(held.map(h => h.id));
   const others = actions.filter(a => a.status === "pending" && !ids.has(a.id) && !RUNS.has(a.operation) && keep(a.crew_id, a.id)).map(a => ({
-    id: a.id, title: actionTitles[a.operation] ?? a.operation.replace(".", " "), detail: a.target_summary ?? undefined,
+    id: a.id, title: actionName(a.operation), detail: a.target_summary ?? undefined,
+    mail: letterOf(a.operation, a.arguments) ?? undefined,
+    choices: a.choices?.filter(c => c.say?.trim()),
   }));
   return [...held, ...others];
 }
@@ -38,29 +42,110 @@ function useWaiting(keep: (crewId: string | null, id: string) => boolean, key: s
   return { items, load, failed };
 }
 
-/** One waiting change with its two buttons. */
+type Phase = "choose" | "tell" | "sending" | "doing" | "done" | "failed" | "declined";
+/** yes: approve as written. say: a no that tells the agent this. Neither: open the text box. */
+type Option = { key: string; label: string; yes: boolean; trust?: boolean; say?: string };
+
+/** The choices for one waiting change, numbered (1, 2, 3 on the keyboard), as a coding assistant
+ *  asks: the answers the agent itself expects (written by its planner), then always a box to say
+ *  something else. Only when it gave none: yes, or no and say what instead. A script adds
+ *  trusting its project, which only Mavo can offer. */
+export function optionsFor(item: Waiting): Option[] {
+  const script = !!item.run && item.run.kind !== "command";
+  const given = item.run ? [] : (item.choices ?? []);
+  const picked: Omit<Option, "key">[] = given.some(c => c.go)
+    ? [...given.map(c => c.go ? { label: c.say, yes: true } : { label: c.say, yes: false, say: c.say }),
+       { label: "Something else…", yes: false }]
+    : [
+        { label: item.run ? "Yes, run it" : "Yes, do it", yes: true },
+        ...(script ? [{ label: "Yes, and trust this project from now on", yes: true, trust: true }] : []),
+        ...given.map(c => ({ label: c.say, yes: false, say: c.say })),
+        { label: given.length ? "Something else…" : "No, and tell it what to do instead", yes: false },
+      ];
+  return picked.slice(0, 9).map((o, n) => ({ ...o, key: String(n + 1) }));
+}
+
+const FINISHED = new Set(["completed", "previewed"]);
+const STOPPED = new Set(["failed", "rejected", "blocked", "cancelled", "unknown"]);
+
+/** One waiting change, answered in place: the choices, a box for what to do instead, and then
+ *  what happened (doing it, done, or why not), so the person sees it carried out. */
 export function WaitingRow({ item, onDone }: { item: Waiting; onDone: () => void }) {
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<Phase>("choose");
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const options = optionsFor(item);
   const canRun = !item.run || (!!item.run.sha256 && !item.run.changed && !item.run.error);
-  async function answer(yes: boolean) {
-    setBusy(true); setError(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { box.current?.focus({ preventScroll: true }); }, []);
+
+  // After a yes: follow it until it is done or stopped, then close (a moment later, seen).
+  useEffect(() => {
+    if (phase !== "doing") return;
+    let alive = true, tries = 0;
+    const look = () => api.actions().then(list => {
+      if (!alive) return;
+      const row = list.find(a => a.id === item.id);
+      if (row && FINISHED.has(row.status)) { setPhase("done"); window.setTimeout(onDone, 1600); return; }
+      if (row && STOPPED.has(row.status)) { setOutcome(row.error || "It stopped."); setPhase("failed"); return; }
+      if (++tries < 60) window.setTimeout(look, 1000); else { setPhase("done"); window.setTimeout(onDone, 1600); }
+    }).catch(() => { if (alive && ++tries < 60) window.setTimeout(look, 1500); });
+    look();
+    return () => { alive = false; };
+  }, [phase, item.id, onDone]);
+
+  async function choose(option: Option) {
+    if (phase !== "choose") return;
+    if (!option.yes && option.say) { void decline(option.say); return; }
+    if (!option.yes) { setPhase("tell"); return; }
+    if (!canRun) return;
+    setPhase("sending"); setError(null);
     try {
-      if (!yes) await api.rejectAction(item.id);
-      else if (item.run) await api.approveRun(item.id, item.run.sha256 ?? "", false);
+      if (item.run) await api.approveRun(item.id, item.run.sha256 ?? "", !!option.trust);
       else await api.approveChange(item.id);
-      onDone();
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not send your answer."); setBusy(false); }
+      setPhase("doing");
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not send your answer."); setPhase("choose"); }
   }
-  return <div className="waiting-row">
-    <p className="waiting-title">{item.title}</p>
-    {item.detail && <pre className="waiting-detail">{item.detail}</pre>}
+  async function decline(said = note) {
+    const typed = said === note;
+    setNote(said); setPhase("sending"); setError(null);
+    try { await api.rejectAction(item.id, said); setPhase("declined"); window.setTimeout(onDone, 1400); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not send your answer."); setPhase(typed ? "tell" : "choose"); }
+  }
+  function keys(e: React.KeyboardEvent) {
+    if (phase !== "choose" || (e.target as HTMLElement).tagName === "TEXTAREA") return;
+    const picked = options.find(o => o.key === e.key);
+    if (picked) { e.preventDefault(); void choose(picked); }
+  }
+
+  return <div className="waiting-row decision" ref={box} tabIndex={-1} onKeyDown={keys}>
+    {item.mail
+      ? <MailCard letter={item.mail} state={phase === "done" ? "sent" : phase === "failed" ? "failed" : phase === "declined" ? "declined" : phase === "doing" ? "sending" : "waiting"} />
+      : <><p className="waiting-title">{item.title}</p>
+        {item.detail && <pre className="waiting-detail">{item.detail}</pre>}</>}
     {item.reason && <p className="waiting-reason">{item.reason}</p>}
     {error && <p role="alert" className="waiting-error">{error}</p>}
-    <div className="waiting-buttons">
-      <button type="button" className="btn-primary !py-1.5" disabled={busy || !canRun} onClick={() => void answer(true)}>{busy && <LoaderCircle size={12} className="animate-spin" />}{item.run ? "Run" : "Approve"}</button>
-      <button type="button" className="btn-secondary !py-1.5" disabled={busy} onClick={() => void answer(false)}>Deny</button>
-    </div>
+    {(phase === "choose" || phase === "sending") && <ol className="decision-options" aria-label="Your answer">
+      {options.map(o => <li key={o.key}>
+        <button type="button" disabled={phase === "sending" || (o.yes && !canRun)} data-yes={o.yes || undefined} onClick={() => void choose(o)}>
+          <kbd>{o.key}</kbd><span>{o.label}</span>{phase === "sending" && o.yes && <LoaderCircle size={12} className="animate-spin" />}
+        </button>
+      </li>)}
+    </ol>}
+    {phase === "tell" && <form className="decision-tell" onSubmit={e => { e.preventDefault(); void decline(); }}>
+      <label htmlFor={`tell-${item.id}`}>What should it do instead? (optional)</label>
+      <textarea id={`tell-${item.id}`} autoFocus rows={2} maxLength={1000} value={note} placeholder="e.g. Make it 45 minutes, after lunch"
+        onChange={e => setNote(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void decline(); } if (e.key === "Escape") setPhase("choose"); }} />
+      <div className="decision-tell-buttons">
+        <button type="submit" className="btn-primary !py-1.5">{note.trim() ? "Send and decline" : "Decline"}</button>
+        <button type="button" className="btn-quiet !py-1.5" onClick={() => setPhase("choose")}>Back</button>
+      </div>
+    </form>}
+    {phase === "doing" && <p className="decision-state" role="status"><LoaderCircle size={13} className="animate-spin" />Doing it now…</p>}
+    {phase === "done" && <p className="decision-state" data-tone="good" role="status"><Check size={13} />Done</p>}
+    {phase === "failed" && <p className="decision-state" data-tone="bad" role="alert"><X size={13} />Couldn't do it: {outcome}</p>}
+    {phase === "declined" && <p className="decision-state" role="status"><Check size={13} />{note.trim() ? "Sent. It will plan again with what you said." : "Declined. Nothing was done."}</p>}
   </div>;
 }
 

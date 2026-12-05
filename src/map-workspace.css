@@ -1,0 +1,107 @@
+/* Map-specific material. Keep transforms, graph positions and execution signals native.
+   Only screen-space panels use blur; hundreds of Crew cards never do. */
+.home[data-view=map] .home-body { position: relative; gap: 12px; min-width: 0; }
+.home[data-view=map] .home-stage { border-radius: 24px; isolation: isolate; }
+.home[data-view=map] .graph-canvas {
+  background: radial-gradient(ellipse at 52% 48%, rgb(166 157 196 / .045), transparent 64%);
+}
+.home[data-view=map] .graph-connections {
+  left: 16px; top: 18px; max-height: calc(100% - 106px); border-radius: 22px;
+  background: var(--glass-panel); box-shadow: var(--glass-shadow), 0 20px 70px -40px #0009;
+}
+.home[data-view=map] .connections-title { padding: 18px 18px 14px; gap: 10px; border: 0; }
+.home[data-view=map] .connections-title > svg { color: var(--brand-purple); }
+.home[data-view=map] .connections-title b { font-size: 14px; letter-spacing: -.02em; }
+.home[data-view=map] .connections-title > span { padding: 3px 7px; border-radius: 7px; background: var(--fill); font-size: 11px; }
+.home[data-view=map] .connections-body { padding: 0 10px 12px; scrollbar-gutter: stable; }
+.home[data-view=map] .connection-group + .connection-group { border: 0; margin-top: 14px; padding-top: 0; }
+.home[data-view=map] .connection-group-title { gap: 8px; padding: 12px 8px 8px; }
+.home[data-view=map] .connection-group-title h3 { font-size: 11px; font-weight: 550; letter-spacing: .02em; }
+.home[data-view=map] .connection-line-key { width: 14px; opacity: .65; }
+.home[data-view=map] .graph-canvas .graph-connections .connection-group .connection-row {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px;
+  padding: 9px 8px; min-height: 54px; border-radius: 12px; margin: 2px 0;
+  transition: background var(--motion-control, 140ms), opacity var(--motion-control, 140ms);
+}
+.home[data-view=map] .graph-connections .connection-row[aria-pressed=true] {
+  background: color-mix(in srgb, var(--identity) 8%, var(--fill));
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--identity) 70%, transparent);
+}
+.home[data-view=map] .graph-canvas .graph-connections .connection-row :is(.map-icon,.graph-route-icon) {
+  grid-column: 1; grid-row: 1 / span 2; width: 30px; height: 30px; border-radius: 9px;
+  background: color-mix(in srgb, var(--identity) 9%, var(--fill));
+}
+.home[data-view=map] .graph-canvas .graph-connections .graph-route-text { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+.home[data-view=map] .graph-canvas .graph-connections .graph-route-text b,
+.home[data-view=map] .graph-canvas .graph-connections .graph-node .map-label { font-size: 13px; font-weight: 500; letter-spacing: -.01em; }
+.home[data-view=map] .graph-canvas .graph-connections .graph-node .map-label { grid-column: 2; grid-row: 1; }
+.home[data-view=map] .graph-canvas .graph-connections .graph-route-text span { font-size: 10.5px; }
+.home[data-view=map] .connection-row > :is(.connection-route-type,.connection-unavailable) { grid-column: 2; grid-row: 2; font-size: 10px; }
+.home[data-view=map] .graph-route > .connection-route-type { grid-column: 3; grid-row: 2; justify-self: end; }
+.home[data-view=map] .connection-port { grid-column: 3; grid-row: 1; justify-self: end; gap: 5px; }
+.home[data-view=map] .graph-node > .connection-port { grid-row: 1 / span 2; }
+.home[data-view=map] .connection-user-count { font-size: 11px; }
+.home[data-view=map] .connections-footer { padding: 12px 18px 15px; border: 0; font-size: 10.5px; }
+.home[data-view=map] .connections-footer p { margin: 0; line-height: 1.55; }
+.home[data-view=map] .connections-footer details { margin-top: 6px; }
+.home[data-view=map] .connections-footer summary { cursor: pointer; color: var(--muted); }
+.home[data-view=map] .connections-footer details p { margin-top: 8px; }
+
+.home[data-view=map] .graph-canvas .graph-world > .graph-agent[data-identity] {
+  padding: 10px 14px 10px 9px; gap: 11px; border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 94%, var(--identity));
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--identity) 52%, transparent),
+    inset 0 1px 0 rgb(var(--ink-rgb) / .055), 0 8px 24px -12px #0007;
+}
+.home[data-view=map] .graph-agent b { font-size: 15px; font-weight: 550; letter-spacing: -.025em; }
+.home[data-view=map] .graph-agent-text span { font-size: 11.5px; line-height: 1.5; }
+.home[data-view=map] .graph-canvas .graph-agent .map-face { width: 34px; height: 34px; background: transparent !important; }
+.home[data-view=map] .graph-agent[data-state=stopped] { opacity: .75; outline: 1px dashed rgb(var(--ink-rgb) / .18); outline-offset: -1px; }
+.home[data-view=map] .graph-agent[data-dim=true] { opacity: .22; }
+.home[data-view=map] .graph-agent[data-activity=working] { box-shadow: inset 2px 0 var(--identity), 0 0 25px -13px var(--identity); }
+.home[data-view=map] .graph-canvas[data-many=false] .graph-world > :is(.graph-agent,.graph-me) { scale: var(--map-label-scale, 1); }
+.home[data-view=map] .graph-canvas[data-many=false] .graph-world > .graph-agent:hover { scale: calc(var(--map-label-scale, 1) * 1.025); }
+.home[data-view=map] .graph-canvas[data-many=false] .graph-agent-text { display: block; }
+.home[data-view=map] .graph-canvas[data-many=false] .graph-agent-text > span { display: block; }
+.home[data-view=map] .graph-canvas[data-many=false] .graph-agent .map-dot { display: block; }
+.home[data-view=map] .graph-me-face { width: 54px; height: 54px; border-radius: 18px; box-shadow: 0 0 0 6px var(--background), 0 0 0 7px color-mix(in srgb, var(--brand-purple) 24%, transparent); }
+.home[data-view=map] .graph-me-sub { font-size: 10px; }
+.home[data-view=map] .graph-fact { border-radius: 8px; background: var(--surface); box-shadow: none; }
+.home[data-view=map] .graph-canvas .wire-connection { stroke-linejoin: round; }
+.home[data-view=map] .graph-canvas .wire-connection.wire-read { stroke: color-mix(in srgb, var(--identity) 46%, transparent) !important; stroke-width: 1.4 !important; }
+.home[data-view=map] .graph-canvas .wire-connection.wire-act { stroke: color-mix(in srgb, var(--identity) 52%, transparent) !important; stroke-width: 1.4 !important; }
+.home[data-view=map] .graph-canvas .wire-connection.wire-route { stroke: color-mix(in srgb, var(--identity) 65%, transparent) !important; stroke-width: 2 !important; }
+.home[data-view=map] .graph-canvas .wire-spoke[data-identity] { stroke: color-mix(in srgb, var(--identity) 25%, transparent) !important; }
+.home[data-view=map] .graph-canvas .wire-connection[data-on=true] { opacity: .8; }
+.home[data-view=map] .graph-canvas[data-focus=true] .wire-connection[data-on=true],
+.home[data-view=map] .graph-canvas .wire-connection[data-flow] { opacity: 1; stroke: var(--identity) !important; }
+.home[data-view=map] .graph-canvas .wire-connection[data-state=stopped] { stroke: rgb(var(--ink-rgb) / .26) !important; }
+.home[data-view=map] .graph-tools { left: 16px; bottom: 18px; gap: 2px; padding: 6px; border: 0; border-radius: 14px; background: var(--glass-float); box-shadow: var(--glass-shadow); }
+.home[data-view=map] .graph-tools button { min-width: 30px; min-height: 30px; border-radius: 9px; }
+.home[data-view=map] .graph-tools button[aria-pressed=true] { color: var(--text); background: var(--fill); }
+.home[data-view=map] .graph-legend { left: 214px; bottom: 24px; gap: 7px 12px; font-size: 10px; color: var(--faint); }
+.home[data-view=map] .crew-expand { padding: 5px 9px; border: 0; border-radius: 9px; background: var(--surface); font-size: 10px; }
+
+/* A dock is one reading column, never a squeezed chat plus a second sidebar. */
+.home[data-view=map] .chat-dock { width: clamp(360px, 29vw, 450px); min-width: 0; margin: 12px 12px 12px 0; border-radius: 22px; overflow: hidden; }
+.home[data-view=map] .chat-dock :is(.chat-workspace,.chat-stage,.chat-reading-column,.chat-composer-column) { min-width: 0; max-width: 100%; }
+.home[data-view=map] .chat-dock .chat-workspace { width: 100%; }
+.home[data-view=map] .chat-dock .chat-setup-inline { display: block; }
+.home[data-view=map] .chat-dock .chat-side { display: none; }
+.home[data-view=map] .chat-dock .chat-message-scroll { overflow-x: hidden; }
+.home[data-view=map] .chat-dock .message-content { font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+.home[data-view=map] .chat-dock .message-user { max-width: 92%; }
+.home[data-view=map] .chat-dock .composer { padding: 12px; border-radius: 18px; }
+.home[data-view=map] .chat-dock .chat-dock-bar { padding: 12px 14px; min-height: 58px; }
+.home[data-view=map] .chat-dock .dock-tabs { padding:0; border-radius:0; background:transparent; }
+.home[data-view=map] .chat-dock .dock-tabs button { border-radius:3px; font-size:13px; }
+.home[data-view=map] .chat-dock .setup { min-width: 0; max-width: 100%; }
+
+@media (max-width: 1000px) {
+  .home[data-view=map] .chat-dock { position: absolute; inset: 12px 12px 12px auto; margin: 0; width: min(400px, calc(100% - 24px)); z-index: 22; box-shadow: var(--shadow-pop); background: var(--glass-float); }
+  .home[data-view=map] .graph-legend { left: 16px; bottom: 74px; max-width: calc(100% - 32px) !important; }
+  .home[data-view=map] .graph-connections { max-height: calc(100% - 160px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home[data-view=map] .graph-world > * { transition: none !important; }
+}

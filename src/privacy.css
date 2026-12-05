@@ -1,0 +1,14 @@
+.privacy-link { padding: 5px 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.privacy-link:hover { color: var(--text); }
+.privacy-dialog { width: min(720px, calc(100vw - 32px)); max-width: none; height: min(800px, calc(100dvh - 40px)); max-height: calc(100dvh - 40px); margin: auto; padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: var(--shadow-pop); }
+.privacy-dialog[open] { display: flex; flex-direction: column; }
+.privacy-dialog::backdrop { background: rgb(0 0 0 / .6); }
+.privacy-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.privacy-dialog > header h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.privacy-scroll { min-height: 0; min-width: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 22px; scrollbar-width: thin; }
+.privacy-content { min-width: 0; overflow-wrap: anywhere; }
+.privacy-content .report { font-family: inherit; font-size: 13px; line-height: 1.8; }
+.privacy-content .report h1 { font-size: 21px; }
+.privacy-content .report h2 { margin-top: 26px; font-size: 15px; }
+.privacy-content .report a { overflow-wrap: anywhere; }
+.privacy-dialog > footer { padding: 12px 20px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); flex-shrink: 0; }

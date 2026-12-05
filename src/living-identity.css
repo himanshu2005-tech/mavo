@@ -1,0 +1,17 @@
+/* Agents as plain shapes in ink (LivingIdentity.tsx): no gradients, no glow. */
+.living-identity { width: 100%; height: 100%; display: block; overflow: visible; color: var(--text); }
+.identity-shape { fill: currentColor; stroke: currentColor; stroke-width: 0; stroke-linejoin: round; transition: fill .2s ease; }
+.identity-member { fill: currentColor; opacity: .45; }
+.identity-member[data-state=working] { opacity: 1; }
+.identity-member[data-state=needs] { fill: #e8a23a; opacity: 1; }
+.identity-member[data-state=stopped] { opacity: .2; }
+.living-identity[data-state=stopped] .identity-shape, .living-identity[data-state=draft] .identity-shape { fill: none; stroke-width: 3; }
+.living-identity[data-state=stopped] { opacity: .55; }
+.identity-orbit { fill: none; stroke: currentColor; stroke-width: 2; stroke-dasharray: 5 6; opacity: .6; transform-box: fill-box; transform-origin: center; }
+.identity-attention { fill: #e8a23a; }
+.identity-complete { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-motion=on] .living-identity[data-state=working] .identity-orbit { animation: identity-turn 6s linear infinite; }
+@keyframes identity-turn { to { transform: rotate(360deg); } }
+:root[data-motion=off] .living-identity *, .living-identity[data-state=stopped] * { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { .living-identity * { animation: none !important; } }
+@media (forced-colors: active) { .identity-shape, .identity-member { fill: CanvasText; } }

@@ -14,6 +14,8 @@ export interface AppStatus {
 }
 
 export type ProviderId = "ollama" | "openai" | "anthropic" | "openrouter" | "airouter";
+/** Need no key: Ollama on this PC. */
+export const KEYLESS: ProviderId[] = ["ollama"];
 
 export interface ProviderStatus {
     id: ProviderId;
@@ -70,6 +72,8 @@ export interface ModelRoute {
   has_credential: boolean;
   created_at: string;
   updated_at: string;
+  /** A cheaper model on this connection for agents' simple steps (more page reads). */
+  step_model?: string | null;
 }
 
 export interface ModelRouteInput {
@@ -77,6 +81,7 @@ export interface ModelRouteInput {
   provider: ProviderId;
   model: string;
   api_key?: string;
+  step_model?: string | null;
 }
 
 export type AutonomyMode = "reactive" | "proactive" | "continuous";
@@ -95,19 +100,30 @@ export interface CrewTemplate {
   default_interval_minutes: number;
 }
 
-export interface DailyTrigger { id?: string; time: string; message: string; weekdays: number[]; enabled: boolean }
+export interface DailyTrigger { id?: string; time: string; message: string; weekdays: number[]; enabled: boolean; /** One day only (YYYY-MM-DD). */ on_date?: string | null }
 export interface CrewAgent {
   id:string;crew_id:string;key:string;name:string;role:string;instructions:string;route_id:string|null;
   status:'active'|'retired';runtime_state:string;checkpoint:string|null;
-  definition:{capabilities?:string[];depends_on?:string[];completion_criteria?:string;max_model_calls?:number;verification?:string};
+  definition:{actions?:string[];capabilities?:string[];depends_on?:string[];completion_criteria?:string;max_model_calls?:number;verification?:string;planning_mode?:'legacy'|'adaptive'};
   execution:{task_id?:string;step_id?:string;status?:string;output?:string;error?:string;question?:string;verification?:{operation:string;step:string;objective:string;reason:string}};
 }
 export interface CrewComposition {
-  agents:{key:string;name:string;role:string;instructions:string;route_id?:string|null;capabilities:string[];depends_on:string[];max_model_calls:number;completion_criteria:string;verification?:string}[];
+  agents:{key:string;name:string;role:string;instructions:string;route_id?:string|null;capabilities:string[];depends_on:string[];max_model_calls:number;completion_criteria:string;verification?:string;planning_mode?:'legacy'|'adaptive'}[];
   limits:{max_agents:number;concurrency:number;model_calls:number;timeout_seconds:number;delegation_depth:number};
   lead?:string|null;
 }
 export interface CrewCycle { run_id: string; status: string; started_at: string; steps: { title: string; status: string }[]; current: number | null; done: number; total: number; question: string | null; question_step?: string | null; thoughts?: Thought[]; /** Asked in its room: the question this run answers. */ asked?: string | null }
+export interface AdaptiveWorkflowState {
+  mode?: 'agent';
+  revision: number; decisions: number; outcome: string; verification?: string;
+  steps: {id: string; title: string; tool: string; depends_on: string[]; status: string}[];
+  events: {kind: string; revision?: number; reason?: string; tool?: string; before?: Record<string,string>; after?: Record<string,string>}[];
+}
+export interface CrewCycle { adaptive?: AdaptiveWorkflowState | null; /** A run in three stages, stage by stage (gather, think, do). */ stages?: import("./components/AgentFlow").FlowStage[] | null }
+export interface Thought {
+  correction?: { reason: string; before: Record<string,string>; after: Record<string,string>; resolved: boolean };
+}
+export interface TaskStepView { adaptive?: AdaptiveWorkflowState | null }
 export interface CrewInstance {
   agents?:CrewAgent[];
   daily_triggers?: DailyTrigger[];
@@ -235,10 +251,24 @@ export interface CrewProposal {
 export interface MavoAgent { id: string; name: string; tagline: string; example: string }
 
 /** One question to a Crew and its answer. `pending` while the Crew is finding it out. */
-export interface CrewAsk { id: string; question: string; answer: string | null; pending: boolean; at: string; task_id?: string | null; kind?: "question" | "preference" | "fact" | "note" | "schedule" | "beyond" | "chat" | "run" | "error"; /** For "beyond": the request, written out for Mavo to make an agent that can. */ prompt?: string | null; /** For a run: where its result went ("desktop", "telegram"). */ delivered?: string[] }
+export interface CrewAsk { id: string; question: string; answer: string | null; pending: boolean; at: string; task_id?: string | null; run_id?: string | null; update_id?:string|null; kind?: "question" | "preference" | "fact" | "note" | "schedule" | "beyond" | "chat" | "run" | "error" | "update" | "access" | "core"; /** For "access": what it asked to read (permission ids), and whether the person allowed it. */ needs?: string[]; allowed?: boolean; /** For "beyond": the request, written out for Mavo to make an agent that can. */ prompt?: string | null; /** For a run: where its result went ("desktop", "telegram"). */ delivered?: string[] }
 /** Something the person told Mavo about themselves, known by every agent. */
+export interface ToolTag {
+  id: string; label: string; kind: "code" | "read" | "action" | "think";
+  description: string; uses_model: boolean; available: boolean; blocked: string | null;
+  parameters?: string[]; required_capabilities?: string[];
+  result_contract?: string; verification?: string;
+  risk?: "read" | "change" | "high";
+  retry_policy?: "read_after_policy_recheck" | "reconcile_before_retry";
+  approval_policy?: string;
+}
 export interface RecipeView { enabled: boolean; off: boolean; recipe: Record<string, unknown> | null; line: string; planned_at: string | null; problem: string | null }
-export interface SavedFile { id: string; name: string; kind: string; size: number; words: number; added_at: string }
+export interface SavedFile { id: string; name: string; kind: string; size: number; words: number; added_at: string; /** What it is, in the person's words ("My résumé"). */ about?: string; /** The first words Mavo read from it. */ peek?: string }
+/** Learning about the person from their mail, when they turn it on. */
+export interface MailLearning { on: boolean; last: string | null; learned: number; error: string | null }
+/** What a file card shows: a picture (a PDF's first page, an image) or the start of its text. */
+export type FilePreview = { kind: "image"; src: string } | { kind: "text"; text: string } | { kind: "none" };
+
 export interface MemoryFact { id: string; text: string; source: string; source_id?: string | null; at: string }
 
 export interface Reminder {
@@ -251,6 +281,10 @@ export interface Reminder {
   local_date: string;
   status?: string;
   preview?: boolean;
+  /** From Mavo itself, not one of the person's agents: a reply goes to Mavo's chat. */
+  from_mavo?: boolean;
+  /** An update's changes still waiting for the person's OK, by id: cards under it. */
+  waiting?: string[];
   /** A one-time task's alert: its run, and the step whose question it shows. */
   task_run_id?: string | null;
   task_step_id?: string | null;
@@ -281,12 +315,10 @@ export interface ActionRequest {
   operation: string; arguments: Record<string, unknown>; status: string;
   target_summary?: string | null;
   approved_by?: string | null;
+  /** The agent's own likely answers to a waiting change: "go" says yes to it as written. */
+  choices?: { say: string; go: boolean }[];
   result: Record<string, unknown> | null; error: string | null;
   created_at: string; finished_at: string | null;
-}
-export interface FirebaseStatus {
-  configured: boolean; signed_in: boolean; email: string | null; name: string | null;
-  phase: string; error: string | null;
 }
 
 export interface CrewRun {
@@ -340,8 +372,9 @@ export interface WeatherSnapshot {
   }>;
 }
 
-export interface SuggestedAction { operation: string; reason: string; folders: string[]; domains: string[]; apps: string[]; recipients: string[]; repositories?:string[] }
-export interface CrewPlan { question_choices?: string[]; changes_things?: boolean; ask_first?: { since: string; count: number }; upstream?: string[]; review?: boolean; approve_first?: boolean; max_rounds?: number; leads_team?: boolean; lead?: string | null; members?: string[]; run_until?: string | null; goal?: string | null; finished?: { at: string; why: string }; preferences?: { text: string; at: string }[]; notes?: { text: string; until: string; said: string }[]; delivery?: "now" | "summary"; group?: string | null; phase: string; questions: string[]; missing?: string[]; denied_resources?: GoogleCapability[]; device_monitor?:DeviceMonitor; draft: { name: string; responsibilities: string; template_id: string; trigger_type: TriggerType; schedule_time?: string | null; daily_triggers?: DailyTrigger[]; depends_on?: string[]; route_id?: string | null; requested_google_capabilities: GoogleCapability[]; requested_google_resources: GoogleResource[]; requested_connector_capabilities?:string[]; requested_actions: SuggestedAction[]; requested_notifications: boolean; /** Its alerts also go to the person's Telegram. */ requested_telegram?: boolean; requested_device_metrics: boolean; device_monitor?:DeviceMonitor|null; requested_weather?: boolean; daily_call_limit: number; max_model_calls: number; run_until?: string | null; goal?: string | null } }
+export interface SuggestedAction { operation: string; reason: string; folders: string[]; domains: string[]; apps: string[]; recipients: string[]; repositories?:string[];
+  /** Ask me first, as Mavo Core chose it from the request; null for an action that can be undone. */ ask?: boolean | null }
+export interface CrewPlan { question_choices?: string[]; changes_things?: boolean; ask_first?: { since: string; count: number }; upstream?: string[]; review?: boolean; approve_first?: boolean; max_rounds?: number; leads_team?: boolean; lead?: string | null; members?: string[]; run_until?: string | null; goal?: string | null; finished?: { at: string; why: string }; preferences?: { text: string; at: string }[]; notes?: { text: string; until: string; said: string }[]; delivery?: "now" | "summary"; group?: string | null; phase: string; questions: string[]; missing?: string[]; denied_resources?: GoogleCapability[]; device_monitor?:DeviceMonitor; draft: { name: string; responsibilities: string; template_id: string; trigger_type: TriggerType; schedule_time?: string | null; daily_triggers?: DailyTrigger[]; depends_on?: string[]; route_id?: string | null; requested_google_capabilities: GoogleCapability[]; requested_google_resources: GoogleResource[]; requested_connector_capabilities?:string[]; requested_actions: SuggestedAction[]; requested_notifications: boolean; /** Its alerts also go to the person's Telegram. */ requested_telegram?: boolean; /** What Mavo's design critic found before it was shown. */ critique?: { verdict: "pass" | "fix"; covered: string[]; issues: string[]; revised: boolean } | null; requested_device_metrics: boolean; device_monitor?:DeviceMonitor|null; requested_weather?: boolean; daily_call_limit: number; max_model_calls: number; run_until?: string | null; goal?: string | null } }
 export interface RevocationReceipt {provider:string;local_disconnected:boolean;remote_revoked:boolean;requires_provider_action:boolean;message:string;manage_url:string;at:string}
 export interface ConnectorStatus {provider:"google"|"github"|"feeds";name:string;configured:boolean;connected:boolean;email:string|null;capabilities:string[];available_capabilities:string[];repositories?:string[];sources?:string[];available_sources?:{id:string;name:string;category?:string}[];error?:string|null;auth_mode?:"token"|"github_app"|null;revocation?:RevocationReceipt|null}
 export interface GitHubAuthStatus {configured:boolean;phase:"idle"|"starting"|"pending"|"exchanging"|"installing"|"select_repositories"|"complete"|"error";user_code:string|null;verification_uri:string;installation_url:string|null;repositories:{full_name:string;capabilities:string[]}[];coverage:string;error:string|null;simple?:boolean}
@@ -362,7 +395,7 @@ export interface PoolResource {
 }
 export interface CommunityResource { id: string; name: string; license: string; home: string; adds: string; data_sent: string; status: "not_installed"; note: string }
 export interface Playbook { id: string; title: string; example: string; crew: { name: string; does: string; needs: string[]; trigger: string }[]; edge_cases: string[] }
-export interface OpenDataSource { id: string; name: string; group: string; gives: string; sends: string; home: string }
+export interface OpenDataSource { id: string; name: string; group: string; gives: string; sends: string; home: string; endpoints?: string[] }
 export interface ResourcePool { resources: PoolResource[]; community: CommunityResource[]; playbooks: Playbook[]; open_data?: OpenDataSource[] }
 export interface TimelineEvent { at: string; kind: "reminder" | "review" | "run"; crew_id?: string; crew_name: string; title: string; uses_model?: boolean; status?: string }
 export interface Timeline { generated_at: string; days: number; upcoming: TimelineEvent[]; standing: { crew_id: string; crew_name: string; label: string }[]; recent: TimelineEvent[] }

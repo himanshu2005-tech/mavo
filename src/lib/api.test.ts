@@ -72,16 +72,16 @@ describe("authenticated API boundary", () => {
   });
   it('bounds desktop polling failures so the next check can retry promptly',async()=>{
     expect(requestLimit('/reminders/due')).toBe(4000);
-    expect(requestLimit('/auth/firebase')).toBe(4000);
+    expect(requestLimit('/session')).toBe(4000);
     const fetchMock=vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
     vi.stubGlobal('fetch',fetchMock);
     await expect(api.dueReminders()).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it('classifies account startup network failures without echoing browser fetch errors',async()=>{
+  it('classifies startup network failures without echoing browser fetch errors',async()=>{
     const fetchMock=vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
     vi.stubGlobal('fetch',fetchMock);
-    await expect(api.firebaseStatus()).rejects.toMatchObject({status:0,message:'Mavo’s local service is not reachable yet.'});
+    await expect(api.session()).rejects.toMatchObject({status:0,message:'Mavo’s local service is not reachable yet.'});
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it('forces a fresh Core health check without invoking a model',async()=>{

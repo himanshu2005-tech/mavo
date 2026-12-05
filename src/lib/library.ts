@@ -1,5 +1,6 @@
 import catalog from '../../docs/examples/practical-crew-catalog.json';
 import hints from '../../docs/examples/connection-requirements.json';
+import { CREW_BLUEPRINTS, CREW_CREATION_CONTRACT, type CrewBlueprint } from './crewBlueprints';
 
 /** A ready-made agent in the Library. Choosing one only fills the chat: the normal setup (what
  *  it may read and change, a test, then Turn it on) still decides what it can do. */
@@ -10,6 +11,8 @@ export interface LibraryAgent {
   when: string;
   uses: string[];
   prompt: string;
+  requirements: string;
+  blueprint: CrewBlueprint;
 }
 
 type Entry = { name: string; template: string; goal: string; needs: string; steps: string; output: string; interval?: number; daily?: string[][] };
@@ -42,7 +45,12 @@ function prompt(entry: Entry, timing: string): string {
   const lines = [`Make an agent called "${entry.name}". ${entry.goal}`];
   if (entry.daily?.length) lines.push('Remind me daily: ' + entry.daily.map(([time, text]) => `${time} "${text}"`).join(', ') + '.');
   else if (entry.interval) lines.push(`Run it ${timing.toLowerCase()}.`);
-  lines.push(`What it does: ${entry.steps}`, `What I get: ${entry.output}`);
+  const blueprint = CREW_BLUEPRINTS[entry.template];
+  lines.push(`Setup requirements (confirm, do not assume): ${entry.needs}`,
+    `What it does: ${entry.steps}`, `What I get: ${entry.output}`);
+  if (blueprint) lines.push(`Workflow: ${blueprint.stages.join(' → ')}.`,
+    `Verification: ${blueprint.verify}`, `Recovery: ${blueprint.recover}`);
+  lines.push(CREW_CREATION_CONTRACT);
   return lines.join('\n');
 }
 
@@ -53,7 +61,7 @@ function uses(name: string): string[] {
 
 export const LIBRARY: LibraryAgent[] = (catalog.agents as Entry[]).map(entry => {
   const timing = when(entry);
-  return { name: entry.name, category: entry.template, goal: entry.goal, when: timing, uses: uses(entry.name), prompt: prompt(entry, timing) };
+  return { name: entry.name, category: entry.template, goal: entry.goal, when: timing, uses: uses(entry.name), prompt: prompt(entry, timing), requirements: entry.needs, blueprint: CREW_BLUEPRINTS[entry.template] };
 });
 
 export function findAgents(query: string, category: string | null): LibraryAgent[] {

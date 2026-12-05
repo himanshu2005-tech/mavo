@@ -93,9 +93,9 @@ def client(tmp_path) -> Iterator[TestClient]:
         data_dir=tmp_path,
         ollama_url="http://127.0.0.1:11434",
         workers_enabled=False,
-        require_login=False,
         allow_google_developer_setup=True,
         recipes=False,  # the agent-per-run path; recipe tests turn it on
+        three_stage=False,  # agents made the earlier way; test_three_stage.py turns it on
         first_run_in_background=False,  # a test reads the setup test's result at once
     )
     ollama = OllamaClient(settings.ollama_url, transport=httpx.MockTransport(handler))

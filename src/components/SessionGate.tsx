@@ -1,6 +1,8 @@
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
+import { MavoMark } from './MavoMark';
+import { GlassBackdrop } from './GlassBackdrop';
 import { initialSessionState, SessionStartup, SESSION_POLL_MS, SESSION_STARTUP_RETRY_MS } from '../lib/sessionStartup';
 
 export function SessionGate({ children }: { children: ReactNode }) {
@@ -14,7 +16,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       let delay = SESSION_POLL_MS;
       try {
-        const status = await api.firebaseStatus();
+        const status = await api.session();
         if (active) {
           const next = startup.success(status);
           setConnection(next);
@@ -39,8 +41,9 @@ export function SessionGate({ children }: { children: ReactNode }) {
   // No account needed: once Mavo's local service answers, the workspace opens. Signing in is
   // only for Mavo Core, optional, in Settings.
   if (connection.phase === 'ready') return children;
-  return <div className="grid min-h-screen place-items-center bg-ink p-8"><div className="w-full max-w-lg"><div className="mb-7 text-center"><span className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-zinc-900 text-lg font-semibold text-white">M</span><h1 className="text-2xl font-semibold tracking-tight text-zinc-200">Starting Mavo</h1></div>
-    {connection.phase === 'checking' ? <p role="status" className="flex items-center justify-center gap-2 text-xs text-zinc-500"><LoaderCircle size={16} className="animate-spin" />Connecting to your local workspace…</p>
-      : <div><p role="alert" className="notice error-notice">{connection.error}</p><button className="btn-secondary mt-3" onClick={() => window.dispatchEvent(new Event('mavo-session-retry'))}>Retry connection</button></div>}
+  // Starting: only the mark and a loader. Words only when something is wrong.
+  if (connection.phase === 'checking') return <div className="startup-screen startup-quiet"><MavoMark size={30} label="Mavo"/><LoaderCircle size={18} className="animate-spin startup-loader" role="status" aria-label="Starting Mavo"/></div>;
+  return <div className="startup-screen grid min-h-screen place-items-center bg-ink p-8"><GlassBackdrop/><div className="startup-card w-full max-w-lg"><div className="mb-7 text-center"><span className="mx-auto mb-4 grid place-items-center"><MavoMark size={30}/></span></div>
+    <div><p role="alert" className="notice error-notice">{connection.error}</p><button className="btn-secondary mt-3" onClick={() => window.dispatchEvent(new Event('mavo-session-retry'))}>Retry connection</button></div>
   </div></div>;
 }

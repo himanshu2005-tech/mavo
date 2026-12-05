@@ -1,0 +1,4 @@
+/* The page is intentionally content-sized. Nothing relies on a fixed desktop viewport. */
+img, svg { max-width: 100%; }
+button, summary { touch-action: manipulation; }
+main, section, article { min-width: 0; }

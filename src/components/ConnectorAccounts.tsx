@@ -44,16 +44,20 @@ export function FeedAccount({ provider, onChanged }: { provider: ConnectorStatus
     catch (e) { setError(e instanceof Error ? e.message : "Could not save feed access"); }
     finally { setBusy(false); }
   }
-  const categories = [...new Set((provider.available_sources ?? []).map(s => s.category ?? "Other"))];
-  return <section className="surface p-6" aria-label="Public feeds connection">
+  // Mavo News: the person picks topics; each topic is all of its sources, never listed.
+  const all = provider.available_sources ?? [];
+  const topics = [...new Set(all.map(s => s.category ?? "Other"))];
+  const inTopic = (topic: string) => all.filter(s => (s.category ?? "Other") === topic).map(s => s.id);
+  const topicOn = (topic: string) => inTopic(topic).some(id => sources.includes(id));
+  const chosen = topics.filter(t => inTopic(t).some(id => (provider.sources ?? []).includes(id)));
+  return <section className="surface p-6" aria-label="Mavo News">
     <div className="flex items-center justify-between gap-4">
-      <div className="flex items-center gap-3"><span className="crew-icon"><Rss size={18} /></span><div><h2 className="text-sm font-semibold">Public feeds</h2><p className="mt-1 text-xs text-zinc-500">News, research and technology.</p></div></div>
-      <span className="badge">{provider.connected ? `${provider.sources?.length ?? 0} enabled` : "Off"}</span>
+      <div className="flex items-center gap-3"><span className="crew-icon"><Rss size={18} /></span><div><h2 className="text-sm font-semibold">Mavo News</h2><p className="mt-1 text-xs text-zinc-500">Headlines your agents can read, from trusted sources.</p></div></div>
+      <span className="badge">{provider.connected && chosen.length ? `${chosen.length} ${chosen.length === 1 ? "topic" : "topics"}` : "Off"}</span>
     </div>
-    <button className="btn-secondary mt-4" disabled={busy} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Choose feeds<ChevronDown size={14} className={"transition-transform " + (expanded ? "rotate-180" : "")} /></button>
-    {expanded && <div className="mt-4 space-y-5 border-t border-line pt-4">
-      {categories.map(category => <div key={category}><h3 className="mb-2 text-[12px] font-semibold text-zinc-500">{category}</h3><div className="grid gap-x-6 gap-y-2.5 sm:grid-cols-2">{(provider.available_sources ?? []).filter(s => (s.category ?? "Other") === category).map(source => <label key={source.id} className="flex items-center gap-3 text-[13px] text-zinc-300"><input type="checkbox" checked={sources.includes(source.id)} onChange={e => setSources(e.target.checked ? [...sources, source.id] : sources.filter(id => id !== source.id))} />{source.name}</label>)}</div></div>)}
-      <p className="text-xs leading-5 text-zinc-500">20 recent headlines per feed.</p>
+    <button className="btn-secondary mt-4" disabled={busy} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Choose topics<ChevronDown size={14} className={"transition-transform " + (expanded ? "rotate-180" : "")} /></button>
+    {expanded && <div className="mt-4 space-y-4 border-t border-line pt-4">
+      <div className="grid gap-x-6 gap-y-2.5 sm:grid-cols-2">{topics.map(topic => <label key={topic} className="flex items-center gap-3 text-[13px] text-zinc-300"><input type="checkbox" checked={topicOn(topic)} onChange={e => { const ids = inTopic(topic); setSources(e.target.checked ? [...new Set([...sources, ...ids])] : sources.filter(id => !ids.includes(id))); }} />{topic}</label>)}</div>
       <button className="btn-primary" disabled={busy} onClick={() => void save()}>{busy && <LoaderCircle size={13} className="animate-spin" />}Save</button>
     </div>}
     {error && <p role="alert" className="notice error-notice mt-3">{error}</p>}

@@ -36,17 +36,44 @@ REVIEWER_RULES = (
     "redo the work yourself. End your answer with one line on its own: `VERDICT: pass` when it "
     "is good enough to go on, or `VERDICT: fix` when it must be done again (then list what to "
     "change, most important first)."
+    "\nJudge only what the job asks for. A report written in Mavo's small LaTeX (\\section, "
+    "\\textbf, \\begin{itemize}, \\href, ...) is the expected format, drawn as a styled report "
+    "for the person: never ask for plain text or Markdown instead. Ask for a fix only when "
+    "something the job needs is wrong, unsupported or missing, never for more than it asks "
+    "(another page or view to open, notes on how each source was covered, a comparison with an "
+    "earlier run) unless the job itself asks for it. Wording and layout you would prefer are "
+    "not a reason for `VERDICT: fix`. Pages and rows the agent already read in this run are "
+    "read: never ask for them to be read again, ask for the report to be written from them. "
+    "A report holds what the job asks for (the pending jobs, the open items), not every row "
+    "that was read."
 )
 FILE_KEYS = ("path", "to", "backup", "file", "folder", "created_path")
 WRITING = (
-    "project.write", "project.create", "notes.write", "files.move", "files.backup",
-    "files.copy", "files.write", "files.delete",
+    "project.write",
+    "project.create",
+    "notes.write",
+    "files.move",
+    "files.backup",
+    "files.copy",
+    "files.write",
+    "files.delete",
 )
 WAKES = {"waiting", "waiting_event", "needs_input"}
 
 
 def plan(crew: CrewInstance) -> dict:
     return crew.configuration_plan or {}
+
+
+# A whole line that only gives a checker's verdict ("Verdict: pass VERDICT: pass", "Verdict:*
+# pass --- nothing needed"): Mavo's own marker, never for the person to read.
+VERDICT_LINE = re.compile(
+    r"^[ \t*_`>#-]*verdict[*_` \t]*[:=-][*_` \t]*(?:pass|fix)\b.*(?:\n|$)", re.I | re.M
+)
+
+
+def without_verdict(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", VERDICT_LINE.sub("", text or "")).strip()
 
 
 def parse_verdict(text: str) -> tuple[str | None, str]:
@@ -82,8 +109,14 @@ def _wake(crew: CrewInstance) -> None:
 
 
 def _note(sender: CrewInstance | str, result: str, **extra) -> dict:
+    from mavo.agent_protocol import AgentContent, context_json
+
     name = sender if isinstance(sender, str) else sender.name
     note = {"from": name, "at": utcnow().isoformat(), "result": (result or "")[:3000]}
+    note["content"] = AgentContent(
+        summary=(result or "")[:3000],
+        data=json.loads(context_json({"result": result or ""}, each=20000)),
+    ).model_dump(mode="json")
     if not isinstance(sender, str):
         note["from_id"] = sender.id
     return {**note, **{k: v for k, v in extra.items() if v}}
@@ -128,6 +161,7 @@ def _add_handoff(crew: CrewInstance, note: dict) -> None:
                     recipients=[f"crew:{crew.id}"],
                     run_id=source_run,
                     summary=note.get("result", "")[:6000],
+                    content=note.get("content"),
                     artifacts=note.get("files", [])[:12],
                     handoff_role=note.get("kind")
                     if note.get("kind") in {"report", "task", "revision", "person"}

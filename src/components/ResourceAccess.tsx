@@ -74,7 +74,8 @@ export function ResourceAccess() {
       {[...new Set(pool.open_data.map(s => s.group))].map(group => <div key={group} className="mb-4">
         <h3 className="od-group">{group}</h3>
         <div className="od-grid">{(pool.open_data ?? []).filter(s => s.group === group).map(s =>
-          <div key={s.id} className="od-tile" title={"Sends: " + s.sends}><b>{s.name}</b><span>{s.gives}</span></div>)}</div>
+          <div key={s.id} className="od-tile" title={"Sends: " + s.sends}><b>{s.name}</b><span>{s.gives}</span>
+            {s.endpoints?.map(url => <code key={url} className="od-endpoint">{url}</code>)}</div>)}</div>
       </div>)}
     </section> : null}
 

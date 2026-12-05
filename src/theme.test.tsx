@@ -2,7 +2,6 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { FirebaseLoginCard } from "./components/FirebaseLoginCard";
 import { ResourcesPage } from "./pages/ResourcesPage";
 import { DeleteCrewDialog } from "./components/DeleteCrewDialog";
 import { CrewSetupCard } from "./components/CrewSetupCard";
@@ -68,7 +67,7 @@ describe("Mavo dark presentation", () => {
       expect(card).toContain("Add a model");
       expect(card).toContain("What it can read");
       expect(card).toContain("Read inbox headers");
-      expect(card).toContain("Test it");
+      expect(card).toContain("Turn it on");
       expect(card).not.toContain("Show important updates");
     } else {
       expect(card).toContain("What is the portal URL?");
@@ -90,11 +89,6 @@ describe("Mavo dark presentation", () => {
     expect(resources).not.toMatch(/Set location|Detect location|Weather city|Use location/);
     expect(resources).toContain("automatically");
     expect(resources).toContain('aria-label="Location access"');
-  });
-  it("keeps login concise without implementation details", () => {
-    const login = renderToStaticMarkup(<FirebaseLoginCard />);
-    expect(login).toContain("Sign in");
-    expect(login).not.toMatch(/Firebase|powered by|publisher/i);
   });
 
   it("has a Light and a Dark theme that share one set of colour names", () => {

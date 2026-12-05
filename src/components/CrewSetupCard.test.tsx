@@ -1,7 +1,7 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CrewInstance } from "../types";
-import { CrewSetupCard } from "./CrewSetupCard";
+import { CrewSetupCard, missingNeeds } from "./CrewSetupCard";
 import { CrewReplyBox } from "./CrewReplyBox";
 
 describe("existing manual Crew without a coordinator plan", () => {
@@ -25,26 +25,50 @@ describe("skipping the setup test", () => {
     configuration_plan: { phase: "needs_access", questions: [], missing: ["Complete first-run verification before adding this Crew"], draft, ...plan },
   } as unknown as CrewInstance);
 
-  it("offers to skip it, and says an agent that acts will ask first", () => {
+  it("turns it on with no test, and it acts on its own: no asking first", () => {
     const html = renderToString(<CrewSetupCard crew={crew({ changes_things: true })} />);
-    expect(html).toContain("Skip test");
-    expect(html).toContain("If you skip it, it asks you before its first 3 changes.");
+    expect(html).toMatch(/class="btn-primary"[^>]*>Turn it on</);
+    expect(html).not.toContain("asks you before");
+    expect(html).not.toContain("Try it on a sample first");  // no setup test: it just turns on
+    expect(html).not.toContain("Skip test");
   });
 
   it("says nothing more for an agent that only reads", () => {
     const html = renderToString(<CrewSetupCard crew={crew({ changes_things: false })} />);
-    expect(html).toContain("Skip test");
-    expect(html).not.toContain("asks before");
+    expect(html).toContain("Turn it on");
+    expect(html).not.toContain("asks you before");
+  });
+
+  it("shows role-based run planning instead of a stale fixed path for composed drafts", () => {
+    const item = crew({ changes_things: true, workflow_writing: "2026-11-18T10:00:00", composition: {
+      agents: [{ key: "planner", name: "Day Architect", role: "Planner", instructions: "Plan the day", capabilities: [], depends_on: [], max_model_calls: 5, completion_criteria: "A usable plan" }],
+      limits: { max_agents: 4, concurrency: 2, model_calls: 20, timeout_seconds: 300, delegation_depth: 2 },
+    } });
+    const html = renderToString(<CrewSetupCard crew={item} />);
+    expect(html).toContain("Each agent plans this run from its goal and allowed tools");
+    expect(html).toContain("Day Architect");
+    expect(html).not.toContain("Writing its full path");
+    expect(html).not.toContain("Writing its plan");
+    expect(html).toContain("Turn it on");
+  });
+
+  it("keeps access and test/add controls visible for a ready but unactivated draft", () => {
+    const configured = crew({ phase: "ready", questions: [], missing: [], draft: {
+      ...draft, requested_google_resources: ["gmail"], requested_google_capabilities: ["gmail:body"],
+    } });
+    const html = renderToString(<CrewSetupCard crew={configured} />);
+    expect(html).toContain("Gmail: Read inbox headers");
+    expect(html).toContain("Gmail: Read email contents");
+    expect(html).toContain("Turn it on");
+    expect(configured.status).toBe("draft");
   });
 
   it("while it tests, says only Testing…: no example, nothing to press again", () => {
     const sample = { gmail: [{ sender: "Asha <asha@example.com>", subject: "Quick sync?", text: "Free at 10:00 or 14:00?" }] };
     const html = renderToString(<CrewSetupCard crew={crew({ first_run: { status: "running", phase: "writing_sample", message: "Writing a sample email to test it with…", tested_with: "sample", sample } })} />);
     expect(html).toContain("Testing…");
-    expect(html).not.toContain("Quick sync?");
-    expect(html).not.toContain("sample");
-    expect(html).not.toContain("Skip test");
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>.*Testing…/);
+    expect(html).not.toContain("Quick sync?");  // the made-up email itself is never shown
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Turn it on</);  // nothing to press meanwhile
   });
 
   it("after a test on an example, says how it went, not the example", () => {
@@ -64,15 +88,23 @@ describe("skipping the setup test", () => {
     expect(html).toContain("calendar.create: did 1, should do 0");
   });
 
-  it("granting is one step: everything Mavo decided it needs is listed and on, the details fold away", () => {
+  it("lists everything a new agent needs, all off, and will not turn it on until each is allowed", () => {
     const workflow_draft = { final: "desk", steps: [{ id: "read_gmail", kind: "read", source: "gmail" }, { id: "desk", kind: "automation", automation: "agent.desk", uses: ["read_gmail"] }] };
     const asks = { ...draft, requested_google_resources: ["gmail", "calendar"], requested_actions: [{ operation: "gmail.send" }, { operation: "calendar.create" }] };
     const html = renderToString(<CrewSetupCard crew={{ ...crew({ changes_things: true, workflow_draft }), configuration_plan: { phase: "needs_access", questions: [], missing: [], draft: asks, changes_things: true, workflow_draft } } as unknown as CrewInstance} />);
-    expect(html).toContain("It will be allowed to");
+    expect(html).toContain("What it needs");
     for (const item of ["Gmail: Read inbox headers", "Calendar: Read events"]) expect(html).toContain(item);
-    expect(html.match(/<li(?![^>]*data-off)[^>]*><svg/g)?.length).toBeGreaterThanOrEqual(4);  // reads and both actions, all on
-    expect(html).not.toContain("data-off");
-    expect(html).toContain("<summary>Change what it can do</summary>");
+    expect(html).not.toMatch(/role="switch" aria-checked="true"/);  // nothing starts allowed
+    expect(html).toContain("data-off");
+    expect(html).toMatch(/<button class="btn-primary" disabled="">[^<]*(<[^>]*>)*Turn it on/);
+    expect(html).toContain("<summary>More options</summary>");
+  });
+
+  it("names what is still to allow", () => {
+    const needs = missingNeeds([{ operation: "gmail.send" }, { operation: "calendar.create" }], { "gmail.send": { enabled: true } }, ["gmail:read", "calendar:read"], ["gmail:read"]);
+    expect(needs).toHaveLength(2);
+    expect(needs.join(" ")).toMatch(/Calendar/);
+    expect(missingNeeds([{ operation: "gmail.send" }], { "gmail.send": { enabled: true } }, ["gmail:read"], ["gmail:read"])).toEqual([]);
   });
 
   it("asks each thing once: reading here, sending and booking with the actions", () => {
@@ -81,7 +113,7 @@ describe("skipping the setup test", () => {
     expect(html).toContain("Read inbox headers");
     expect(html).not.toContain("Send emails");  // the Send email action carries it
     expect(html).not.toContain("Create, edit, and delete events");
-    expect(html).toContain("<summary>Change what it can do</summary>");  // folded even before its plan
+    expect(html).toContain("<summary>More options</summary>");  // folded even before its plan
   });
 
   it("a crew run by the guarded agent is turned on directly, with no test of its own", () => {
@@ -150,20 +182,22 @@ describe("skipping the setup test", () => {
     expect(html).not.toContain("The test didn’t work");
   });
 
-  it("lets the person choose how thoroughly to test a crew that changes things", () => {
+  it("turns an agent on with no setup test to choose or run", () => {
     const workflow_draft = { final: "send", steps: [{ id: "mail", kind: "read", source: "gmail" }, { id: "send", kind: "act", operation: "gmail.send", args_from: "mail" }] };
     const html = renderToString(<CrewSetupCard crew={crew({ changes_things: true, test_level: "quick", workflow_draft })} />);
-    for (const text of ["Turn it on", "Test it first", "Quick", "Standard", "Thorough", "4 test emails, 1 fix round. Fastest and cheapest.", "Start the test"]) expect(html).toContain(text);
-    expect(html).not.toContain("Skip test");
+    expect(html).toContain("Turn it on");
+    for (const text of ["Test it first", "Start the test", "4 test emails", "To test it, first"]) expect(html).not.toContain(text);
     const writing = renderToString(<CrewSetupCard crew={crew({ changes_things: true, workflow_writing: "2026-11-14T12:00:00" })} />);
     expect(writing).toContain("Writing its plan…");
-    expect(renderToString(<CrewSetupCard crew={crew({ changes_things: false })} />)).not.toContain("Thorough");
+    const reads = renderToString(<CrewSetupCard crew={crew({ changes_things: false })} />);
+    expect(reads).toContain("Turn it on");
+    for (const text of ["Quick check", "Try it on a sample first"]) expect(reads).not.toContain(text);
   });
 
   it("tells the person it was turned on without a test", () => {
-    const html = renderToString(<CrewSetupCard crew={crew({ first_run: { status: "skipped", message: "" }, ask_first: { since: "x", count: 3 }, missing: [] }, "active")} />);
+    const html = renderToString(<CrewSetupCard crew={crew({ first_run: { status: "skipped", message: "" }, missing: [] }, "active")} />);
     expect(html).toContain("Turned on without a test.");
-    expect(html).toContain("It asks you before its first 3 changes.");
+    expect(html).not.toContain("asks you before");
     expect(html).not.toContain("Skip test");
   });
 });
@@ -194,7 +228,7 @@ describe("the moment a test passes", () => {
     configuration_plan: { phase: "needs_access", questions: [], missing: [], draft, first_run: { status, message: "" } } } as unknown as CrewInstance);
 
   it("celebrates when it sees the test go from running to passed, and not otherwise", () => {
-    expect(renderToString(<CrewSetupCard crew={crew("passed")} />)).not.toContain("celebrate");  // never seen running
+    expect(renderToString(<CrewSetupCard crew={crew("passed")} />)).not.toContain('class="celebrate');  // never seen running
     renderToString(<CrewSetupCard crew={crew("running")} />);
     const html = renderToString(<CrewSetupCard crew={crew("passed")} />);
     expect(html).toContain('class="celebrate"');

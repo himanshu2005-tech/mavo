@@ -2,8 +2,6 @@
 """Mavo's shared memory: "my mom is Sita", told to one agent, is known by every agent, the chat
 and one-time tasks, and can be seen, corrected and removed."""
 
-from mavo.coordinator_client import CoordinatorClient
-from mavo.coordinator_contract import GatewayTurn, PlannerContext
 from tests.test_crew_ask import news_crew, sorter
 from tests.test_planner import planning, turn  # noqa: F401
 from tests.test_scenarios import checkpoint, decide, run_work
@@ -95,42 +93,3 @@ def test_memory_can_be_added_by_hand_and_removed(planning):
     assert [f["text"] for f in listed] == ["My dog is Bruno"] and listed[0]["source"] == "you"
     assert client.delete(f"/api/v1/memory/{listed[0]['id']}", headers=auth).json() == []
     assert client.delete("/api/v1/memory/nope", headers=auth).status_code == 404
-
-
-def test_an_empty_memory_is_left_out_so_an_older_gateway_still_accepts_the_turn():
-    import asyncio
-
-    import httpx
-
-    sent = []
-
-    def handler(request):
-        import json
-
-        sent.append(json.loads(request.content))
-        return httpx.Response(200, json={"decision": {"reply": "Hi."}, "model": "m"})
-
-    class Firebase:
-        credentials = type("C", (), {"get": staticmethod(lambda key: '{"id_token": "t"}')})()
-
-        async def refresh(self):
-            return None
-
-        def status(self):
-            return {"signed_in": True}
-
-    client = CoordinatorClient.__new__(CoordinatorClient)
-    client.url, client.firebase, client.transport = (
-        "http://gw",
-        Firebase(),
-        httpx.MockTransport(handler),
-    )
-    for memory_now in ([], ["My mom is Sita"]):
-        payload = GatewayTurn(
-            request_id="00000000-0000-0000-0000-000000000000",
-            messages=[{"role": "user", "content": "hi"}],
-            context=PlannerContext(local_time="now", memory=memory_now),
-        )
-        asyncio.run(client.complete(payload))
-    assert "memory" not in sent[0]["context"]
-    assert sent[1]["context"]["memory"] == ["My mom is Sita"]

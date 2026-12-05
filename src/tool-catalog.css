@@ -1,0 +1,29 @@
+.tool-catalog { min-width: 0; border: 1px solid var(--border); border-radius: 10px; }
+.tool-catalog-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; border: 0; border-radius: inherit; padding: 12px; background: transparent; color: var(--text); font-size: 12px; text-align: left; cursor: pointer; }
+.tool-catalog-toggle[aria-expanded=true] > svg { transform: rotate(180deg); }
+.tool-catalog-content { min-width: 0; padding: 0 12px 12px; }
+.tool-tag-note { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.tool-tag-note > svg { display: inline-block; vertical-align: middle; }
+.tool-tag-note button { color: var(--text); text-decoration: underline; }
+.tool-tag-search { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); }
+.tool-tag-search input { min-width: 0; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12px; outline: none; }
+.tool-tag-search:focus-within { outline: 1px solid var(--text); }
+.tool-tag-scroll { max-height: 440px; overflow: auto; margin-top: 14px; scrollbar-width: thin; }
+.tool-tag-groups { min-width: 0; }
+.tool-tag-groups section + section { margin-top: 18px; }
+.tool-tag-groups h4 { display: flex; justify-content: space-between; margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 500; }
+.tool-tag-groups ul { list-style: none; margin: 0; padding: 0; }
+.tool-tag-groups li + li { border-top: 1px solid var(--border); }
+.tool-tag > summary { display: flex; align-items: center; gap: 7px; padding: 10px 0; list-style: none; cursor: pointer; }
+.tool-tag > summary::before, .tool-tag > summary::marker { content: none; display: none; }
+.tool-tag > summary::-webkit-details-marker { display: none; }
+.tool-tag-name { flex: 1; min-width: 0; color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.tool-tag-name > small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.tool-tag-cost { flex: 0 1 auto; color: var(--muted); font-size: 10px; text-align: right; }
+.tool-tag > summary > svg { flex-shrink: 0; color: var(--muted); }
+.tool-tag[open] > summary > svg { transform: rotate(180deg); }
+.tool-tag > div { padding: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+.tool-tag code { color: var(--muted); font-size: 10px; }
+.tool-tag p { margin: 7px 0 0; }
+.tool-tag .tool-tag-blocked { padding-left: 8px; border-left: 2px solid var(--border); color: var(--text); }
+.tool-catalog button:focus-visible, .tool-catalog summary:focus-visible, .tool-tag-scroll:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }

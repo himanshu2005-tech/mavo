@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { actionRuleInput } from "./actionRuleInput";
-import type { CrewProposal, GoogleCapability, GoogleConnectionCheck, GoogleResource, GoogleStatus, WeatherLocation, ActionRequest, FirebaseStatus } from "../types";
+
+/** When new agents ask first: sending email, changing events and tasks, GitHub (true = ask). */
+export type ActionAsks = { send: boolean; calendar: boolean; github: boolean };
+import type { CrewProposal, GoogleCapability, GoogleConnectionCheck, GoogleResource, GoogleStatus, WeatherLocation, ActionRequest } from "../types";
 import type { AppStatus, ChatResponse, Conversation, CrewInput, CrewInstance, CrewRun, CrewTemplate, ModelRoute, ModelRouteInput, ProviderConfiguration, ProviderId, Reminder, RouteTest, WeatherSnapshot } from "../types";
 
 interface BackendConfig {
@@ -9,6 +12,27 @@ interface BackendConfig {
 }
 
 let cachedConfig: BackendConfig | null = null;
+
+/** A "show me once" in progress: the pages walked, the one in front, and the lists marked. */
+/** A look at Mavo's browser while a Crew works in it: the frame is a base64 JPEG, sent only when
+ *  newer than the `since` asked for. */
+export interface BrowserLive {
+  open: boolean;
+  url?: string;
+  title?: string;
+  doing?: string | null;
+  busy?: boolean;
+  seq?: number;
+  frame?: string;
+}
+
+export interface ShowMeState {
+  start: string;
+  open: boolean;
+  current: { url: string; title: string } | null;
+  visited: { url: string; title: string }[];
+  marked: { url: string; title: string }[];
+}
 
 export interface CoreProblem {
   code: string;
@@ -31,8 +55,8 @@ async function backendConfig(): Promise<BackendConfig> {
     cachedConfig = await invoke<BackendConfig>("backend_config");
     return cachedConfig;
   } catch {
-    const baseUrl = import.meta.env.VITE_MAVO_API_URL as string | undefined;
-    const token = import.meta.env.VITE_MAVO_API_TOKEN as string | undefined;
+    const baseUrl = import.meta.env.DEV ? import.meta.env.VITE_MAVO_API_URL as string | undefined : undefined;
+    const token = import.meta.env.DEV ? import.meta.env.VITE_MAVO_API_TOKEN as string | undefined : undefined;
     if (baseUrl && token) {
       cachedConfig = { base_url: baseUrl, token };
       return cachedConfig;
@@ -44,8 +68,9 @@ async function backendConfig(): Promise<BackendConfig> {
 /** How long each kind of request may take. A sample run waits on the agent's model, a sign-in check
  * is bounded by the backend, everything else is quick. */
 export function requestLimit(path: string): number {
+  if (path.startsWith('/reminders/watch')) return 25_000;
   if (path.startsWith('/runtime/activity')) return 4000;
-  if (path === '/reminders/due' || path === '/auth/firebase') return 4000;
+  if (path === '/reminders/due' || path === '/session') return 4000;
   if (path === "/core/turn") return 215_000;
   if (path.split('?')[0] === "/core/status") return 10_000;
   if (/^\/crew\/[^/]+\/trial$/.test(path)) return 300_000;
@@ -66,11 +91,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   };
   let response: Response | undefined;
   let networkError: unknown;
-  const attempts = path.startsWith('/runtime/activity') || path === '/reminders/due' || path === '/auth/firebase'
+  const attempts = path.startsWith('/reminders/watch') || path.startsWith('/runtime/activity') || path === '/reminders/due' || path === '/session'
     ? 1 : !init?.method || init.method === "GET" ? 20 : 1;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      response = await fetch(`${config.base_url}/api/v1${path}`, { ...options, signal: AbortSignal.timeout(requestLimit(path)) });
+      const timeout = AbortSignal.timeout(requestLimit(path));
+      const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+      response = await fetch(`${config.base_url}/api/v1${path}`, { ...options, signal });
       break;
     } catch (error) {
       networkError = error;
@@ -80,7 +107,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!response) {
-    if(path==='/auth/firebase') throw new ApiError('Mavo’s local service is not reachable yet.',0);
+    if(path==='/session') throw new ApiError('Mavo’s local service is not reachable yet.',0);
     if(path==='/core/turn') throw new ApiError(
       'Mavo could not confirm the outcome of this message. Check the conversation and Activity before sending it again.', 0,
       {code:'core_delivery_unknown',message:'Mavo lost contact with Core before receiving a confirmed answer.',action:'Your message is kept below. Check the conversation and Activity before sending again; work may still be processing.',retryable:false,request_id:null});
@@ -105,6 +132,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/** What a turn the person stopped ends with: not an error to show. */
+export const STOPPED_REPLY = "Stopped.";
+
 /** One chat turn, its reply streamed: onReply gets the text so far while Mavo writes it. Same
  *  result and errors as /core/turn; a backend without streaming falls back to it. */
 async function streamTurn(body: Record<string, unknown>, onReply: (text: string) => void): Promise<import('../types').CoordinatorResponse> {
@@ -112,7 +142,7 @@ async function streamTurn(body: Record<string, unknown>, onReply: (text: string)
   let response: Response;
   try {
     response = await fetch(`${config.base_url}/api/v1/core/turn/stream`, {
-      method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(requestLimit("/core/turn")),
+      method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(2 * requestLimit("/core/turn")), // may first wait for the last reply,
       headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${config.token}` },
     });
   } catch {
@@ -135,6 +165,7 @@ async function streamTurn(body: Record<string, unknown>, onReply: (text: string)
       const event = JSON.parse(line.slice(5)) as { type: string; text?: string; result?: import('../types').CoordinatorResponse; status?: number; detail?: string; error?: CoreProblem };
       if (event.type === "reply" && event.text) onReply(event.text);
       else if (event.type === "done" && event.result) return event.result;
+      else if (event.type === "stopped") throw new ApiError(STOPPED_REPLY, 499);
       else if (event.type === "error") throw new ApiError(event.detail ?? (event.error ? `${event.error.message} ${event.error.action}` : "Mavo could not finish this reply."), event.status ?? 500, event.error);
     }
     if (done) break;
@@ -143,8 +174,18 @@ async function streamTurn(body: Record<string, unknown>, onReply: (text: string)
 }
 
 export const api = {
+  crewUpdate: (crewId:string,id:string) => request<import('./crewUpdates').CrewUpdate>(`/crew/${encodeURIComponent(crewId)}/updates/${encodeURIComponent(id)}`),
+  applyCrewUpdate: (crewId:string,id:string,scope:'run'|'persistent',grants:string[],actions:{operation:string;rule:import('../components/ActionAccessEditor').ActionRule}[]) => request<import('./crewUpdates').CrewUpdate>(`/crew/${encodeURIComponent(crewId)}/updates/${encodeURIComponent(id)}`,{method:'POST',body:JSON.stringify({scope,grants,actions:actions.map(a=>({...a,crew_id:crewId,rule:actionRuleInput(a.rule)}))})}),
+  chatRetention: () => request<{ hours: 0 | 24 }>("/chat-retention"),
+  setChatRetention: (hours: 0 | 24) => request<{ hours: 0 | 24 }>("/chat-retention", {method: "PUT", body: JSON.stringify({hours})}),
   onboarding:()=>request<import('./onboarding').OnboardingState>('/onboarding'),
-  advanceOnboarding:(action:'next'|'back'|'skip',revision:number)=>request<import('./onboarding').OnboardingState>('/onboarding',{method:'PUT',body:JSON.stringify({action,revision})}),
+  workplace:()=>request<{folder:string|null;suggested:string}>('/workplace'),
+  setWorkplace:(folder:string)=>request<{folder:string|null;suggested:string}>('/workplace',{method:'PUT',body:JSON.stringify({folder})}),
+  saveAbout:(about:import('../components/AboutYou').About,revision:number)=>request<import('./onboarding').OnboardingState>('/onboarding/about',{method:'PUT',body:JSON.stringify({...about,revision})}),
+  memorySearch:()=>request<import('../components/MemoryEffort').MemorySearch>('/memory/search'),
+  setMemorySearch:(level:string)=>request<import('../components/MemoryEffort').MemorySearch>('/memory/search',{method:'PUT',body:JSON.stringify({level})}),
+  startOver:(confirm:string)=>request<{left:string[]}>('/start-over',{method:'POST',body:JSON.stringify({confirm})}),
+  advanceOnboarding:(action:'next'|'back',revision:number)=>request<import('./onboarding').OnboardingState>('/onboarding',{method:'PUT',body:JSON.stringify({action,revision})}),
   runtimeActivity:(after?:number)=>request<import('./executionSignals').RuntimeSnapshot>(`/runtime/activity${after===undefined?'':`?after=${after}`}`),
   trialCrew:(id:string)=>request<import('../components/SampleRun').TrialResult>(`/crew/${id}/trial`,{method:"POST"}),
   startTrial:(id:string)=>request<import('../components/SampleRun').TrialStatus>(`/crew/${id}/trial/start`,{method:"POST"}),
@@ -176,10 +217,26 @@ export const api = {
   connectGitHub:(token:string,repositories:string[],capabilities:string[])=>request("/connectors/github/connect",{method:"POST",body:JSON.stringify({token,repositories,connector_capabilities:capabilities})}),
   connectFeeds:(sources:string[])=>request<import('../types').ConnectorStatus>("/connectors/feeds/connect",{method:"POST",body:JSON.stringify({sources})}),
   disconnectConnector:(provider:string)=>request<void>(`/connectors/${encodeURIComponent(provider)}`,{method:"DELETE"}),
-  actionPolicies: (crewId?: string,includeUnavailable=false) => request<{ paused: boolean; actions: Array<{ operation: string; group: string; label: string; provider:string;available:boolean;requires_review: boolean; rule: import('../components/ActionAccessEditor').ActionRule; arguments_schema: Record<string, unknown> }> }>(`/action-policies?include_unavailable=${includeUnavailable}${crewId ? '&crew_id=' + encodeURIComponent(crewId) : ''}`),
+  actionPolicies: (crewId?: string,includeUnavailable=false) => request<{ paused: boolean; actions: Array<{ operation: string; group: string; label: string; provider:string;available:boolean;authorized?:boolean;requires_review: boolean;read_only?:boolean;confirmation?:'mandatory'|'first_runs'|'every_time'|'automatic'; rule: import('../components/ActionAccessEditor').ActionRule; arguments_schema: Record<string, unknown> }> }>(`/action-policies?include_unavailable=${includeUnavailable}${crewId ? '&crew_id=' + encodeURIComponent(crewId) : ''}`),
   actionAssignments: (operation: string) => request<Array<{id:string;name:string;status:import('../types').CrewStatus;responsibilities:string;authorized:boolean;rule:import('../components/ActionAccessEditor').ActionRule}>>(`/action-policies/${encodeURIComponent(operation)}/crew`),
   openCrewBrowser: (id:string,url:string) => request<{opened:boolean;paused:boolean;message:string}>(`/crew/${id}/browser-session`,{method:"POST",body:JSON.stringify({url})}),
   crewBrowserStatus: (id:string) => request<{open:boolean;signing_in:boolean}>(`/crew/${id}/browser-session`),
+  showMeStart: (id:string,url:string) => request<{opened:boolean;recording:boolean;message:string}>(`/crew/${id}/show-me`,{method:"POST",body:JSON.stringify({url})}),
+  browserLive: (id:string,since=0) => request<BrowserLive>(`/crew/${id}/browser/live?since=${since}`),
+  showMeState: (id:string) => request<ShowMeState>(`/crew/${id}/show-me`),
+  showMeMark: (id:string) => request<ShowMeState>(`/crew/${id}/show-me/mark`,{method:"POST"}),
+  showMeUnmark: (id:string,url:string) => request<ShowMeState>(`/crew/${id}/show-me/unmark`,{method:"POST",body:JSON.stringify({url})}),
+  showMeDone: (id:string) => request<{saved:boolean;lists:string[];titles:string[]}>(`/crew/${id}/show-me/done`,{method:"POST"}),
+  driveStart: (id:string,url:string) => request<{opened:boolean;driving:boolean;message:string}>(`/crew/${id}/drive`,{method:"POST",body:JSON.stringify({url})}),
+  driving: () => request<{driving:{crew_id:string;name:string;page:{url:string;title:string}|null;recording?:boolean;steps?:number}|null}>(`/browser/driving`),
+  driveRead: (id:string) => request<{page:{url:string;title:string};steps?:string[];needs?:string[]}>(`/crew/${id}/drive/read`,{method:"POST"}),
+  driveRecord: (id:string,on:boolean) => request<{recording:boolean;count?:number}>(`/crew/${id}/drive/record`,{method:"POST",body:JSON.stringify({on})}),
+  driveSteps: (id:string,save:boolean) => request<{saved:boolean;steps?:string[]}>(`/crew/${id}/drive/steps`,{method:"POST",body:JSON.stringify({save})}),
+  shownSteps: (id:string) => request<{steps:string[]}>(`/crew/${id}/shown-steps`),
+  forgetSteps: (id:string) => request<void>(`/crew/${id}/shown-steps`,{method:"DELETE"}),
+  driveCancel: (id:string) => request<{cancelled:boolean}>(`/crew/${id}/drive/cancel`,{method:"POST"}),
+  readPage: (id:string,url:string,title:string) => request<import('../types').CrewAsk>(`/crew/${id}/read-page`,{method:"POST",body:JSON.stringify({url,title})}),
+  showMeCancel: (id:string) => request<{cancelled:boolean}>(`/crew/${id}/show-me/cancel`,{method:"POST"}),
   saveActionPolicy: (operation: string, rule: import('../components/ActionAccessEditor').ActionRule, crewId?: string) => request('/action-policies', {method: 'PUT', body: JSON.stringify({operation, rule: actionRuleInput(rule), crew_id: crewId ?? null})}),
   setAllActions: (mode:"off"|"limited"|"unrestricted", crewId?:string, confirm=false) => request<import('../types').BulkResult>('/action-policies/bulk', {method: 'PUT', body: JSON.stringify({mode, crew_id: crewId ?? null, confirm})}),
   runApprovals: () => request<import('../types').RunApproval[]>('/projects/approvals'),
@@ -189,7 +246,7 @@ export const api = {
   removeAutomation: (name:string) => request<void>(`/automations/${encodeURIComponent(name)}`, {method: 'DELETE'}),
   /** OK a change a crew holds for the person (its first changes, when they chose to be asked). */
   approveChange: (id:string) => request<{status:string}>(`/actions/${encodeURIComponent(id)}/approve`, {method: 'POST'}),
-  rejectAction: (id:string) => request<{status:string}>(`/actions/${encodeURIComponent(id)}/reject`, {method: 'POST'}),
+  rejectAction: (id:string, note?:string) => request<{status:string}>(`/actions/${encodeURIComponent(id)}/reject`, {method: 'POST', ...(note?.trim() ? {body: JSON.stringify({note: note.trim()})} : {})}),
   projects: () => request<{folder:string|null;error?:string;projects:import('../types').ProjectInfo[]}>('/projects'),
   trustProject: (name:string, trusted:boolean) => request<{project:string;trusted:boolean}>(`/projects/${encodeURIComponent(name)}/trust`, {method: 'PUT', body: JSON.stringify({trusted})}),
   tasks: (conversationId?:string) => request<import('../types').TaskRun[]>('/tasks'+(conversationId?`?conversation_id=${encodeURIComponent(conversationId)}`:'')),
@@ -212,21 +269,30 @@ export const api = {
   coreConversation: (id?:string) => request<{ conversation: Conversation | null; crew_proposals: CrewProposal[]; planning_crew_id?:string | null; setup_drafts?:CrewInstance[] }>(`/core/conversation${id?'?conversation_id='+encodeURIComponent(id):''}`),
   coreConversations: () => request<Conversation[]>("/core/conversations"),
   createCoreConversation: () => request<Conversation>("/core/conversations",{method:"POST"}),
+  /** A new agent's setup in plain words, and Allow all (the desktop overlay's New agent). */
+  quickSetup: (id: string) => request<import('../components/QuickCreate').SetupSummary>(`/crew/${id}/quick-setup`),
+  quickSetupOn: (id: string, test = false) => request<{ name: string; status: string; running: boolean; first_run: { status?: string } }>(`/crew/${id}/quick-setup`, { method: "POST", body: JSON.stringify({ test }) }),
   renameConversation: (id:string,title:string) => request<Conversation>(`/conversations/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify({title})}),
   crewDrafts: () => request<CrewInstance[]>("/crew-drafts"),
   coreStatus: (refresh = false) => request<import('../types').CoreStatus>(`/core/status${refresh ? '?refresh=true' : ''}`),
+  stopTurn: (requestId: string) => request<{ stopped: boolean }>(`/core/turn/${encodeURIComponent(requestId)}/stop`, { method: "POST" }),
   coordinatorTurnStream: (onReply:(text:string)=>void, message: string, sessionId = "main", crewId?: string, requestId = crypto.randomUUID(), conversationId?:string, mentionedCrewIds?:string[],mentionedAgentIds?:string[],attachments?:string[]) => streamTurn({message,session_id:sessionId,crew_id:crewId??null,request_id:requestId,conversation_id:conversationId??null,mentioned_crew_ids:mentionedCrewIds??[],mentioned_agent_ids:mentionedAgentIds??[],attachments:attachments??[]},onReply),
   coordinatorTurn: (message: string, sessionId = "main", crewId?: string, requestId = crypto.randomUUID(), conversationId?:string, mentionedCrewIds?:string[],mentionedAgentIds?:string[],attachments?:string[]) => request<import('../types').CoordinatorResponse>("/core/turn", {method:"POST",body:JSON.stringify({message,session_id:sessionId,crew_id:crewId??null,request_id:requestId,conversation_id:conversationId??null,mentioned_crew_ids:mentionedCrewIds??[],mentioned_agent_ids:mentionedAgentIds??[],attachments:attachments??[]})}),
   orchestrationEvents:(conversationId?:string)=>request<import('./orchestration').ConversationActivity[]>(`/orchestration/events${conversationId?`?conversation_id=${encodeURIComponent(conversationId)}`:''}`),
   agentMessages:(crewId?:string)=>request<import('./orchestration').AgentMessage[]>(`/orchestration/messages${crewId?`?crew_id=${encodeURIComponent(crewId)}`:''}`),
+  activityEvent:(id:string)=>request<import('./orchestration').ConversationActivity>(`/orchestration/events/${id}`),
   answerActivity:(id:string,revision:number,answer:string,decision:'answer'|'grant'|'decline'='answer')=>request(`/orchestration/events/${id}/answer`,{method:'POST',body:JSON.stringify({revision,answer,decision})}),
   applyConfiguration:(id:string)=>request<import('./orchestration').ConfigEdit>(`/configuration/${id}/apply`,{method:'POST'}),
+  crewInstructions:(id:string)=>request<import('./orchestration').CrewInstructions>(`/crew/${encodeURIComponent(id)}/instructions`),
+  saveCrewInstructions:(id:string,input:{instructions:string;scope:'run'|'persistent';version:number;request_id:string})=>request<import('./orchestration').CrewInstructions>(`/crew/${encodeURIComponent(id)}/instructions`,{method:'PUT',body:JSON.stringify(input)}),
   rollbackConfiguration:(id:string)=>request<import('./orchestration').ConfigEdit>(`/configuration/${id}/rollback`,{method:'POST'}),
   planningRoute:()=>request<{route_id:string|null}>('/orchestration/planner'),
   verifyTaskCheckpoint:(runId:string,stepId:string,output:string)=>request<import('../types').TaskRun>(`/tasks/${runId}/checkpoint`,{method:'POST',body:JSON.stringify({step_id:stepId,verified_output:output})}),
+  agentsModel:()=>request<{route_id:string|null}>('/orchestration/agents-model'),
+  setAgentsModel:(routeId:string|null)=>request<{route_id:string|null}>('/orchestration/agents-model',{method:'PUT',body:JSON.stringify({route_id:routeId})}),
   setPlanningRoute:(routeId:string|null)=>request<{route_id:string|null}>('/orchestration/planner',{method:'PUT',body:JSON.stringify({route_id:routeId})}),
-  allowCrew: (id:string, payload:{capabilities:GoogleCapability[];notifications?:boolean}) => request<CrewInstance>(`/crew/${encodeURIComponent(id)}/allow`,{method:"POST",body:JSON.stringify(payload)}),
-  setCrewAccess: (id:string, payload:{capabilities:GoogleCapability[];connector_capabilities?:string[];actions:Record<string,import('../components/ActionAccessEditor').ActionRule>;notifications:boolean;device_metrics:boolean;temp_cleanup?:boolean;weather?:boolean;route_id:string|null;skip_test?:boolean;test_level?:'quick'|'standard'|'thorough'}) => request<CrewInstance>(`/crew/${id}/access`,{method:"POST",body:JSON.stringify({...payload,actions:Object.fromEntries(Object.entries(payload.actions).map(([operation,rule])=>[operation,actionRuleInput(rule)]))})}),
+  allowCrew: (id:string, payload:{capabilities:GoogleCapability[];actions?:string[];ask?:Record<string,boolean>;notifications?:boolean}) => request<CrewInstance>(`/crew/${encodeURIComponent(id)}/allow`,{method:"POST",body:JSON.stringify(payload)}),
+  setCrewAccess: (id:string, payload:{capabilities:GoogleCapability[];connector_capabilities?:string[];actions:Record<string,import('../components/ActionAccessEditor').ActionRule>;notifications:boolean;device_metrics:boolean;temp_cleanup?:boolean;weather?:boolean;route_id:string|null;skip_test?:boolean;test_level?:'quick'|'standard'|'thorough';planning_mode?:'adaptive'}) => request<CrewInstance>(`/crew/${id}/access`,{method:"POST",body:JSON.stringify({...payload,actions:Object.fromEntries(Object.entries(payload.actions).map(([operation,rule])=>[operation,actionRuleInput(rule)]))})}),
   /** Turn on a path that passed most of its tests, after seeing the cases it may get wrong. */
   acceptWorkflow:(id:string)=>request<CrewInstance>(`/crew/${encodeURIComponent(id)}/workflow/accept`,{method:'POST'}),
   /** The hours, days and meeting length a crew's agent works with. */
@@ -238,20 +304,29 @@ export const api = {
   openProject: (name:string, what:"app"|"folder") => request<void>(`/projects/${encodeURIComponent(name)}/open`,{method:"POST",body:JSON.stringify({what})}),
   mavoAgents: () => request<import('../types').MavoAgent[]>("/mavo-agents"),
   crewAsks: (id:string) => request<import('../types').CrewAsk[]>(`/crew/${encodeURIComponent(id)}/asks`),
+  allowAsk: (id:string,itemId:string) => request<import('../types').CrewAsk | { connect: import('../types').GoogleCapability[] }>(`/crew/${encodeURIComponent(id)}/asks/${encodeURIComponent(itemId)}/allow`,{method:"POST"}),
   askCrew: (id:string,question:string) => request<import('../types').CrewAsk>(`/crew/${encodeURIComponent(id)}/asks`,{method:"POST",body:JSON.stringify({question})}),
   attention: () => request<{ digest_minutes: number; enabled: boolean }>("/attention"),
+  actionAsks: () => request<ActionAsks>("/action-asks"),
+  saveActionAsks: (body: Partial<ActionAsks>) => request<ActionAsks>("/action-asks", { method: "PUT", body: JSON.stringify(body) }),
   saveAttention: (body: { digest_minutes?: number; enabled?: boolean }) => request<{ digest_minutes: number; enabled: boolean }>("/attention", { method: "PUT", body: JSON.stringify(body) }),
   setDelivery: (id:string, delivery:"auto"|"now"|"summary") => request<{ crew_id: string; delivery: string }>(`/crew/${encodeURIComponent(id)}/delivery`, { method: "PUT", body: JSON.stringify({ delivery }) }),
   forgetNote: (id:string,index:number) => request<CrewInstance>(`/crew/${encodeURIComponent(id)}/notes/${index}`,{method:"DELETE"}),
   forgetPreference: (id:string,index:number) => request<CrewInstance>(`/crew/${encodeURIComponent(id)}/preferences/${index}`,{method:"DELETE"}),
   memory: () => request<import('../types').MemoryFact[]>("/memory"),
+  mailLearning: () => request<import('../types').MailLearning>("/memory/mail"),
+  setMailLearning: (on:boolean) => request<import('../types').MailLearning>("/memory/mail",{method:"PUT",body:JSON.stringify({on})}),
+  learnFromMail: () => request<import('../types').MailLearning>("/memory/mail/run",{method:"POST"}),
   addMemory: (text:string) => request<import('../types').MemoryFact[]>("/memory",{method:"POST",body:JSON.stringify({text})}),
   forgetMemory: (id:string) => request<import('../types').MemoryFact[]>(`/memory/${encodeURIComponent(id)}`,{method:"DELETE"}),
+  toolTags: (crewId?:string) => request<{tags:import('../types').ToolTag[]}>(`/tool-tags${crewId ? `?crew_id=${encodeURIComponent(crewId)}` : ""}`),
   recipe: (crewId:string) => request<import('../types').RecipeView>(`/crew/${encodeURIComponent(crewId)}/recipe`),
   replanRecipe: (crewId:string) => request<import('../types').RecipeView>(`/crew/${encodeURIComponent(crewId)}/recipe/replan`,{method:"POST"}),
   editMemory: (id:string,text:string) => request<import('../types').MemoryFact[]>(`/memory/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify({text})}),
   files: () => request<import('../types').SavedFile[]>("/files"),
   saveFile: (name:string,data:string) => request<import('../types').SavedFile>("/files",{method:"POST",body:JSON.stringify({name,data})}),
+  filePreview: (id:string) => request<import('../types').FilePreview>(`/files/${encodeURIComponent(id)}/preview`),
+  describeFile: (id:string, about:string) => request<import('../types').SavedFile>(`/files/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify({about})}),
   deleteFile: (id:string) => request<void>(`/files/${encodeURIComponent(id)}`,{method:"DELETE"}),
   /** A saved file's bytes, to open or save it. */
   fileBlob: async (id:string) => {
@@ -260,6 +335,8 @@ export const api = {
     if (!response.ok) throw new ApiError("That file could not be opened.", response.status);
     return response.blob();
   },
+  voice: () => request<import('./voice').VoiceState>("/voice"),
+  setVoice: (change: Partial<import('./voice').VoiceState>) => request<import('./voice').VoiceState>("/voice", { method: "PUT", body: JSON.stringify(change) }),
   clearAsks: (id:string) => request<void>(`/crew/${encodeURIComponent(id)}/asks`,{method:"DELETE"}),
   replyCrew: (id:string,message:string) => request<CrewInstance>(`/crew/${id}/reply`,{method:"POST",body:JSON.stringify({message})}),
   dismissProposal: (id: string) => request<void>(`/core/proposals/${id}/dismiss`, { method: "POST" }),
@@ -279,10 +356,8 @@ export const api = {
   googleItem: (service: GoogleResource, id: string) => request<Record<string,unknown>>(`/resources/google/${service}/items/${encodeURIComponent(id)}`),
   actions: () => request<ActionRequest[]>("/actions"),
   proposeAction: (operation: string, args: Record<string, unknown>) => request<ActionRequest>("/actions", { method: "POST", body: JSON.stringify({ operation, arguments: args }) }),
-  firebaseStatus: () => request<FirebaseStatus>("/auth/firebase"),
-  firebaseStart: () => request<{ authorization_url: string }>("/auth/firebase/start", { method: "POST" }),
-  firebaseCancel: () => request<FirebaseStatus>("/auth/firebase/cancel", { method: "POST" }),
-  firebaseSignOut: () => request<void>("/auth/firebase", { method: "DELETE" }),
+  /** Startup check: Mavo's local service answers. There is no account. */
+  session: () => request<{ ready: boolean }>("/session"),
   cancelGoogleSignIn: () => request<GoogleStatus>("/auth/google/cancel", { method: "POST" }),
   checkGoogleConnection: () => request<GoogleConnectionCheck>("/auth/google/check", { method: "POST" }),
   disconnectGoogle: () => request<void>("/auth/google", { method: "DELETE" }),
@@ -330,6 +405,7 @@ export const api = {
   deleteCrew: (id: string) => request<void>(`/crew/${id}`, { method: "DELETE" }),
   weather: (location: string) => request<WeatherSnapshot>(`/resources/weather?location=${encodeURIComponent(location)}`),
   dueReminders: () => request<Reminder[]>("/reminders/due"),
+  watchReminders: (cursor: string, signal: AbortSignal) => request<{cursor:string;reminders:Reminder[]}>(`/reminders/watch?cursor=${encodeURIComponent(cursor)}`, {signal}),
   reminderHistory: () => request<Reminder[]>("/reminders"),
   /** The person's answer to an agent's question: that item carries on with it. */
   answerReminder: (id: string, answer: string) => request<void>(`/reminders/${encodeURIComponent(id)}/answer`, { method: "POST", body: JSON.stringify({ answer }) }),

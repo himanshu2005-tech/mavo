@@ -27,10 +27,10 @@ async def main():
             request = route.request
             assert request.method == "GET", "This check must not mutate the workspace"
             path = request.url.split('/api/v1/')[-1].split('?')[0]
-            if path == 'auth/firebase':
-                value = dict(configured=True, signed_in=True, phase="idle", name="Fixture", error=None)
+            if path == 'session':
+                value = dict(ready=True, configured=True, signed_in=True, phase="idle", name="Fixture", error=None)
             elif path == 'onboarding':
-                value = dict(version=1, step="complete", revision=3, account_key="fixture", completed_at="2026-11-08T00:00:00Z", providers_skipped=False)
+                value = dict(version=2, step="complete", revision=3, account_key="fixture", completed_at="2026-11-08T00:00:00Z", providers_skipped=False)
             elif path == 'status':
                 value = dict(service="mavo", version="fixture", database="connected", providers=[])
             elif path == 'routes':

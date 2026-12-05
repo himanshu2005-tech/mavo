@@ -92,8 +92,8 @@ async def main():
         method = route.request.method
         if method != "GET":
             writes.append(path)
-        if path == "/auth/firebase":
-            value = {
+        if path == "/session":
+            value = {"ready": True, 
                 "configured": True,
                 "signed_in": False,
                 "phase": "idle",

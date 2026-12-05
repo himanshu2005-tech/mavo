@@ -24,4 +24,30 @@ it("draws a run live: its steps, a bar, and the actions ticked off", () => {
   expect(html).toContain('aria-label="Done"');
   expect(html).toContain('aria-label="Working"');
   expect(html).toContain("la-bar");
+  // One segment per step: the first done, the second being worked on now.
+  expect(html).toContain('<div class="la-bar la-segments" aria-hidden="true"><i data-state="done"></i><i data-state="now"></i></div>');
+  expect(html).toContain("Step 2 of 2");
+  expect(html).toContain('<span class="la-pulse" data-state="running" role="img" aria-label="Working">');
+});
+
+it("uses readable tool names and does not mark refused actions as done", () => {
+  const [row] = liveRows([{label:"item", text:"This run · calendar.create",tool:"calendar.create",outcome:"refused"}]);
+  expect(row.text).toBe("Book");
+  expect(row.state).toBe("failed");
+});
+
+it("offers a stop control and keeps technical work collapsed", () => {
+  const cycle = {run_id:"r",status:"running",started_at:new Date().toISOString(),steps:[],done:0,total:1,thoughts:[]} as unknown as CrewCycle;
+  const html = renderToStaticMarkup(<LiveActions cycle={cycle} onStop={async () => {}} />);
+  expect(html).toContain('aria-label="Stop this run"');
+  expect(html).toContain('<details class="la-work-details">');
+  expect(html).not.toContain('<details open');
+});
+
+it("does not animate ongoing work while waiting for a human answer", () => {
+  const cycle = {run_id:"r",status:"needs_you",started_at:new Date().toISOString(),steps:[],done:0,total:1,thoughts:[]} as unknown as CrewCycle;
+  const html = renderToStaticMarkup(<LiveActions cycle={cycle} onStop={async () => {}} />);
+  expect(html).toContain("Waiting for your answer");
+  expect(html).toContain('aria-label="Stop this run"');
+  expect(html).not.toContain('aria-label="Working"');
 });

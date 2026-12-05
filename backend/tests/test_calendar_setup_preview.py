@@ -77,6 +77,12 @@ def setup_planner(action_env):
                     "summary": "Preview: one focus block. Nothing was written.",
                 }
             ),
+            json.dumps(
+                {
+                    "state": "wait_for_next_review",
+                    "summary": "Reviewed one proposed focus block. No calendar changes were made.\nVERDICT: pass",
+                }
+            ),
         ]
     )
     return client, auth, runtime, crew_id, state
@@ -112,9 +118,10 @@ def test_missing_action_access_never_silently_activates_or_spends_calls(action_e
         headers=auth,
         json={"capabilities": ["calendar:read", "calendar:write"]},
     )
-    assert response.status_code == 200
-    assert response.json()["status"] == "draft"
-    assert "Allow calendar.create" in response.json()["configuration_plan"]["missing"]
+    # Refused, naming what is still to allow; it stays a draft.
+    assert response.status_code == 409 and "calendar.create" in response.text
+    with runtime.factory() as session:
+        assert session.get(CrewInstance, crew_id).status == "draft"
     runtime.router.chat.assert_not_called()
     assert not state["writes"]
 
@@ -124,13 +131,13 @@ def test_calendar_test_previews_changes_and_requires_explicit_enable(action_env)
     client, auth, runtime, crew_id, state = env
     crew, record = preview(env)
     assert crew["status"] == "draft" and not crew["is_running"]
-    assert record["kind"] == "action_preview" and record["measured_calls"] == 2
+    assert record["kind"] == "action_preview" and record["measured_calls"] == 3
     assert record["proposed_actions"][0]["arguments"]["summary"] == "Focus block"
     assert (
         "Review the test preview before enabling changes" in crew["configuration_plan"]["missing"]
     )
     assert not state["writes"]
-    assert runtime.router.chat.await_count == 2
+    assert runtime.router.chat.await_count == 3
     with runtime.factory() as session:
         assert session.query(ActionRequest).count() == 0  # no orphan preview in real activity
     payload = {"verification_id": record["adapter_id"], "generation": record["generation"]}
@@ -139,7 +146,7 @@ def test_calendar_test_previews_changes_and_requires_explicit_enable(action_env)
     assert response.json()["status"] == "active" and response.json()["is_running"]
     repeated = client.post(f"/api/v1/crew/{crew_id}/activate-preview", headers=auth, json=payload)
     assert repeated.status_code == 200 and not state["writes"]
-    assert runtime.router.chat.await_count == 2
+    assert runtime.router.chat.await_count == 3
 
 
 @pytest.mark.parametrize("change", ["policy", "account", "route", "configuration"])
@@ -273,7 +280,7 @@ def test_delete_is_allowed_in_setup_but_unexercised_is_not_claimed_verified(acti
     assert result["status"] == "passed" and result["kind"] == "action_preview"
     assert result["confirmed"] is False
     assert "calendar.delete" in result["unexercised_actions"]
-    assert runtime.router.chat.await_count == 2
+    assert runtime.router.chat.await_count == 3
     assert not state["writes"]
 
 

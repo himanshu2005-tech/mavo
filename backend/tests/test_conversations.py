@@ -116,17 +116,24 @@ def test_request_idempotency_is_per_exact_chat_request(chats):
     assert send(chats, second, "Hello", request_id).status_code == 409
 
 
-def test_delete_removes_only_that_chat_and_context_not_its_crew(chats):
+def test_an_agents_chat_can_be_deleted_only_once_the_agent_is(chats):
     client, auth, runtime, coordinator = chats
     first, second = create(chats), create(chats)
     coordinator.decision = mail_decision(questions=["Which senders?"])
     draft = send(chats, first, "Email helper").json()["draft"]
+    refused = client.delete("/api/v1/conversations/" + first["id"], headers=auth)
+    assert refused.status_code == 409 and "delete the agent first" in refused.text
+    with runtime.factory() as session:
+        assert session.get(Conversation, first["id"]) is not None
+    assert client.delete("/api/v1/crew/" + draft["id"], headers=auth).status_code == 204
     assert client.delete("/api/v1/conversations/" + first["id"], headers=auth).status_code == 204
     with runtime.factory() as session:
         assert session.get(Conversation, first["id"]) is None
         assert session.get(CoordinatorSession, first["session_id"]) is None
-        assert session.query(CoordinatorTurn).count() == 0
-        assert session.get(CrewInstance, draft["id"]) is not None
+        assert session.get(CrewInstance, draft["id"]) is None
+    # A chat with no agent is the person's to delete.
+    assert client.delete("/api/v1/conversations/" + second["id"], headers=auth).status_code == 204
+    second = create(chats)
     assert [c["id"] for c in client.get("/api/v1/core/conversations", headers=auth).json()] == [
         second["id"]
     ]
@@ -219,3 +226,80 @@ async def test_expired_chat_deleted_during_inference_cannot_create_a_crew(chats)
 def test_chat_apis_require_authentication(client):
     assert client.get("/api/v1/core/conversations").status_code == 401
     assert client.post("/api/v1/core/conversations").status_code == 401
+
+
+def turn_request(chat, message, request_id=None):
+    return CoordinatorRequest(
+        message=message,
+        session_id=chat["session_id"],
+        conversation_id=chat["id"],
+        request_id=request_id or str(uuid4()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_while_the_last_is_answered_waits_for_it_not_fails(chats):
+    """ "Mavo is still finishing your previous message" stopped a message the person sent while
+    Mavo was replying. It now waits its turn, as in any chat."""
+    client, auth, runtime, coordinator = chats
+    chat = create(chats)
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def complete(turn):
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            await release.wait()
+        return mail_decision(), "fixture"
+
+    coordinator.complete = complete
+    first = asyncio.create_task(runtime.planner.turn(turn_request(chat, "First")))
+    await asyncio.wait_for(entered.wait(), 3)
+    second = asyncio.create_task(runtime.planner.turn(turn_request(chat, "Second")))
+    await asyncio.sleep(0.2)
+    assert not second.done()  # waiting, not refused
+    release.set()
+    await asyncio.wait_for(first, 5)
+    answered = await asyncio.wait_for(second, 5)
+    assert [m["content"] for m in answered["conversation"]["messages"] if m["role"] == "user"][
+        -1
+    ] == "Second"
+
+
+def test_a_lock_left_by_a_restart_never_blocks_the_next_message(chats):
+    client, auth, runtime, _ = chats
+    chat = create(chats)
+    with runtime.factory() as session:
+        thread = session.get(CoordinatorSession, chat["session_id"])
+        thread.active_request = "lost-in-a-restart"
+        thread.lease_until = utcnow() + timedelta(seconds=200)
+        session.commit()
+    assert send(chats, chat, "Hello again").status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_the_reply_saves_nothing_and_frees_the_chat(chats):
+    client, auth, runtime, coordinator = chats
+    chat = create(chats)
+    entered = asyncio.Event()
+
+    async def complete(turn):
+        entered.set()
+        await asyncio.sleep(30)
+        return mail_decision(), "fixture"
+
+    coordinator.complete = complete
+    request = turn_request(chat, "Never mind")
+    pending = asyncio.create_task(runtime.planner.turn(request))
+    await asyncio.wait_for(entered.wait(), 3)
+    assert runtime.planner.stop_turn(request.request_id) is True
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(pending, 3)
+    assert runtime.planner.stop_turn(request.request_id) is False  # nothing left to stop
+    with runtime.factory() as session:
+        thread = session.get(CoordinatorSession, chat["session_id"])
+        assert thread.active_request is None and thread.lease_until is None
+        assert session.query(CrewInstance).count() == 0
+    conversation = client.get("/api/v1/core/conversations/" + chat["id"], headers=auth).json()
+    assert not any(m["content"] == "Never mind" for m in conversation.get("messages", []))

@@ -1,0 +1,535 @@
+/* The whole app in setup's manner: quiet grey rails of numbered items, large titles over small
+   grey labels, a section's number large and faint low on the right, pill buttons, soft cards,
+   and a grey light in one far corner, so pages are balanced without being symmetric. Every
+   grey comes from the theme. Loaded last. */
+:root {
+  --as-hair: color-mix(in srgb, var(--text) 9%, transparent);
+  --as-wash: color-mix(in srgb, var(--text) 3.5%, transparent);
+  --as-lift: color-mix(in srgb, var(--text) 6%, transparent);
+  --as-ease: cubic-bezier(.16, 1, .3, 1);
+}
+:root body { font-family: "Segoe UI Variable Text", "Segoe UI Variable Display", system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+
+/* The home and the sheet: a soft light in the far corner, not a picture. */
+:root .home, :root .workspace-sheet {
+  background:
+    radial-gradient(55vw 45vh at 94% 4%, color-mix(in srgb, var(--text) 5.5%, transparent), transparent 70%),
+    radial-gradient(40vw 40vh at 18% 112%, color-mix(in srgb, var(--text) 2.5%, transparent), transparent 70%),
+    var(--background);
+}
+
+/* Top bar: no panel, just the row. */
+:root .home-bar { background: transparent; box-shadow: none; border-color: transparent; }
+:root .view-switch { background: var(--as-wash); border-radius: 999px; padding: 3px; }
+:root .view-switch button { border-radius: 999px; }
+:root .view-pill { border-radius: 999px; background: var(--background); box-shadow: 0 1px 2px rgb(0 0 0 / .12), 0 0 0 1px var(--as-hair); }
+:root .home-search { border-radius: 999px; background: var(--as-wash); }
+
+/* Rails: the agents on the left, and the sections in the sheet. */
+:root .rooms-rail, :root .workspace-nav { background: var(--as-wash); border-right: 1px solid var(--as-hair); box-shadow: none; }
+:root .rooms-heading > span, :root .rooms-label { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+:root .room-row { border-radius: 11px; transition: background .25s var(--as-ease); }
+:root .room-row:hover { background: var(--as-wash); }
+:root .room-active { border-radius: 11px; background: var(--as-lift); box-shadow: none; }
+:root .room-row-text b { font-weight: 600; letter-spacing: -.01em; }
+:root .room-number { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--faint); font-variant-numeric: tabular-nums; opacity: .7; }
+:root .room-row[aria-current] .room-number { color: var(--muted); opacity: 1; }
+:root .room-count { border-radius: 999px; background: var(--text); color: var(--background); }
+:root .room-new { border-radius: 999px; border: 1px dashed var(--as-hair); background: transparent; }
+:root .room-new:hover { background: var(--as-wash); }
+:root .room-overview { border-radius: 12px; background: transparent; }
+:root .room-overview:hover { background: var(--as-wash); }
+
+/* The sheet of sections: numbered like setup's steps; the highlight slides between them. */
+:root .workspace-sheet { border-radius: 22px; box-shadow: 0 30px 90px -30px rgb(0 0 0 / .45), 0 0 0 1px var(--as-hair); overflow: hidden; }
+:root .workspace-nav { gap: 2px; padding: 26px 18px 20px; }
+:root .nav-brand { margin: 0 8px 22px; }
+:root .workspace-nav .side-item { position: relative; isolation: isolate; display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 10px; font-size: 13px; color: var(--muted); background: transparent; transition: color .3s var(--as-ease); }
+:root .workspace-nav .side-item:hover { color: var(--text); }
+:root .workspace-nav .side-item[aria-current=page] { color: var(--text); font-weight: 600; background: transparent; }
+:root .side-now { position: absolute; inset: 0; z-index: -1; border-radius: 10px; background: var(--as-lift); }
+:root .side-number { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; background: var(--as-hair); color: var(--muted); transition: background .3s var(--as-ease), color .3s var(--as-ease); }
+:root .side-item[aria-current=page] .side-number { background: var(--text); color: var(--background); }
+:root .nav-back { margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 8px 10px; font-size: 12px; color: var(--faint); }
+:root .nav-back:hover { color: var(--text); }
+:root .workspace-page { min-height: 100%; }
+
+/* A page's head: small grey label, large title, one line, and its number low on the right. */
+:root .hero.hero-assistant { position: relative; display: block; min-height: 0; margin: 0; padding: 44px clamp(24px, 6vw, 72px) 18px clamp(24px, 4.5vw, 56px); background: transparent; border: 0; box-shadow: none; overflow: visible; }
+:root .hero-assistant .hero-copy { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 8px; max-width: 620px; }
+:root .hero-eyebrow { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+:root .hero-assistant h1 { margin: 0; font-size: clamp(28px, 3vw, 38px); line-height: 1.08; letter-spacing: -.035em; font-weight: 650; color: var(--text); }
+:root .hero-assistant .hero-line { margin: 0; max-width: 480px; font-size: 14.5px; line-height: 1.55; color: var(--muted); }
+:root .hero-numeral { position: absolute; right: clamp(16px, 4vw, 56px); top: 6px; z-index: 0; font-size: clamp(110px, 13vw, 190px); font-weight: 700; line-height: 1; letter-spacing: -.06em; color: color-mix(in srgb, var(--text) 4.5%, transparent); pointer-events: none; user-select: none; font-variant-numeric: tabular-nums; }
+:root .hero-assistant .hero-actions { margin-top: 10px; }
+
+/* Cards and fields: soft, rounded, hairline. */
+:root :is(.list-card, .surface, .knowledge, .panel) { border-radius: 16px; background: var(--as-wash); box-shadow: none; }
+:root .list-row { border-color: var(--as-hair); }
+:root :is(.form-control, .field) { border-radius: 10px; background: var(--as-wash); transition: border-color .2s ease, background .2s ease; }
+:root :is(.form-control, .field):focus { border-color: color-mix(in srgb, var(--text) 30%, transparent); background: var(--background); }
+:root .composer { border-radius: 20px; background: var(--as-wash); box-shadow: 0 10px 30px -18px rgb(0 0 0 / .35); }
+:root .message-user { border-radius: 18px 18px 6px 18px; background: var(--as-lift); }
+
+/* Buttons: pills; the main one solid in the text colour. Pressing gives a little. */
+:root :is(.btn-primary, .btn-secondary, .btn-quiet) { border-radius: 999px; transition: transform .18s var(--as-ease), background .2s ease, opacity .2s ease; }
+:root .btn-primary { background: var(--text); color: var(--background); border-color: transparent; }
+:root .btn-primary:hover:not(:disabled) { transform: translateY(-1px); }
+:root .btn-secondary { background: var(--as-wash); }
+:root[data-motion=on] :is(.btn-primary, .btn-secondary, .btn-quiet, .room-row, .side-item, .toast-chip):active:not(:disabled) { transform: scale(.97); }
+:root .toast-chip { border-radius: 999px; }
+
+/* Lists and cards on a page arrive one after another. */
+@keyframes as-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+:root[data-motion=on] .page-content > * { animation: as-rise .55s var(--as-ease) both; }
+:root[data-motion=on] .page-content > *:nth-child(2) { animation-delay: .05s; }
+:root[data-motion=on] .page-content > *:nth-child(3) { animation-delay: .1s; }
+:root[data-motion=on] .page-content > *:nth-child(4) { animation-delay: .15s; }
+:root[data-motion=on] .page-content > *:nth-child(5) { animation-delay: .2s; }
+:root[data-motion=on] .page-content > *:nth-child(6) { animation-delay: .25s; }
+:root[data-motion=on] .page-content > *:nth-child(n+7) { animation-delay: .3s; }
+:root[data-motion=on] :is(.knowledge ul, .rooms-list) > * { animation: as-rise .45s var(--as-ease) both; }
+:root[data-motion=on] :is(.knowledge ul, .rooms-list) > *:nth-child(2) { animation-delay: .04s; }
+:root[data-motion=on] :is(.knowledge ul, .rooms-list) > *:nth-child(3) { animation-delay: .08s; }
+:root[data-motion=on] :is(.knowledge ul, .rooms-list) > *:nth-child(4) { animation-delay: .12s; }
+:root[data-motion=on] :is(.knowledge ul, .rooms-list) > *:nth-child(n+5) { animation-delay: .16s; }
+@media (prefers-reduced-motion: reduce) { :root * { animation-duration: .001ms !important; transition-duration: .001ms !important; } }
+
+/* Mavo's mark: a big grey M, then "avo" in the text colour (white on dark, black on light). */
+:root, :root[data-theme=dark] { --mark-m: #8e8e93; --mark-ink: #f5f5f7; }
+:root[data-theme=light] { --mark-m: #8e8e93; --mark-ink: #1d1d1f; }
+.mavo-word { flex: none; display: inline-block; vertical-align: middle; overflow: visible; }
+.mavo-word text { font-family: "Segoe UI Variable Display", "SF Pro Display", "Segoe UI", system-ui, sans-serif; }
+.mavo-m { fill: var(--mark-m); font-size: 27px; font-weight: 800; letter-spacing: -.5px; }
+.mavo-avo { fill: var(--mark-ink); font-size: 19px; font-weight: 650; letter-spacing: -.2px; }
+.startup-quiet { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: var(--background); color: var(--muted); }
+.startup-loader { opacity: .7; }
+.toast-head .mavo-word { margin-right: 2px; }
+.film-mark { background: transparent !important; border: 0 !important; box-shadow: none !important; width: auto !important; height: auto !important; }
+
+/* The window that opens from the desktop icon (and its alert cards): solid, in the theme's own
+   colour, never see-through. A hairline edge and a soft shadow lift it off the desktop. */
+:root .orb-menu, :root .orb-menu.dmenu, :root .toast-shell {
+  background: var(--background) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  border-radius: 14px;
+  box-shadow: 0 18px 50px -18px rgb(0 0 0 / .55), 0 2px 6px rgb(0 0 0 / .18) !important;
+}
+:root[data-theme=light] :is(.orb-menu, .orb-menu.dmenu, .toast-shell) { box-shadow: 0 18px 50px -20px rgb(0 0 0 / .22), 0 1px 3px rgb(0 0 0 / .08) !important; }
+
+/* The glyph frames around avatars go: the circle is the avatar. */
+:root :is(.map-face, .room-face, .agent-face).has-bot { background: none !important; box-shadow: none !important; border: 0 !important; }
+
+/* Less "AI": no violet accent, no per-agent colour washes, no ribbon art, no glow. Greys from
+   the theme, and colour only where it means something (a status dot). */
+:root, :root[data-theme=dark], :root[data-theme=light] { --accent: var(--text); --brand-purple: var(--muted); }
+:root [style*="--identity"] { --identity: var(--muted) !important; }
+:root .bar-needs { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 5px 12px; font-weight: 500; color: var(--text) !important; background: var(--as-wash) !important; }
+:root .bar-needs::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #ff9f0a; }
+:root .home[data-view=map] .graph-me-face { box-shadow: 0 0 0 6px var(--background), 0 0 0 7px var(--as-hair); }
+:root .home[data-view=map] .graph-canvas { background: none; }
+:root .mavo-mark-core { fill: currentColor; }
+:root .thinking-dots i { background: var(--muted); }
+:root .chat-welcome h2 { font-size: clamp(30px, 3.2vw, 40px); font-weight: 650; letter-spacing: -.035em; }
+:root .chat-welcome p { color: var(--muted); }
+
+/* Smooth everywhere: hover and focus ease, never snap. */
+:root :is(button, a, .room-row, .side-item, .list-card, .tile, .crew-card) { transition-property: background-color, color, border-color, box-shadow, transform, opacity; transition-duration: .22s; transition-timing-function: var(--as-ease); }
+:root[data-motion=on] :is(.crew-card, .tile, .list-card):hover { transform: translateY(-2px); box-shadow: 0 14px 34px -22px rgb(0 0 0 / .5); }
+:root[data-motion=on] .message, :root[data-motion=on] .chat-message { animation: as-rise .45s var(--as-ease) both; }
+:root :focus-visible { outline: 2px solid color-mix(in srgb, var(--text) 45%, transparent); outline-offset: 2px; }
+
+/* Solid, not glass: every surface is opaque in the theme's own colour, nothing blurs or shows
+   through. The background keeps its thread (the M's line), in quiet greys, drifting slowly;
+   the open chat sits right on it, with no panel. */
+:root, :root[data-theme=dark] {
+  --as-panel: #161618; --as-raised: #1d1d20; --as-field: #111113;
+  --ribbon-dark: #1f1f22; --ribbon-mid: #3a3a3f; --ribbon-light: #66666c; --ribbon-thread: #9a9aa1;
+  --glass-panel: var(--as-panel); --glass-chrome: var(--as-panel); --glass-float: var(--as-raised);
+  --glass-input: var(--as-field); --glass-selected: var(--as-lift); --glass-ambient: none;
+}
+:root[data-theme=light] {
+  --as-panel: #ffffff; --as-raised: #f5f5f7; --as-field: #ffffff;
+  --ribbon-dark: #c9c9cf; --ribbon-mid: #b3b3ba; --ribbon-light: #dedee3; --ribbon-thread: #8c8c93;
+}
+:root * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+:root .home, :root .workspace-sheet { background: var(--background); }
+:root .home-bar { background: var(--as-panel) !important; box-shadow: none !important; }
+:root .rooms-rail, :root .workspace-nav, :root .room-drawer { background: var(--as-panel) !important; box-shadow: none !important; }
+:root .rooms-main, :root .room-mavo-chat, :root .chat-stage { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+:root .workspace-sheet { background: var(--background) !important; }
+:root .workspace-body { background: transparent; }
+:root :is(.list-card, .surface, .knowledge, .panel, .tile, .crew-card, .model-role) { background: var(--as-raised) !important; box-shadow: none !important; }
+:root .composer { background: var(--as-raised) !important; box-shadow: 0 1px 2px rgb(0 0 0 / .12) !important; }
+:root :is(.form-control, .field) { background: var(--as-field) !important; }
+:root .view-switch, :root .home-search { background: var(--as-field) !important; }
+:root .view-pill { background: var(--as-raised) !important; }
+/* The thread behind it all: grey, calm, drifting. */
+.glass-backdrop { opacity: .9; }
+:root[data-theme=light] .glass-backdrop { opacity: .85; }
+.glass-ribbon { opacity: .9; }
+.glass-thread { stroke-width: 1.4; opacity: .55; }
+:root[data-motion=on] .glass-ribbon, :root[data-motion=on] .glass-ribbon-highlight { animation: ribbon-drift 26s ease-in-out infinite alternate; }
+:root[data-motion=on] .glass-thread { animation: ribbon-drift 34s ease-in-out infinite alternate-reverse; }
+@keyframes ribbon-drift { from { transform: translate(0, 0); } to { transform: translate(-28px, 16px); } }
+/* Let the thread show behind the middle too (its mask kept the centre nearly empty). */
+.glass-backdrop radialGradient stop:nth-child(1) { stop-opacity: .38; }
+.glass-backdrop radialGradient stop:nth-child(2) { stop-opacity: .62; }
+.glass-thread { opacity: .7 !important; }
+/* No frosted layers anywhere (they were the "glassy" look): the same as the Solid material,
+   always. */
+:root :is(.rooms-main, .home-body, .workspace-sheet)::before { display: none !important; }
+:root .lg-glass-surface::before, :root .lg-glass-surface::after { display: none !important; }
+:root :is(.notice, .error-notice, .chat-failure, .toast-chip, .thinking, .message-user, .report, .chat-message) { backdrop-filter: none !important; }
+:root :is(.notice, .error-notice, .chat-failure) { background: var(--as-raised) !important; }
+
+/* No borders anywhere: surfaces part by their fill, not by lines. (Spinners keep their ring.) */
+:root *, :root *::before, :root *::after { border-width: 0 !important; }
+:root :is(.lm-spin, .testing-scan i, .tp-spin, .af-spin, .startup-spin-inline) { border-width: 1.5px !important; }
+:root .la-spin { border-width: 2px !important; }
+/* Nothing on screen that only describes the screen. */
+:root :is(.room-overview-note, .chat-conversation-title, .chat-retention-bar, .composer-guidance, .rooms-first span) { display: none !important; }
+/* No drawn edges either: the rings were shadows. Only focus keeps its outline. */
+:root *:not(.film *):not(.monogram-dot) { box-shadow: none !important; }
+/* Except an unticked checkbox or radio: its ring is all there is of it. Without it every list of
+   choices (GitHub repositories, Same as Mavo Core, action settings) showed only its labels. */
+:root:root input:is([type=checkbox], [type=radio]):not(.film *) { box-shadow: inset 0 0 0 1.5px rgb(var(--ink-rgb) / .5) !important; background-color: rgb(var(--ink-rgb) / .06); }
+:root:root input:is([type=checkbox], [type=radio]):not(.film *):hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px rgb(var(--ink-rgb) / .75) !important; }
+:root:root input:is([type=checkbox], [type=radio]):not(.film *):checked { box-shadow: none !important; background-color: var(--accent-solid); }
+:root:root input:is([type=checkbox], [type=radio]):not(.film *):focus-visible { outline: 2px solid var(--accent-solid); outline-offset: 2px; }
+:root .composer-send { margin-left: auto; }
+
+/* The menu: one button, a panel from the right. */
+.nav-menu-layer { position: fixed; inset: 0; z-index: 70; }
+.nav-menu-backdrop { position: absolute; inset: 0; background: rgb(0 0 0 / .32); }
+:root[data-theme=light] .nav-menu-backdrop { background: rgb(0 0 0 / .14); }
+.nav-menu { position: absolute; top: 10px; right: 10px; bottom: 10px; width: min(320px, calc(100vw - 20px)); display: flex; flex-direction: column; gap: 6px;
+  padding: 18px 14px; border-radius: 22px; background: var(--as-panel); color: var(--text); overflow: auto; }
+.nav-menu-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 8px 10px; }
+.nav-menu-head > span { font-size: 22px; font-weight: 650; letter-spacing: -.025em; }
+.nav-menu-close { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; color: var(--muted); background: var(--as-raised); cursor: pointer; }
+.nav-menu-close:hover { color: var(--text); }
+.nav-menu ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.nav-menu li button { width: 100%; display: flex; align-items: center; gap: 13px; padding: 11px 10px; border-radius: 12px; font-size: 14.5px; font-weight: 500; color: var(--text); background: transparent; text-align: left; cursor: pointer; font-family: inherit; }
+.nav-menu li button:hover, .nav-menu li button:focus-visible { background: var(--as-raised); }
+.nav-menu-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--as-raised); color: var(--muted); flex: none; }
+.nav-menu li button:hover .nav-menu-icon { color: var(--text); }
+:root[data-motion=on] .nav-menu li button:active { transform: scale(.98); }
+.nav-menu-button { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 999px; }
+
+/* Every page in one centred column; entries in a list stand apart. */
+:root .workspace-body .hero.hero-assistant, :root .workspace-body .page-content { max-width: 960px; margin-inline: auto; padding-left: clamp(20px, 4vw, 40px); padding-right: clamp(20px, 4vw, 40px); box-sizing: border-box; }
+:root .workspace-body .page-content { width: 100%; }
+:root .library-list { display: flex; flex-direction: column; gap: 12px; }
+:root .library-list > li { border-radius: 16px; }
+:root .od-endpoint { display: block; margin-top: 4px; font: 11px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--muted); word-break: break-all; }
+
+/* An empty place: centred both ways, a light headline, one line, and an "i" that explains. */
+.empty-note { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 28px 16px; text-align: center; }
+.empty-note-word { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.02em; color: var(--text); }
+.empty-note-line { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.empty-note-info { margin-top: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; color: var(--muted); background: var(--as-raised); cursor: pointer; }
+.empty-note-info:hover, .empty-note-info[aria-expanded=true] { color: var(--text); }
+.empty-note-help { margin: 8px 0 0; max-width: 300px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.55; color: var(--muted); background: var(--as-raised); text-align: left; }
+/* The agents list, when empty, gives its whole height to the note. */
+:root .rooms-list:has(> .empty-note) { flex: 1; display: flex; flex-direction: column; }
+:root .rooms-list > .empty-note { margin: auto 0; }
+:root[data-sidebar-collapsed=true] .rooms-list > .empty-note, :root .rooms[data-sidebar-collapsed=true] .empty-note { display: none; }
+
+/* Text that must read in both themes, whatever it inherits. */
+:root .workspace-body, :root .toast-stage, :root .toast-shell, :root .orb-menu { color: var(--text); }
+:root :is(.memory-effort-title, .memory-effort-options b, .model-role h2, .about-you-field, .toast-name, .toast-body, .toast .report) { color: var(--text) !important; }
+:root :is(.memory-effort-note, .memory-effort-options span, .memory-effort-options small, .toast-time, .model-role-what) { color: var(--muted) !important; }
+:root .memory-effort-options button { color: var(--text); background: var(--as-raised); }
+:root .memory-effort-options button[data-on] { box-shadow: inset 0 0 0 1.5px var(--text) !important; }
+
+/* The critic's note: one quiet line; details slide open. */
+:root .critique { background: transparent !important; padding: 0 !important; }
+:root .critique-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 2px; background: none; color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+:root .critique-head b { font-weight: 600; font-size: 14px; }
+:root .critique-chevron { margin-left: auto; color: var(--muted); transition: transform .3s var(--as-ease); }
+:root .critique-head[aria-expanded=true] .critique-chevron { transform: rotate(180deg); }
+:root .critique-sum { display: none; }
+:root .critique-body { padding-left: 29px; }
+:root .critique-ok li, :root .critique-bad li { font-size: 13px; color: var(--muted); }
+
+/* The desktop orb: always its dark tile with a white thin M, in any theme, hovered or not. */
+:root .status-orb { background: #111113 !important; color: #fff !important; }
+:root .status-orb:hover { background: #1c1c1f !important; }
+:root .status-orb .orb-mark { width: 21px; height: 21px; }
+:root .critique { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+:root .critique-head { flex: 1; min-width: 0; }
+:root .critique-fix { padding: 6px 16px !important; font-size: 13px; }
+:root .critique-body { flex-basis: 100%; }
+.mavo-ask { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; padding: 8px 8px 8px 12px; border-radius: 14px; background: var(--as-raised); }
+.mavo-ask textarea { flex: 1; resize: none; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13.5px; min-height: 22px; }
+.mavo-ask button { padding: 7px 10px !important; }
+
+/* Every field has room inside it and a little air from its label. */
+:root :is(.form-control, .field):not([type=checkbox]):not([type=radio]) { padding: 10px 13px !important; border-radius: 12px !important; line-height: 1.5; box-sizing: border-box; }
+:root textarea:is(.form-control, .field) { padding: 12px 14px !important; }
+:root label:has(> :is(.form-control, .field, textarea, select)) { display: flex; flex-direction: column; gap: 7px; }
+:root .instruction-label { font-size: 12px; color: var(--muted); }
+:root .instruction-label > textarea { color: var(--text); font-size: 14px; }
+
+/* A run's work details: one wrapping row of soft pills, spaced apart, in the theme's greys. */
+.work-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.work-chip { display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 999px; font-size: 12px; line-height: 1.3;
+  color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+.work-chip[data-status=skipped] { color: var(--muted); background: color-mix(in srgb, var(--text) 4%, transparent); }
+.work-chip:is([data-status=failed], [data-status=error]) { color: #ff6b5f; background: rgb(255 69 58 / .1); }
+:root[data-theme=light] .work-chip:is([data-status=failed], [data-status=error]) { color: #c4302b; }
+/* A team's faces: side by side with a little gap, not stacked over each other. */
+:root .crew-bots-stack { display: inline-flex; gap: 5px; }
+:root .crew-bots-stack > .crew-bot-face { margin: 0 !important; }
+:root .crew-members-toggle { gap: 10px; }
+.key-quip { display: block; margin-top: 2px; font-size: 12px; font-style: italic; color: var(--muted); }
+
+/* "Needs your OK to": one line each, its switch on the right. */
+:root .needs-list ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+:root .needs-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; color: var(--text); }
+:root .needs-list li:hover { background: var(--as-wash); }
+:root .needs-list li[data-off] > span { color: var(--muted); }
+:root .needs-list li > em { font-size: 12px; font-style: normal; color: var(--muted); }
+
+/* A saved file and what it is. */
+:root .knowledge-file-row { align-items: flex-start !important; }
+:root .knowledge-file-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+:root .knowledge-about { display: flex; align-items: center; gap: 2px; margin: 0; font-size: 12.5px; color: var(--muted); }
+:root .knowledge-about-input { width: 100%; padding: 6px 10px; border-radius: 9px; font: inherit; font-size: 12.5px; color: var(--text); background: var(--as-field); outline: none; }
+:root .knowledge-about-input::placeholder { color: var(--faint); }
+
+/* Saved files as cards: a face (its kind, a peek inside, or the image itself), its name, what
+   it is, and quiet details. They rise in one after another. */
+.file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; margin-top: 12px; }
+.file-card { position: relative; display: flex; flex-direction: column; border-radius: 16px; background: var(--as-raised); overflow: hidden; transition: transform .25s var(--as-ease); }
+:root[data-motion=on] .file-card { animation: as-rise .5s var(--as-ease) both; animation-delay: calc(var(--i, 0) * 50ms); }
+:root[data-motion=on] .file-card:hover { transform: translateY(-3px); }
+.file-card-face { position: relative; height: 120px; display: flex; flex-direction: column; justify-content: space-between; padding: 12px 14px; text-align: left; cursor: pointer; font-family: inherit;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--text) 9%, transparent), color-mix(in srgb, var(--text) 3%, transparent)); color: var(--text); }
+.file-card-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.file-card-kind { align-self: flex-start; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--background); background: var(--text); }
+.file-card-face[data-kind=PDF] .file-card-kind { background: #e5484d; color: #fff; }
+.file-card-face[data-kind=Word] .file-card-kind { background: #3e63dd; color: #fff; }
+.file-card-peek { font-size: 11.5px; line-height: 1.45; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.file-card-body { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px 14px; min-width: 0; }
+.file-card-name { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-card-meta { margin: 2px 0 0; font-size: 11.5px; color: var(--faint); }
+.file-card-remove { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--background) 70%, transparent); opacity: 0; transition: opacity .2s; cursor: pointer; }
+.file-card:hover .file-card-remove, .file-card-remove:focus-visible { opacity: 1; }
+
+/* ───────────── Motion: everything moves the same calm way ─────────────
+   One curve and one pace for the whole app. Hovering fills a thing from left to right with a
+   soft tint, and leaving drains it the same way; links draw their underline; arrows lean
+   forward; switches spring; a focus ring glides in; pressing gives a little. All of it only
+/* ───────────── Knowledge ───────────── */
+.kn { display: flex; flex-direction: column; gap: 44px; }
+.kn-section { display: flex; flex-direction: column; gap: 14px; }
+.kn-head { display: flex; align-items: baseline; gap: 10px; }
+.kn-head h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.02em; color: var(--text); }
+.kn-count { font-size: 13px; font-weight: 600; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* The profile: label over value, the name larger and wider. */
+.kn-profile { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.kn-tile { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px 16px 15px; border-radius: 16px; background: var(--as-raised); }
+.kn-tile[data-name] { grid-column: span 2; }
+.kn-label { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.kn-value { font-size: 15px; font-weight: 550; color: var(--text); overflow-wrap: anywhere; }
+.kn-tile[data-name] .kn-value { font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+.kn-tile .kn-acts { position: absolute; top: 8px; right: 8px; }
+
+/* Add: one rounded field, its arrow arrives when there is something to add. */
+.kn-add { display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 16px; border-radius: 999px; background: var(--as-field); }
+.kn-add input { flex: 1; min-width: 0; height: 34px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; color: var(--text); }
+.kn-add input::placeholder { color: var(--faint); }
+.kn-add button { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; width: auto; height: 34px; flex: none; border-radius: 16px; color: var(--background); background: var(--text); font-size: 12px;
+  opacity: 1; transform: none; pointer-events: auto; }
+.kn-add button:disabled { opacity: .35; }
+.kn-saved { margin: 8px 0 0 16px; font-size: 12px; color: var(--muted); }
+.kn-add[data-filled] button { opacity: 1; transform: none; pointer-events: auto; }
+.kn-hint { display: grid; grid-template-rows: 0fr; margin-top: -8px; }
+.kn-hint > p { overflow: hidden; margin: 0; padding-left: 16px; font-size: 12px; color: var(--faint); }
+.kn-hint[data-open] { grid-template-rows: 1fr; }
+
+/* Learn from mail: one calm row. */
+.kn-mail { position: relative; overflow: hidden; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px; background: var(--as-raised); }
+.kn-mail-icon { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--text); background: var(--as-wash); }
+.kn-mail-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.kn-mail-text strong { font-size: 14px; font-weight: 600; color: var(--text); }
+.kn-mail-text small { font-size: 12px; color: var(--muted); }
+.kn-refresh { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 999px; color: var(--muted); }
+.kn-refresh:hover { color: var(--text); background: var(--as-wash); }
+.kn-mail[data-busy] .kn-refresh svg { animation: spin 1s linear infinite; }
+
+/* The rest: grouped rows. */
+.kn-group h3 { margin: 6px 0 4px 12px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.kn-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.kn-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 8px 8px 12px; border-radius: 12px; }
+.kn-row > p { flex: 1; min-width: 0; margin: 0; font-size: 14px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.kn-row:hover, .kn-row[data-editing] { background: var(--as-wash); }
+.kn-acts { display: flex; gap: 2px; opacity: 0; }
+:is(.kn-row, .kn-tile):is(:hover, :focus-within) .kn-acts { opacity: 1; }
+.kn-act { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; color: var(--muted); }
+.kn-act:hover { color: var(--text); background: var(--as-lift); }
+.kn-edit { flex: 1; display: flex; align-items: center; gap: 4px; width: 100%; }
+.kn-edit input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; outline: 0; border-radius: 9px; font: inherit; font-size: 14px; color: var(--text); background: var(--as-field); }
+
+/* Files: the first tile adds, and takes a drop. */
+.file-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 236px; padding: 18px; border-radius: 16px;
+  color: var(--muted); background: var(--as-wash); cursor: pointer; text-align: center; }
+.file-drop strong { font-size: 14px; font-weight: 600; color: var(--text); }
+.file-drop small { font-size: 12px; color: var(--faint); }
+.file-drop-plus { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 6px; border-radius: 999px; color: var(--text); background: var(--as-lift); }
+.file-drop:hover, .file-drop[data-over] { background: var(--as-lift); }
+.file-drop[data-over] .file-drop-plus { color: var(--background); background: var(--text); }
+.file-card-about-wrap { min-height: 0; }
+
+/* ───────────── Motion ─────────────
+   Each kind of thing moves the way it behaves. Places you go (sidebar, menu, agent rows) fill
+   from the left, like you are stepping into them. Main buttons catch a sheen. Quiet buttons
+   just warm up. Choices bloom from the centre. Chips and cards lift off the page. Links draw
+   their underline. Switches spring. Things that arrive rise in, one after another. All of it
+   only with Motion on. */
+:root { --mo-ease: cubic-bezier(.22, 1, .36, 1); --mo-sweep: cubic-bezier(.65, 0, .35, 1); --mo-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --mo-fill: color-mix(in srgb, var(--text) 8%, transparent); }
+
+/* Places: fill from the left. */
+:root[data-motion=on] :is(.room-row, .workspace-nav .side-item, .nav-menu li button, .library-list > li, .list-card > .list-row, .model-saved li, .room-new, .room-overview, .ob-steps li) {
+  background-image: linear-gradient(var(--mo-fill), var(--mo-fill)) !important; background-repeat: no-repeat !important;
+  background-position: left center !important; background-size: 0% 100% !important;
+  transition: background-size .55s var(--mo-sweep), color .25s var(--mo-ease) !important; }
+:root[data-motion=on] :is(.room-row, .workspace-nav .side-item, .nav-menu li button, .library-list > li, .list-card > .list-row, .model-saved li, .room-new, .room-overview, .ob-steps li):is(:hover, :focus-visible) {
+  background-size: 100% 100% !important; }
+
+/* Main buttons: a sheen sweeps across. */
+:root[data-motion=on] :is(.btn-primary, .critique-fix) { position: relative; overflow: hidden; }
+:root[data-motion=on] :is(.btn-primary, .critique-fix)::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, var(--background) 30%, transparent) 50%, transparent 80%);
+  transform: translateX(-110%); transition: transform .7s var(--mo-ease); }
+:root[data-motion=on] :is(.btn-primary, .critique-fix):hover:not(:disabled)::after { transform: translateX(110%); }
+
+/* Quiet buttons and icon buttons: warm up softly. */
+:root[data-motion=on] :is(.btn-quiet, .btn-secondary, .bar-button, .room-head button, .nav-menu-close, .empty-note-info, .kn-act, .kn-refresh, .file-card-remove) {
+  transition: background-color .3s var(--mo-ease), color .3s var(--mo-ease), opacity .3s var(--mo-ease), transform .3s var(--mo-spring) !important; }
+
+/* Choices: bloom from the centre. */
+:root[data-motion=on] :is(.memory-effort-options button, .view-switch button) {
+  background-image: radial-gradient(circle, var(--mo-fill) 0 70%, transparent 71%) !important; background-repeat: no-repeat !important;
+  background-position: center !important; background-size: 0 0 !important; transition: background-size .5s var(--mo-ease), color .25s !important; }
+:root[data-motion=on] :is(.memory-effort-options button, .view-switch button):hover { background-size: 260% 520% !important; }
+
+/* Chips and starters: lift a little.
+   TODO: this rule was left unfinished and broke the whole stylesheet; disabled until completed:
+   :root[data-motion=on] :is(.toast-chip, ... ) { ... } */
+
+/* File previews: each file shows as a sheet of paper rising out of its card. A PDF shows its
+   first page, a text file its opening lines, a table its first rows; an image fills the face. */
+:root .file-card-face { height: 158px; overflow: hidden; }
+:root .file-card-kind { position: relative; z-index: 2; }
+:root .file-card-face img:not([data-page]) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+:root .file-card-face img[data-page], :root .file-paper {
+  position: absolute; z-index: 1; top: 22px; left: 50%; width: 74%; translate: -50% 0; border-radius: 6px 6px 0 0; }
+:root .file-card-face img[data-page] { height: auto; min-height: 150px; object-fit: cover; object-position: top; background: #fff; }
+:root .file-paper { height: 150px; overflow: hidden; padding: 12px 12px 0; background: #fbfbfa; color: #3a3a3c;
+  font-size: 7.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left;
+  mask-image: linear-gradient(#000 70%, transparent); -webkit-mask-image: linear-gradient(#000 70%, transparent); }
+:root .file-paper[data-code] { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 7px; color: #4b4b52; }
+:root .file-paper[data-table] { white-space: normal; padding: 10px 8px 0; }
+:root .file-paper table { width: 100%; border-collapse: collapse; font-size: 7.5px; }
+:root .file-paper th { text-align: left; font-weight: 700; padding: 2px 4px; background: #ececee; }
+:root .file-paper td { padding: 2px 4px; border-top: 1px solid #ececee !important; }
+:root .file-card-face .file-card-kind { position: absolute; top: 10px; left: 12px; }
+:root .file-card-face:has(img[data-page], .file-paper) { background: color-mix(in srgb, var(--text) 6%, transparent); }
+/* The sheet rises toward you as you point at its card. */
+:root[data-motion=on] .file-card-face :is(img[data-page], .file-paper) { animation: mo-sheet .7s var(--mo-ease) both; animation-delay: calc(var(--i, 0) * 60ms + .1s);
+  transition: transform .55s var(--mo-spring); }
+:root[data-motion=on] .file-card:hover .file-card-face :is(img[data-page], .file-paper) { transform: translateY(-8px) rotate(-1deg); }
+@keyframes mo-sheet { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: none; } }
+
+/* An agent's needs, as switches: what it may do on the left, its switch on the right. */
+:root .na-switches { list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 10px 0 4px; padding: 0; }
+:root .na-switches li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; color: var(--text); }
+:root .na-switches li > span { flex: 1; min-width: 0; }
+:root .na-switches li:hover { background: var(--as-wash); }
+:root .na-switches li[data-off] > span { color: var(--muted); }
+:root[data-motion=on] .na-switches li { animation: mo-in .45s var(--mo-ease) both; transition: background-color .3s var(--mo-ease); }
+:root[data-motion=on] .na-switches li:nth-child(2) { animation-delay: .05s; }
+:root[data-motion=on] .na-switches li:nth-child(3) { animation-delay: .1s; }
+:root[data-motion=on] .na-switches li:nth-child(n+4) { animation-delay: .15s; }
+:root[data-motion=on] .na-switches li > span { transition: color .3s var(--mo-ease); }
+
+/* Voice: whose voice, each heard before choosing; loudness, speed, and reading alerts aloud. */
+:root .voice-choice { margin-top: 18px; }
+:root .voice-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+:root .voice-person { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 4px; border-radius: 12px; background: var(--as-raised); }
+:root .voice-person[data-on] { outline: 1.5px solid var(--text); outline-offset: -1.5px; }
+:root .voice-person > button[role=radio] { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border-radius: 9px; text-align: left; color: var(--text); }
+:root .voice-person > button[role=radio] b { font-size: 13px; font-weight: 600; }
+:root .voice-person > button[role=radio] span { font-size: 11.5px; color: var(--muted); }
+:root .voice-hear { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 999px; color: var(--background); background: var(--text); }
+:root .voice-hear-basic { margin-top: 10px; display: inline-flex; align-items: center; gap: 6px; }
+:root .voice-tune { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+:root .voice-tune label { display: grid; grid-template-columns: 90px 1fr 48px; align-items: center; gap: 10px; font-size: 13px; color: var(--text); }
+:root .voice-tune small { font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+:root .voice-tune input[type=range] { accent-color: var(--text); }
+:root .voice-auto { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--text); }
+
+/* On the alert: its voice options open as a row under the footer's buttons. */
+:root .toast-foot { flex-wrap: wrap; }
+:root .toast-icon[data-on] { color: var(--text); background: var(--as-wash); }
+:root .alert-voice { order: 10; flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; margin-top: 8px; padding: 8px 10px; border-radius: 12px; background: var(--as-wash); }
+:root .alert-voice-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); }
+:root .alert-voice-row > span { flex: 1; }
+:root .alert-voice-row > b { min-width: 42px; text-align: center; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+:root .alert-voice-row > button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 999px; color: var(--text); background: var(--as-lift); }
+:root .alert-voice-note { font-size: 11.5px; color: var(--muted); }
+:root[data-motion=on] .alert-voice { animation: mo-in .35s var(--mo-ease) both; }
+:root[data-motion=on] .voice-hear { transition: transform .4s var(--mo-spring); }
+:root[data-motion=on] .voice-hear:hover { transform: scale(1.12); }
+
+/* Ask me first: a quieter row under the action it belongs to. */
+:root :is(.needs-list, .na-switches) li[data-sub] { margin-left: 22px; padding-top: 4px; padding-bottom: 4px; font-size: 12.5px; color: var(--muted); }
+:root :is(.needs-list, .na-switches) li[data-sub]::before { content: ""; width: 10px; height: 10px; margin-right: -2px; border-left: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); border-radius: 0 0 0 4px; transform: translateY(-3px); opacity: .7; }
+:root .ask-first { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: var(--as-wash); }
+:root .ask-first > span { display: flex; flex-direction: column; gap: 2px; }
+:root .ask-first b { font-size: 13px; font-weight: 600; color: var(--text); }
+:root .ask-first small { font-size: 12px; color: var(--muted); }
+
+/* An update's changes waiting for an OK: cards under the agent's few sentences. */
+:root .alert-changes { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+:root .alert-changes .waiting-row { padding: 12px 14px; border-radius: 14px; background: var(--as-wash); }
+:root .alert-changes .waiting-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+:root .alert-changes .waiting-detail { margin: 2px 0 8px; font: inherit; font-size: 12.5px; color: var(--muted); white-space: pre-wrap; }
+:root[data-motion=on] .alert-changes .waiting-row { animation: mo-in .45s var(--mo-ease) both; }
+:root .alert-changes-head { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+
+/* Mavo's workplace: the folder, big and plain, with what it means under it. */
+:root .workplace { display: flex; flex-direction: column; gap: 10px; }
+:root .workplace-folder { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--as-raised); }
+:root .workplace-icon { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 12px; color: var(--text); background: var(--as-wash); }
+:root .workplace-path { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+:root .workplace-path b { font-size: 15px; font-weight: 600; color: var(--text); }
+:root .workplace-path small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+:root .workplace-note { display: flex; align-items: center; gap: 6px; margin: 0 0 0 4px; font-size: 12px; color: var(--muted); }
+:root .workplace-rules { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+:root .workplace-rules li { position: relative; padding-left: 18px; font-size: 13px; color: var(--muted); }
+:root .workplace-rules li::before { content: ""; position: absolute; left: 4px; top: .55em; width: 6px; height: 6px; border-radius: 999px; background: var(--faint); }
+:root[data-motion=on] .workplace-folder { animation: mo-tile .55s var(--mo-ease) both; }
+:root[data-motion=on] .workplace-icon { transition: transform .45s var(--mo-spring); }
+:root[data-motion=on] .workplace-folder:hover .workplace-icon { transform: rotate(-6deg) scale(1.06); }
+:root .workplace-folder { flex-wrap: wrap; }
+:root .workplace-path { min-width: 170px; }
+:root .workplace-error { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 14px; background: var(--as-wash); }
+:root .workplace-error p { flex: 1; min-width: 200px; margin: 0; font-size: 13px; color: var(--text); }
+
+/* "One time": a task that runs once for a request and ends, never a standing agent. */
+:root .once-tag { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 6px; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .03em; color: var(--text); background: var(--as-lift); }
+:root .once-tag::before { content: "1×"; font-variant-numeric: tabular-nums; opacity: .6; }
+
+/* Settings, Models: the two jobs first; every saved connection folded under "Manage models". */
+:root .models-manage { margin-top: 14px; }
+:root .models-manage > summary { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--text); list-style: none; }
+:root .models-manage > summary::-webkit-details-marker { display: none; }
+:root .models-manage > summary::after { content: "›"; margin-left: auto; font-size: 18px; color: var(--muted); transition: transform .35s var(--mo-ease, ease); }
+:root .models-manage[open] > summary::after { transform: rotate(90deg); }
+:root .models-manage > summary span { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--muted); background: var(--as-wash); }
+:root .models-manage ul { margin: 6px 0 0; padding: 0; }

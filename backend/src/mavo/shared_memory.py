@@ -39,7 +39,8 @@ PROFILE = re.compile(
     r"phone|mobile|phone number|mobile number|whatsapp|college|university|school|degree|"
     r"branch|major|cgpa|gpa|percentage|graduation year|batch|roll number|register number|"
     r"address|city|birthday|date of birth|dob|name|full name|resume|cv|notice period|"
-    r"current company|company|job title|role|experience|skills|expected salary|ctc)"
+    r"current company|company|job title|role|experience|skills|hobbies|interests|"
+    r"preferred language|working hours|expected salary|ctc)"
     r"(?:\s+(?:id|url|link|profile|account|handle|username|user name|address|number))?)"
     # The value ends at the sentence's end or where the next "my …" begins ("my GitHub is x
     # and my college is y" is two facts).
@@ -108,7 +109,13 @@ def learn(message: str) -> list[str]:
     for match in PROFILE.finditer(text):
         value = match[2].strip().strip("\"'").rstrip(",;")
         if 1 < len(value) <= 200 and not value.lower().startswith(("not ", "what", "where")):
-            found.append(f"My {match[1].strip()} is {value}")
+            name = match[1].strip()
+            verb = (
+                "are"
+                if name.lower() in {"hobbies", "interests", "skills", "working hours"}
+                else "is"
+            )
+            found.append(f"My {name} {verb} {value}")
     return found[:5]
 
 
@@ -182,7 +189,7 @@ def memory_block(session, crew_id: str | None = None, about: str = "") -> str:
     import mavo.knowledge_files as knowledge_files
 
     lines = relevant(memory_lines(session, limit=MAX_FACTS, crew_id=crew_id), about)
-    saved = knowledge_files.files_block(knowledge_files.ACTIVE)
+    saved = knowledge_files.files_block(knowledge_files.ACTIVE, about)
     if not lines:
         return saved
     return saved + (
@@ -191,8 +198,7 @@ def memory_block(session, crew_id: str | None = None, about: str = "") -> str:
         "task needs it (their address for a booking, their résumé for an application). Never "
         "bring their details up unasked: no links, accounts, contacts, school or work in a "
         "message about something else, and never make a fact the subject of what you write. "
-        "Write as a discreet professional would:\n"
-        + "\n".join(f"- {line}" for line in lines)
+        "Write as a discreet professional would:\n" + "\n".join(f"- {line}" for line in lines)
     )
 
 

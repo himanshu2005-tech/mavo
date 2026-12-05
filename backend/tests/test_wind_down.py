@@ -93,7 +93,9 @@ def test_whenever_the_lunch_reminder_goes_off_the_laptop_sleeps_once(planning):
     run_wind()
     assert slept == ["windows.sleep"]
     prompt = runtime.router.chat.await_args_list[0].args[2][0]["content"]
-    assert "NEW results handed over" in prompt and "Lunch Reminder went off at 11:00" in prompt
+    prompt = json.loads(prompt)["text"]
+    assert '"protocol":"mavo.agent-context"' in prompt
+    assert '"source":"results"' in prompt and "Lunch Reminder went off at 11:00" in prompt
 
     # Later, nothing new: it does not run again, so the laptop is not put to sleep twice.
     run_wind()

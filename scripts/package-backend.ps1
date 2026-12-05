@@ -32,6 +32,7 @@ if (-not $PublisherId) { Write-Warning "Google Connect will be unavailable: no p
     --onedir `
     --name "mavo-backend" `
     --paths (Join-Path $BackendRoot "src") `
+    --collect-data tzdata `
     --add-data "$BackendRoot\migrations;migrations" `
     --add-data "$BackendRoot\alembic.ini;." `
     --add-data "$PublisherBundle;." `

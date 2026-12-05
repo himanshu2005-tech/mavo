@@ -48,59 +48,105 @@
 .crew-bot-card[data-state=done] .crew-bot-state{color:var(--good)}
 .crew-bot-model{font-size:10px;padding:1px 6px;border-radius:3px;color:var(--muted);background:rgb(var(--ink-rgb) / .06);white-space:nowrap}
 @media(prefers-reduced-motion:reduce){.crew-flow-link[data-live=true]>i{animation:none;opacity:1;top:6px}}
-.crew-bot-model-pick{font-size:10px;padding:1px 4px;border-radius:3px;color:var(--muted);background:rgb(var(--ink-rgb) / .06);border:1px solid transparent;max-width:9rem}
-.crew-bot-model-pick:hover,.crew-bot-model-pick:focus{border-color:rgb(var(--ink-rgb) / .15);outline:none}
+/* Scoped above the app-wide select rule (dropdowns.css), which would otherwise make this a full-size
+   field that grows to the model's name and covers the agent's own name. That rule loads after this
+   file (glass.css comes after App in main.tsx), so equal weight is not enough: the :not() pair
+   makes these strictly heavier whatever the order. */
+:root .crew-bot-card select.crew-bot-model-pick:not([multiple]):not([size]){font-size:10.5px;line-height:1.4;min-block-size:0;block-size:auto;max-inline-size:8.5rem;padding:2px 7px;border-radius:4px;color:var(--muted);background:rgb(var(--ink-rgb) / .06);box-shadow:none;border:1px solid transparent;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:root .crew-bot-card select.crew-bot-model-pick:not([multiple]):not([size]):is(:hover,:focus-visible){color:var(--text);border-color:rgb(var(--ink-rgb) / .15);outline:none}
+:root .crew-bot-card select.crew-bot-model-pick:not([multiple]):not([size]) selectedcontent{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crew-bot-model{max-width:8.5rem;overflow:hidden;text-overflow:ellipsis}
+.crew-bot-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.crew-bot-lead{flex:none}
+/* A narrow card keeps the name whole: state and model move to a line under the text. */
+.crew-members{container:crew-members/inline-size}
+.crew-flow-row{grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
+@container crew-members (max-width:360px){
+  .crew-bot-card{flex-wrap:wrap;align-items:flex-start}
+  .crew-bot-text{flex:1 1 calc(100% - 50px)}
+  .crew-bot-meta{display:flex;align-items:center;justify-content:space-between;width:100%;padding-left:49px}
+}
 
 /* A workflow's path (WorkflowFlow): reads, agents, code and actions; lines join each step to what
    it reads, and each branch is labelled with its case. */
-.wf{position:relative;display:grid;gap:26px;margin:14px 0 8px;padding:4px 0}
+.workflow-view{min-width:0;container-type:inline-size}
+.wf-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0;color:var(--muted);font-size:11px;line-height:1.5}
+.wf-toolbar i{font-style:normal;padding:0 4px;color:var(--faint)}
+.wf-toolbar button,.wf-dialog-header>button{display:grid;place-items:center;flex:none;width:30px;height:30px;border:0;border-radius:9px;color:var(--muted);background:var(--fill);cursor:pointer}
+.wf-toolbar button:hover,.wf-dialog-header>button:hover{color:var(--text);background:rgb(var(--ink-rgb)/.1)}
+.wf-toolbar button:focus-visible,.wf-dialog-header>button:focus-visible{outline:2px solid var(--c-violet);outline-offset:3px}
+.wf{position:relative;display:grid;gap:32px;margin:0 0 8px;padding:4px 2px 4px 24px;isolation:isolate}
 .wf-lines{position:absolute;inset:0;pointer-events:none;overflow:visible}
 .wf-lines path{fill:none;stroke:rgb(var(--ink-rgb) / .2);stroke-width:1.5}
-/* Steps at the same point share one line (up to 3 across), shrinking to fit a narrow panel. */
-.wf{container-type:inline-size}
-.wf-row{position:relative;display:grid;grid-template-columns:repeat(var(--n,1),minmax(0,236px));justify-content:center;gap:12px 10px}
-.wf-cell{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
-.wf-gate{display:inline-flex;align-items:flex-start;gap:5px;max-width:100%;padding:3px 9px;border-radius:999px;background:var(--surface);
-  border:1px solid rgb(var(--ink-rgb) / .12);color:var(--muted);font-size:11px;line-height:1.35;overflow-wrap:anywhere}
+.wf-lines marker polyline{fill:none;stroke:rgb(var(--ink-rgb)/.38);stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
+/* Roots stay compact; conditional outputs stack in a sidebar instead of shrinking the text. */
+.wf-row{position:relative;display:grid;grid-template-columns:repeat(var(--n,1),minmax(0,1fr));justify-content:center;gap:20px 12px;align-items:start}
+.wf-row:has(>.wf-cell:only-child){grid-template-columns:minmax(0,400px)}
+.wf-cell{display:flex;flex-direction:column;align-items:stretch;min-width:0}
+.wf-gate{display:flex;align-items:flex-start;gap:7px;max-width:100%;padding:12px 14px 0;border:0;color:var(--muted);font-size:11.5px;line-height:1.5;overflow-wrap:anywhere}
 .wf-gate svg{flex:none;margin-top:2px;color:var(--c-violet)}
-.wf-node{--wf:var(--accent);width:100%;border-radius:10px;border:1px solid color-mix(in srgb,var(--wf) 30%,transparent);
-  background:color-mix(in srgb,var(--wf) 7%,var(--surface));transition:border-color .15s}
+.wf-node{--wf:var(--accent);width:100%;border-radius:14px;border:0;
+  background:var(--surface);position:relative}
+.workflow-view .wf-node,.wf-dialog .wf-node{border:0!important;background:color-mix(in srgb,var(--surface) 88%,transparent);box-shadow:inset 0 1px 0 rgb(var(--ink-rgb)/.04)!important}
 .wf-node[data-kind=helper],.wf-node[data-kind=agent]{--wf:var(--c-violet)}
-.wf-node[data-kind=automation]{--wf:var(--c-teal)}
-.wf-node[data-kind=act]{--wf:var(--c-orange)}
-.wf-node:hover{border-color:color-mix(in srgb,var(--wf) 55%,transparent)}
-.wf-node[data-active]{box-shadow:0 0 0 2px color-mix(in srgb,var(--wf) 45%,transparent)}
-.wf-head{display:flex;align-items:center;gap:10px;width:100%;padding:9px 11px;border:0;background:none;color:inherit;text-align:left;cursor:pointer;border-radius:10px}
+.wf-node[data-kind=automation]{--wf:var(--muted)}
+.wf-node[data-kind=act]{--wf:var(--text)}
+.wf-node:has(button:hover){background:rgb(var(--ink-rgb)/.07)}
+.wf-head{display:flex;align-items:center;gap:11px;width:100%;min-height:68px;padding:14px;border:0;background:none;color:inherit;text-align:left;cursor:pointer;border-radius:14px}
 div.wf-head{cursor:default}
-.wf-head:focus-visible{outline:2px solid var(--wf);outline-offset:2px}
-.wf-ico{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;color:var(--wf);background:color-mix(in srgb,var(--wf) 16%,transparent)}
-.wf-text{display:grid;min-width:0}
-.wf-kind{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--wf)}
-.wf-title{font-size:13px;font-weight:550;color:var(--text);line-height:1.3;overflow-wrap:anywhere}
-.wf-detail{padding:0 11px 10px 49px;font-size:12px;color:var(--muted);display:grid;gap:5px;white-space:pre-wrap;overflow-wrap:anywhere}
-@media (prefers-reduced-motion:reduce){.wf-node{transition:none}}
-@container (max-width:420px){
-  .wf-head{gap:7px;padding:7px 8px}
-  .wf-ico{width:22px;height:22px;border-radius:6px}
-  .wf-ico svg{width:12px;height:12px}
-  .wf-title{font-size:12px}
-  .wf-kind{font-size:9.5px}
-  .wf-gate{font-size:10.5px;padding:2px 7px}
-  .wf-detail{padding:0 8px 8px 8px}
+.wf-head:focus-visible{outline:2px solid var(--c-violet);outline-offset:3px}
+.wf-ico{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:10px;color:var(--wf);background:var(--fill)}
+.wf-text{display:grid;min-width:0;flex:1;gap:3px}
+.wf-kind{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.wf-title{font-size:13px;font-weight:550;color:var(--text);line-height:1.5;overflow-wrap:anywhere}
+.wf-disclose{flex:none;color:var(--faint);transition:transform .16s}
+.wf-head[aria-expanded=true] .wf-disclose{transform:rotate(180deg)}
+.wf-detail{padding:0 14px 14px;font-size:12px;line-height:1.65;color:var(--muted);display:grid;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.wf-detail p{margin:0}
+.wf-status{font-size:10px;color:var(--c-violet);flex:none}
+.wf-node[data-refused] .wf-status{color:var(--c-amber)}
+.workflow-view .wf-tick,.wf-dialog .wf-tick{position:static;width:18px;height:18px;flex:none;box-shadow:none!important}
+.workflow-view .wf-node[data-active],.wf-dialog .wf-node[data-active]{box-shadow:inset 3px 0 0 var(--c-violet)!important}
+.workflow-view .wf-node[data-refused],.wf-dialog .wf-node[data-refused]{box-shadow:inset 3px 0 0 var(--c-amber)!important}
+@container (max-width:619px){
+  .wf-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wf-row[data-branches=true]{grid-template-columns:minmax(0,1fr);padding-left:16px;gap:12px}
+  .wf-row:not([data-branches]) .wf-head{gap:9px;padding:12px}
 }
-
-/* The diagram, live: the step it is on breathes, the work moves into it along its line, steps it
-   went through are ticked, and a refused action shows amber. Motion only where something moves. */
-.wf-node{position:relative;transition:box-shadow .3s,border-color .3s,opacity .3s}
-.wf-node[data-active]{border-color:color-mix(in srgb,var(--wf) 70%,transparent);animation:wf-breathe 1.8s ease-in-out infinite}
-@keyframes wf-breathe{0%,100%{box-shadow:0 0 0 2px color-mix(in srgb,var(--wf) 35%,transparent)}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--wf) 12%,transparent)}}
-.wf-node[data-done]{border-color:color-mix(in srgb,var(--good) 45%,transparent)}
-.wf-tick{position:absolute;top:-6px;right:-6px;display:grid;place-items:center;width:16px;height:16px;border-radius:999px;background:var(--good);color:var(--surface);box-shadow:0 0 0 2px var(--surface)}
-.wf-node[data-refused]{--wf:var(--c-amber);border-color:var(--c-amber);animation:wf-refused .9s ease-out 2}
-@keyframes wf-refused{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--c-amber) 55%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
+@container (max-width:300px){
+  .wf-row{grid-template-columns:minmax(0,1fr)}
+  .wf-head{gap:9px;padding:12px}
+  .wf-status{max-width:46px;overflow-wrap:anywhere}
+}
+.wf-tick{display:grid;place-items:center;border-radius:6px;color:var(--text)}
+.wf-node[data-refused]{--wf:var(--c-amber)}
 .wf-lines path[data-live]{stroke:color-mix(in srgb,var(--accent) 60%,transparent);stroke-width:2}
 .wf-dot{fill:var(--accent);filter:drop-shadow(0 0 4px var(--accent))}
-@media (prefers-reduced-motion:reduce){.wf-node[data-active],.wf-node[data-refused]{animation:none}.wf-dot{display:none}}
+.wf-dialog{width:min(960px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);margin:auto;padding:0;border:0;border-radius:22px;background:var(--background);color:var(--text);box-shadow:0 24px 100px #0008;overflow:hidden}
+.wf-dialog[open]{display:flex;flex-direction:column}
+.wf-dialog::backdrop{background:#0009;backdrop-filter:blur(8px)}
+.wf-dialog-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:24px 28px;flex:none}
+.wf-dialog-header h2{font-size:19px;font-weight:600;margin:0 0 5px}
+.wf-dialog-header p,.wf-dialog footer{font-size:12px;line-height:1.6;color:var(--muted);margin:0}
+.wf-dialog-scroll{overflow:auto;overscroll-behavior:contain;padding:0 28px 20px;container-type:inline-size;min-height:0}
+.wf-dialog footer{padding:14px 28px;background:var(--fill);flex:none}
+/* Opening is a finite presentation animation, never a signal that an agent is working.
+   Nodes fade without transforms so connector measurements stay exact throughout. */
+:root[data-motion=on] .wf-dialog[open]{animation:wf-reader-open calc(var(--motion-panel)*2) var(--motion-ease) both}
+:root[data-motion=on] .wf-dialog[open]::backdrop{animation:wf-backdrop-open calc(var(--motion-panel)*2) ease-out both}
+:root[data-motion=on] :is(.wf-dialog[open],.setup-how[open]) .wf-row{animation:wf-step-arrive calc(var(--motion-panel)*2) ease-out both;animation-delay:calc(var(--wf-order,0)*45ms)}
+:root[data-motion=on] :is(.wf-dialog[open],.setup-how[open]) .wf-lines path[data-edge]{stroke-dasharray:1;animation:wf-connection-draw calc(var(--motion-panel)*4) ease-out both}
+@keyframes wf-reader-open{from{opacity:.35;scale:.97;translate:0 8px}to{opacity:1;scale:1;translate:0 0}}
+@keyframes wf-backdrop-open{from{opacity:0}to{opacity:1}}
+@keyframes wf-step-arrive{from{opacity:.25}to{opacity:1}}
+@keyframes wf-connection-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+:root[data-material=solid] .wf-node,:root[data-lg-reduce-transparency="1"] .wf-node{background:var(--surface)}
+:root[data-material=solid] .wf-dialog::backdrop,:root[data-lg-reduce-transparency="1"] .wf-dialog::backdrop{backdrop-filter:none}
+@media(max-width:480px){.wf-dialog-header{padding:18px}.wf-dialog-scroll{padding:0 14px 18px}.wf-dialog footer{padding:12px 18px}}
+@media (prefers-reduced-motion:reduce){.wf-disclose{transition:none}.wf-dot{display:none}.wf-dialog::backdrop{animation:none!important}}
+@media(prefers-reduced-transparency:reduce){.workflow-view .wf-node,.wf-dialog .wf-node{background:var(--surface)}.wf-dialog::backdrop{backdrop-filter:none}}
+@media(prefers-contrast:more){.workflow-view .wf-node,.wf-dialog .wf-node{border:1px solid var(--text)!important;background:var(--surface)}.wf-lines path{stroke:var(--text)}}
+@media(forced-colors:active){.workflow-view .wf-node,.wf-dialog .wf-node{border:1px solid CanvasText!important}.wf-lines path,.wf-lines marker polyline{stroke:CanvasText!important}.wf-head:focus-visible{outline-color:Highlight}}
 
 /* An action as it happened, in "What it's thinking". */
 .task-thought li.thought-card{padding-bottom:8px}
@@ -118,3 +164,8 @@ div.wf-head{cursor:default}
 .act-why{font-size:11.5px;color:var(--faint);overflow-wrap:anywhere}
 @keyframes act-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.act-card{animation:none}}
+
+/* Show me once: the dot says Mavo is following the pages being shown. */
+.show-me-dot{width:7px;height:7px;border-radius:50%;background:var(--c-red,#e5484d);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-red,#e5484d) 25%,transparent);animation:show-me-pulse 1.6s ease-in-out infinite}
+@keyframes show-me-pulse{50%{opacity:.45}}
+@media(prefers-reduced-motion:reduce){.show-me-dot{animation:none}}

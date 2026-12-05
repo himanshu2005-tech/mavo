@@ -63,3 +63,15 @@ def claim_idle_chat(session, conversation_id):
         )
     ):
         raise HTTPException(409, "Wait for this chat's reply before deleting it.")
+
+
+def crews_of_chat(session, conversation_id) -> list:
+    """The agents a chat made or changed that still exist: the chat is kept with them."""
+    thread = session.scalar(
+        select(CoordinatorSession).where(CoordinatorSession.conversation_id == conversation_id)
+    )
+    if not thread:
+        return []
+    ids = list(dict.fromkeys([*([thread.crew_id] if thread.crew_id else []), *(thread.crew_ids or [])]))
+    return [c for c in (session.get(CrewInstance, i) for i in ids) if c is not None]
+

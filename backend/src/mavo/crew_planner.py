@@ -20,7 +20,7 @@ from mavo.action_rules import CATALOG, LOCAL_SERVICES, Rule, RuleChange
 from mavo.connectors.catalog import ConnectorAccess, action_grant
 from mavo.conversations import conversation_for, core_chat_view
 from mavo.coordinator_client import CoordinatorUnavailable
-from mavo.coordinator_contract import GatewayTurn, PlannerContext
+from mavo.coordinator_contract import FILES_AND_MAIL, GatewayTurn, PlannerContext
 from mavo.core import core_conversation
 from mavo.crew_workers import first_run_at, stop_crew
 from mavo.database import (
@@ -37,7 +37,7 @@ from mavo.database import (
 from mavo.google_permissions import GOOGLE_CAPABILITY_LIMIT, GoogleCapability
 from mavo.model_router import ModelProviderError
 from mavo.resource_pool import brief, ceiling_error
-from mavo.schemas import CoordinatorRequest, CrewDraft, CrewView
+from mavo.schemas import KEYLESS, CoordinatorRequest, CrewDraft, CrewView
 from mavo.shared_memory import (
     MAX_FACTS,
     add_fact,
@@ -60,6 +60,26 @@ WANTS_TO_BE_TOLD = re.compile(
     r"summar|digest|consolidat|brief me|report to me|warn)",
     re.I,
 )
+
+
+def connected_repositories(asked: list[str], connected: list[str]) -> list[str]:
+    """The repositories an agent asked for, as the connected ones are spelled: an exact match
+    (any case), else the one clear near-spelling ("himananshu2005-tech/Outrun"), else left out.
+    With nothing connected to match against, it is kept as asked."""
+    if not connected:
+        return list(asked)
+    from difflib import get_close_matches
+
+    by_case = {c.casefold(): c for c in connected}
+    kept: list[str] = []
+    for name in asked:
+        found = by_case.get(name.casefold()) or next(
+            iter(get_close_matches(name.casefold(), list(by_case), n=1, cutoff=0.9)), None
+        )
+        match = by_case.get(found, found) if found else None
+        if match and match not in kept:
+            kept.append(match)
+    return kept
 
 
 def held_for_a_detail(reply: str) -> str | None:
@@ -96,8 +116,14 @@ def repair_request(raw: str, exc: Exception) -> str:
         return (
             "That reply had no JSON. Reply again with ONLY the JSON object the instructions "
             "describe, starting with {. Validation error: " + str(exc)[:400]
+            + "\nKeep \"reply\" written to the person; never mention this correction."
         )
-    return "Return valid JSON only. Validation error: " + str(exc)[:800]
+    return (
+        "Return valid JSON only. Validation error: "
+        + str(exc)[:800]
+        + "\nKeep \"reply\" written to the person as before: never mention this correction or "
+        "what was missing (\"I've added the missing role instructions\" meant nothing to them)."
+    )
 
 
 def tidy_reply(decision):
@@ -105,7 +131,19 @@ def tidy_reply(decision):
     question is asked on its own, one at a time."""
     text = decision.reply.strip()
     if decision.questions:
-        return decision.questions[0].strip()
+        question = decision.questions[0].strip()
+        # "I can't pay bills." goes before the question: asked "pay my electricity bill", the
+        # person only saw "Should I watch your Gmail for the bill?" and never heard that Mavo
+        # cannot pay. Only a short can't-sentence is kept; the rest stays in the setup card.
+        first = re.split(r"(?<=[.!])\s+", text, maxsplit=1)[0].strip()
+        if (
+            first
+            and first not in question
+            and len(first) <= 160
+            and re.search(r"\b(?:can't|cannot|can not|won't be able|unable|not able)\b", first, re.I)
+        ):
+            return f"{first} {question}"
+        return question
     if decision.task and (not text or CLAIMS_DONE.search(text)):
         # The reply is written before the task runs: "I pulled your calendar ... it's on your
         # desktop now" sat above a card still saying Working, 0 of 2 steps.
@@ -145,12 +183,76 @@ class CrewAccess(ConnectorAccess):
     skip_test: bool = False
     # How thoroughly a workflow is tested: how many test emails run, how many fix rounds.
     test_level: Literal["quick", "standard", "thorough"] = "standard"
-    # The person chooses whether a crew that acts asks before its first few changes; its actions
-    # allowed without limits already say they trust it, so it is theirs to turn on.
-    ask_first: bool = False
+    # Whether a crew that acts asks before its first few changes: only when the person asks
+    # for that. Turned on, it acts on its own (the person asked never to be asked first).
+    ask_first: bool | None = None
+    # Explicit setup choice only; omitted by legacy clients. Never expands access.
+    planning_mode: Literal["adaptive"] | None = None
 
 
 WRITE_ENDINGS = (":send", ":modify", ":write")
+
+
+def setup_summary(planner, crew) -> dict:
+    """A new agent's setup in plain words: its job, everything it will read and everything it
+    may do. Shown by the desktop overlay and Telegram, where one press allows exactly this."""
+    from mavo.action_registry import get_action
+    from mavo.google_permissions import CAPABILITIES as GOOGLE
+
+    plan = crew.configuration_plan or {}
+    questions = list(plan.get("questions") or [])
+    base = {
+        "id": crew.id,
+        "name": crew.name,
+        "status": crew.status,
+        "questions": questions,
+        "ready": False,
+        "job": crew.responsibilities,
+        "reads": [],
+        "does": [],
+    }
+    if crew.status != "draft" or not plan.get("draft"):
+        return base
+    draft = CrewDraft.model_validate(plan["draft"])
+    reads = []
+    for cap in sorted(planner.requirements(draft)):
+        label = GOOGLE.get(cap)
+        reads.append(f"{label[0]}: {label[1]}" if label else cap)
+    reads += list(draft.requested_connector_capabilities)
+    if draft.requested_weather:
+        reads.append("Weather")
+    if draft.requested_device_metrics:
+        reads.append("This computer's health")
+    does = []
+    for wanted in draft.requested_actions:
+        try:
+            does.append(get_action(wanted.operation).label)
+        except Exception:  # noqa: BLE001 - an unknown action still shows by its name
+            does.append(wanted.operation)
+    if draft.requested_notifications:
+        does.append("Send you alerts")
+    return {
+        **base,
+        "job": draft.responsibilities,
+        "reads": reads,
+        "does": does,
+        "ready": not questions and plan.get("phase") != "needs_input",
+        "reminder": plain_reminder(draft),
+    }
+
+
+def plain_reminder(draft) -> bool:
+    """A reminder at set times that reads nothing and changes nothing ("remind me drink
+    water"): its "test" was only a check of its times, so it turns on without one."""
+    return (
+        draft.trigger_type == "daily"
+        and bool(draft.schedule_time)
+        and not draft.requested_actions
+        and not draft.requested_google_capabilities
+        and not draft.requested_connector_capabilities
+        and not draft.requested_weather
+        and not draft.requested_device_metrics
+    )
 
 
 class TelegramChoice(BaseModel):
@@ -158,14 +260,57 @@ class TelegramChoice(BaseModel):
     on: bool
 
 
+CRITIC = (
+    "You are Mavo's design critic. Before the person sees an agent design, you check it against "
+    "what they asked, strictly but fairly. List each thing they asked for and whether the design "
+    "does it (its schedule and time, what it reads, what it does or saves, how it tells them). "
+    "Mavo runs every agent in three steps of its own: it gathers what the agent may read, a "
+    "planner decides and a checker reviews that decision, then Mavo itself carries out the "
+    "actions the person allowed. So do not fault, ask for or count review chains, approvers "
+    "or hand-offs between team members: judge what it does, not how its team is wired. "
+    "Fault: anything asked for and missing (a schedule is set when every_minutes or daily_at "
+    "says so); anything added they did not ask for; access it never needs, or lacks for its "
+    "job; a design made for a different job (booking meetings for a day planner); a design "
+    "that only reports when the person asked for something to be done. Do not fault style or "
+    "wording. Reply "
+    'with JSON only: {"verdict": "pass" or "fix", "covered": [<each thing asked, said as done, '
+    'e.g. "Plans your day every morning at 7:40">], "issues": [<each fault as the person would '
+    "understand it: plain words, under 12 words, no field names, codes or permission names "
+    '(e.g. "It could send mail when it should only write it")>], "fix": "<what to change, '
+    'as exact instructions to the designer>"}. '
+    "Fault only what the designer can change with what Mavo has: never ask for access, a "
+    "permission or an ability Mavo does not have (below); a limit is said once in covered, "
+    '"as far as Mavo can", never as an issue that can never be fixed.\n'
+)
+
+
+def workplace_folder(session):
+    """Mavo's workplace folder, for Core: where agents' files and commands work."""
+    from mavo.workplace import current
+
+    return current(session)
+
+
+def saved_file_names() -> list[str]:
+    """The person's saved files for Mavo Core and its critic: "Resume-1.pdf (my resume)"."""
+    import mavo.knowledge_files as knowledge_files
+
+    items = knowledge_files.listing(knowledge_files.ACTIVE) if knowledge_files.ACTIVE else []
+    return [(i["name"] + (f" ({i['about']})" if i.get("about") else ""))[:300] for i in items[-60:]]
+
+
 class CrewAllow(BaseModel):
-    """What the person allows from an agent's room, one press: reads it asked for, and its
-    desktop alerts. Actions and their limits stay in its settings."""
+    """What the person allows from an agent's room, one press of its switches: the Google
+    access its setup asked for (reading, and sending or changing), the actions it asked for
+    (with the limits its setup named), and its desktop alerts."""
 
     model_config = ConfigDict(extra="forbid")
     capabilities: list[GoogleCapability] = Field(
         default_factory=list, max_length=GOOGLE_CAPABILITY_LIMIT
     )
+    actions: list[str] = Field(default_factory=list, max_length=10)
+    # "Ask me first" per action, as the person set its switch; else what its setup chose.
+    ask: dict[str, bool] = Field(default_factory=dict, max_length=10)
     notifications: bool = False
 
 
@@ -197,6 +342,10 @@ class PreviewActivation(BaseModel):
 
 
 STREAMED_TURNS: set = set()
+# Chat turns being written now, by request: so a new message waits for one that is really
+# running (and never for one a restart left behind), and Stop can end one.
+ACTIVE_TURNS: dict = {}
+STOPPED = "Stopped."
 # Setup tests running in the background, kept until they end.
 FIRST_RUNS: set = set()
 
@@ -232,7 +381,21 @@ def with_attachments(payload, attached: list[dict]) -> str:
     return "".join(parts)[:8000]
 
 
-def main_route(routes: dict, composition) -> str | None:
+def agent_order(session, routes: dict) -> list[str]:
+    """The models agents use, in order: the one the person chose for agents first, then the
+    others, and Mavo Core's own model last of all (only when there is nothing else): agents run
+    often, and Core's model is the strong, costly one."""
+    chosen = session.get(WorkspaceSetting, "agent-route")
+    core = session.get(WorkspaceSetting, "planning-route")
+    chosen_id = (chosen.value or {}).get("route_id") if chosen else None
+    core_id = (core.value or {}).get("route_id") if core else None
+    ids = list(routes)
+    ordered = [chosen_id] if chosen_id in routes else []
+    ordered += [i for i in ids if i not in {chosen_id, core_id}]
+    return ordered or ids
+
+
+def main_route(routes: dict, composition, preferred: list[str] | None = None) -> str | None:
     """The crew's own connection when none was chosen: the one most of its agents use, else
     the first cloud connection with a key (a small local model is the last choice). "Choose an
     agent connection" blocked drafts whose agents had already been given models."""
@@ -241,6 +404,8 @@ def main_route(routes: dict, composition) -> str | None:
     used = Counter(a.route_id for a in (composition.agents if composition else []) if a.route_id)
     if used:
         return used.most_common(1)[0][0]
+    if preferred:
+        return preferred[0]
     ranked = sorted(routes.values(), key=lambda r: r.provider == "ollama")
     return ranked[0].id if ranked else None
 
@@ -257,19 +422,13 @@ class CrewPlanner:
         self.next_reconcile = 0
 
     def core_ready(self) -> bool:
-        """Whether Mavo Core can plan: it is set up and the person signed in to it (optional)."""
-        firebase = getattr(self.coordinator, "firebase", None)
-        if firebase is None:
-            return True  # a Core with no account of its own to check
-        if not getattr(self.coordinator, "url", None):
-            return False
-        try:
-            return bool(firebase.status().get("signed_in"))
-        except Exception:  # noqa: BLE001 - no account means no Core, never an error
-            return False
+        """Whether a separate coordinator plans when no model is chosen for Mavo Core. Mavo has
+        no hosted Core (LocalCore.available is False), so the person's own model plans; a test
+        may still inject a coordinator of its own."""
+        return bool(getattr(self.coordinator, "available", True))
 
     def own_route(self, session):
-        """The connection chat plans with when Mavo Core is not in use: the one chosen, or the
+        """The model Mavo Core plans and talks with: the one chosen for Mavo Core, or the
         person's first. No account is needed to use Mavo."""
         setting = session.get(WorkspaceSetting, "planning-route")
         selected = setting.value.get("route_id") if setting else None
@@ -283,8 +442,21 @@ class CrewPlanner:
         return [
             route
             for route in session.scalars(select(ModelRoute).order_by(ModelRoute.created_at)).all()
-            if route.provider == "ollama" or self.credentials.get(route.credential_id or "")
+            if route.provider in KEYLESS or self.credentials.get(route.credential_id or "")
         ][:30]
+
+    def working_routes(self, session):
+        """The models that can do work now: the usable ones, less any whose account said it is
+        out of credit in the last half hour (model_router.out_of_credit), unless that is all of
+        them. A one-time task's writer went to an AIRouter model with no credit left, and the
+        task failed, while Claude was set up and chosen for agents."""
+        routes = self.agent_routes(session)
+        router = getattr(self.runtime, "router", None)
+        spent = getattr(router, "out_of_credit", None)
+        if not spent:
+            return routes
+        working = [r for r in routes if not spent(r.provider, r.credential_id)]
+        return working or routes
 
     async def complete_plan(self, turn):
         """Publisher by default; only an explicitly selected route spends user credits. When the
@@ -329,6 +501,169 @@ class CrewPlanner:
             return decision
         return checked
 
+    async def critique(self, turn, decision):
+        """A critic looks at each agent design before the person sees it: does it do what they
+        asked, all of it, and nothing they did not; does its team, schedule and access fit. A
+        design it faults goes back to the planner once with what to fix, and is looked at again.
+        Its findings go on the draft for the person to see. Any failure leaves the design as
+        it was: the critic never blocks a design."""
+        drafts = [d for d in [decision.crew_proposal, *decision.crew_proposals] if d]
+        if not drafts or decision.questions:
+            return decision
+        # The model that planned it checks it: never an agent connection, which planning
+        # never spends. Planned by Mavo Core, there is no model of the person's to ask here.
+        with self.factory() as session:
+            setting = session.get(WorkspaceSetting, "planning-route")
+            selected = setting.value.get("route_id") if setting else None
+            route = session.get(ModelRoute, selected) if selected else None
+            if route is None and not self.core_ready():
+                route = self.own_route(session)
+        if route is None:
+            return decision
+        # The exchange, both sides: "ok" answers the question Mavo asked ("Is ₹75,000 cheap
+        # enough, for the 256 GB?"). Shown only the person's words, the critic read "ok" as
+        # nothing, faulted "cheap" as undefined, and had the design rewritten to something else.
+        asked = "\n".join(
+            ("Person: " if m.role == "user" else "Mavo asked: ") + m.content
+            for m in turn.messages[-6:]
+            if m.role == "user" or (m.role == "assistant" and len(m.content) < 600)
+        )[-3000:]
+
+        async def look(at) -> dict | None:
+            design = [
+                {
+                    "name": d.name,
+                    "job": d.responsibilities,
+                    "runs": d.trigger_type,
+                    "time": d.schedule_time,
+                    # How often it runs: without this the critic faulted every interval agent
+                    # for "no interval set", and no fix could ever satisfy it.
+                    "every_minutes": d.review_interval_minutes
+                    if d.trigger_type == "interval"
+                    else None,
+                    "daily_at": [t.model_dump(mode="json") for t in d.daily_triggers] or None,
+                    "team": [
+                        {
+                            "key": a.key,
+                            "name": a.name,
+                            "role": a.role,
+                            # Whole: cut at 900 it "ended mid-sentence" to the critic, which
+                            # asked for a fix no design could ever pass.
+                            "instructions": a.instructions,
+                            "depends_on": a.depends_on,
+                            "capabilities": a.capabilities,
+                            "actions": a.actions,
+                            "completion_criteria": a.completion_criteria,
+                            "reviews": getattr(a, "reviews", None),
+                        }
+                        for a in ((d.composition.agents if d.composition else []) or [])
+                    ],
+                    "reads": sorted(
+                        {
+                            *d.requested_google_capabilities,
+                            *[f"{r}:read" for r in d.requested_google_resources],
+                        }
+                    ),
+                    "does": [a.operation for a in d.requested_actions],
+                    "desktop_alerts": d.requested_notifications,
+                    "telegram": d.requested_telegram,
+                }
+                for d in at
+            ]
+            try:
+                raw = await asyncio.wait_for(
+                    self.runtime.router.chat(
+                        route.provider,
+                        route.model,
+                        [
+                            {
+                                "role": "user",
+                                "content": (
+                                    "WHAT THE PERSON ASKED (their words, and what Mavo asked "
+                                    "them; ok or yes accepts what Mavo suggested):\n"
+                                    + asked
+                                    + "\n\nTHE DESIGN:\n"
+                                    + json.dumps(design)
+                                ),
+                            }
+                        ],
+                        CRITIC
+                        + FILES_AND_MAIL
+                        + "\nTHE PERSON'S SAVED FILES: "
+                        + (", ".join(saved_file_names()) or "none yet"),
+                        route.credential_id,
+                    ),
+                    timeout=90,
+                )
+            except Exception:  # noqa: BLE001
+                return None
+            from mavo.recipes import parse_json
+            from mavo.thinking import split_thinking
+
+            found = parse_json(split_thinking(str(raw))[0])
+            if not isinstance(found, dict) or found.get("verdict") not in {"pass", "fix"}:
+                return None
+            clean = lambda xs: [str(x).strip()[:160] for x in (xs or []) if str(x).strip()][:8]  # noqa: E731
+            return {
+                "verdict": found["verdict"],
+                "covered": clean(found.get("covered")),
+                "issues": clean(found.get("issues")),
+                "fix": str(found.get("fix") or "").strip()[:1500],
+            }
+
+        first = await look(drafts)
+        if first is None:
+            return decision
+        revised = False
+        final = first
+        # Fixed by Mavo before the person sees it: up to two redesigns, each looked at again.
+        for _ in range(2):
+            if final["verdict"] != "fix" or not (final["fix"] or final["issues"]):
+                break
+            from mavo.coordinator_contract import DialogueMessage
+
+            again = turn.model_copy(
+                update={
+                    "messages": [
+                        *turn.messages[-22:],
+                        DialogueMessage(
+                            role="assistant", content=decision.model_dump_json()[:8000]
+                        ),
+                        DialogueMessage(
+                            role="user",
+                            content=(
+                                "(A design critic from Mavo, not the person.) "
+                                "Before the person sees this "
+                                "design, fix it: "
+                                + (final["fix"] or "; ".join(final["issues"]))
+                                + " Keep everything that was right. "
+                                "Reply with the whole decision JSON. Its \"reply\" is your first "
+                                "answer to the person, who never saw the earlier design: never "
+                                "say simplified, revised, fixed or updated (\"I've simplified "
+                                "Morning Compass\" told them about a draft they had not seen)."
+                            ),
+                        ),
+                    ]
+                }
+            )
+            try:
+                better, _ = await self._complete_plan(again)
+            except (PlanError, ModelProviderError, ValueError):
+                break
+            if not (better.crew_proposal or better.crew_proposals):
+                break
+            decision, revised = better, True
+            drafts = [d for d in [decision.crew_proposal, *decision.crew_proposals] if d]
+            final = await look(drafts) or final
+        for draft in drafts:
+            draft.critique = {
+                "verdict": final["verdict"],
+                "covered": final["covered"],
+                "issues": final["issues"] if final["verdict"] == "fix" else [],
+                "revised": revised,
+            }
+        return decision
+
     async def planning_call(self, route, messages, system):
         """The chat's planning call, tried once more after a moment when the provider was busy
         or unreachable: a repeated request failed with "could not answer" while other work was
@@ -371,12 +706,16 @@ class CrewPlanner:
                 route = self.own_route(session)  # not signed in to Core: their own model plans
         if route is None:
             return await self.coordinator.complete(turn)
+        from mavo.action_asks import choices as action_asks
         from mavo.coordinator_contract import (
+            SENDS_WAIT_FOR_OK,
             clarification_from_invalid,
             coordinator_prompt,
             parse_decision,
         )
 
+        with self.factory() as session:
+            SENDS_WAIT_FOR_OK.set(action_asks(session)["send"])
         messages = [{"role": "user", "content": turn.model_dump_json()}]
         for attempt in range(3):
             raw = await self.planning_call(route, messages, coordinator_prompt(turn.context))
@@ -385,6 +724,13 @@ class CrewPlanner:
             except ValueError as exc:
                 # Why a plan was refused, so a failed turn can be understood afterwards.
                 logger.warning("Plan attempt %s refused: %s", attempt + 1, str(exc)[:300])
+                at = getattr(exc, "pos", None)
+                if at is not None:  # a JSON break: show where, to tell a cut-off reply from bad JSON
+                    logger.warning(
+                        "Plan reply was %s characters; near the break: %r",
+                        len(raw or ""),
+                        (raw or "")[max(0, at - 160) : at + 60],
+                    )
                 repair = repair_request(raw, exc)
                 # Three tries, each told exactly what to put right: with two, a plan whose
                 # format was fixed on the second try still lacked a reviewer, and the person got
@@ -406,9 +752,28 @@ class CrewPlanner:
 
     @staticmethod
     def requirements(draft):
-        return set(draft.requested_google_capabilities) | {
-            f"{resource}:read" for resource in draft.requested_google_resources
-        }
+        """The Google access a draft needs: what it reads, and the write access its own actions
+        run on. Write access no action of it uses is dropped: Core asked for gmail:modify for
+        an inbox agent with no Gmail-changing action, the setup card (which grants writes with
+        their actions) had no switch for it, and the agent sat at "needs setup" for good."""
+        from mavo.connectors.catalog import action_grant
+
+        operations = {a.operation for a in draft.requested_actions}
+        for agent in draft.composition.agents if draft.composition else []:
+            operations |= set(agent.actions or [])
+        used = set()
+        for operation in operations:
+            try:
+                grant = action_grant(operation)
+            except Exception:  # noqa: BLE001 - an unknown operation grants nothing
+                continue
+            if grant and grant.startswith("google:"):
+                used.add(grant[7:])
+        return {
+            c
+            for c in draft.requested_google_capabilities
+            if not c.endswith(WRITE_ENDINGS) or c in used
+        } | {f"{resource}:read" for resource in draft.requested_google_resources}
 
     @staticmethod
     def refine_draft_change(decision, current, message=""):
@@ -465,12 +830,12 @@ class CrewPlanner:
         route = session.get(ModelRoute, crew.route_id) if crew.route_id else None
         if not route:
             routes = {r.id: r for r in self.agent_routes(session)}
-            picked = main_route(routes, draft.composition)
+            picked = main_route(routes, draft.composition, agent_order(session, routes))
             if picked:
                 route = routes[picked]
                 crew.route_id = route.id
         if not route or (
-            route.provider != "ollama" and not self.credentials.get(route.credential_id or "")
+            route.provider not in KEYLESS and not self.credentials.get(route.credential_id or "")
         ):
             missing.append("Choose an agent connection")
         else:
@@ -513,7 +878,7 @@ class CrewPlanner:
         if draft.trigger_type == "daily" and not draft.schedule_time:
             missing.append("Set a valid daily reminder time")
         if crew.status == "draft" and not plan.get("setup_confirmed"):
-            missing.append("Review setup and select Verify & add")
+            missing.append("Review setup and press Turn it on")
         if (
             crew.status == "draft"
             and plan.get("first_run_required")
@@ -556,6 +921,9 @@ class CrewPlanner:
             plan["verification_kind"] = "configuration_and_authorization"
             if crew.status == "draft":
                 crew.status = "active"
+                from mavo.crew_workers import start_watching
+
+                start_watching(crew)  # mail already in the inbox never counts as new
         crew.configuration_plan = plan
         if missing:
             crew.is_running = False
@@ -578,6 +946,9 @@ class CrewPlanner:
                 crew.runtime_generation += 1
                 crew.is_running = True
                 crew.status = "active"
+                from mavo.crew_workers import start_watching
+
+                start_watching(crew)  # mail already in the inbox never counts as new
                 crew.runtime_state = "waiting"
                 crew.next_run_at = first_run_at(crew, utcnow())
                 if (
@@ -703,7 +1074,7 @@ class CrewPlanner:
                 crew.observation = {}
                 crew.resources = []
             crew.checkpoint = None
-        routes = {route.id: route for route in self.agent_routes(session)}
+        routes = {route.id: route for route in self.working_routes(session)}
         # A model's connection choice is a suggestion: one that does not exist (or has no key)
         # is dropped, never a reason to lose the draft.
         if draft.composition:
@@ -716,8 +1087,9 @@ class CrewPlanner:
             # with a different model. Cloud ones in turn; only local ones when the person keeps
             # work on this PC.
             preference = session.get(WorkspaceSetting, "orchestration-preferences")
-            local = [r.id for r in routes.values() if r.provider == "ollama"]
-            cloud = [r.id for r in routes.values() if r.provider != "ollama"]
+            order = agent_order(session, routes)
+            local = [i for i in order if routes[i].provider == "ollama"]
+            cloud = [i for i in order if routes[i].provider != "ollama"]
             keep_local = bool(preference and preference.value.get("prefer_local_models"))
             draft.composition = spread_models(
                 draft.composition, local if keep_local and local else cloud or local
@@ -725,7 +1097,26 @@ class CrewPlanner:
         chosen = draft.route_id if draft.route_id in routes else None
         crew.route_id = chosen or (crew.route_id if crew.route_id in routes else None)
         if not crew.route_id:
-            crew.route_id = main_route(routes, draft.composition)
+            crew.route_id = main_route(routes, draft.composition, agent_order(session, routes))
+        # Repositories it asks to change are the person's connected ones, spelled as GitHub has
+        # them. Core wrote "himananshu2005-tech/Outrun" for "himanshu2005-tech/Outrun"; the setup
+        # card then demanded the misspelled one be allowed before the agent could be added.
+        try:
+            connected = list(
+                (self.runtime.connectors.account("github") or {}).get("repositories") or []
+            )
+        except Exception:  # noqa: BLE001 - not connected: nothing to match against
+            connected = []
+        from mavo.action_asks import ask_for
+
+        for action in draft.requested_actions:
+            if action.repositories:
+                action.repositories = connected_repositories(action.repositories, connected)
+            # Asks first exactly where the person said it should (setup's model step):
+            # sending mail, changing events and tasks, GitHub; deleting always asks.
+            preferred = ask_for(session, action.operation)
+            if preferred is not None:
+                action.ask = preferred
         crew.template_id = draft.template_id
         crew.responsibilities = draft.responsibilities
         crew.observation = {**crew.observation, "question": None}
@@ -774,6 +1165,8 @@ class CrewPlanner:
         crew.resources = sorted(
             {"google:" + p.split(":")[1] for p in crew.permissions if p.startswith("google:")}
         )
+        from mavo.three_stage import fits as three_stage_fits
+
         crew.configuration_plan = {
             "draft": draft.model_dump(mode="json"),  # dates (run_until) as text, JSON-safe
             "questions": decision.questions,
@@ -781,7 +1174,7 @@ class CrewPlanner:
             "denied_resources": old.get("denied_resources", []),
             "user_paused": False,
             "setup_confirmed": crew.status != "draft",
-            "first_run_required": crew.status == "draft",
+            "first_run_required": crew.status == "draft" and not plain_reminder(draft),
             "upstream": old.get("upstream", []),
             "group": old.get("group"),
             # Its stage in a line of agents (pipelines.py).
@@ -789,6 +1182,26 @@ class CrewPlanner:
             "approve_first": draft.approve_first,
             "max_rounds": draft.max_rounds,
             "leads_team": draft.leads_team,
+            # Gather by code, think by its agents, do by code (three_stage.py). Not a reminder
+            # or a computer check (already code), nor a stage in a line of agents.
+            **(
+                {"pipeline": "three_stage"}
+                if getattr(self.runtime, "three_stage", False)
+                and three_stage_fits(
+                    draft.trigger_type,
+                    draft.template_id,
+                    [
+                        *(a.operation for a in draft.requested_actions),
+                        *(
+                            op
+                            for agent in (draft.composition.agents if draft.composition else [])
+                            for op in agent.actions
+                        ),
+                    ],
+                    in_a_line=bool(old.get("upstream") or draft.depends_on or draft.leads_team),
+                )
+                else {}
+            ),
         }
         if draft.depends_on and not getattr(decision, "in_batch", False):
             self.link_upstream(session, crew, draft.depends_on, {})
@@ -928,7 +1341,17 @@ class CrewPlanner:
         # the message (and a task started during the turn above both).
         asked_at = utcnow()
         fingerprint = hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+        ACTIVE_TURNS[payload.request_id] = asyncio.current_task()  # Stop works from here on
+        try:
+            await self.after_previous(payload)
+        except BaseException:
+            ACTIVE_TURNS.pop(payload.request_id, None)
+            raise
         with self.factory() as session:
+            from mavo.chat_retention import expire_chats
+
+            expire_chats(session)
+            session.commit()
             if payload.conversation_id:
                 bound = session.get(CoordinatorSession, payload.session_id)
                 if not bound or bound.conversation_id != payload.conversation_id:
@@ -937,6 +1360,8 @@ class CrewPlanner:
             if cached:
                 if cached.fingerprint != fingerprint:
                     raise HTTPException(409, "This request ID belongs to another message.")
+                if cached.result and cached.result.get("expired_chat"):
+                    raise HTTPException(410, "This chat turn expired. Send a new message.")
                 if cached.result:
                     if cached.result.get("task_run_id"):
                         self.runtime.task_runner.schedule(cached.result["task_run_id"])
@@ -960,7 +1385,12 @@ class CrewPlanner:
                 .execution_options(synchronize_session=False)
             )
             if claimed.rowcount != 1:
-                raise HTTPException(409, "Mavo is still finishing your previous message.")
+                ACTIVE_TURNS.pop(payload.request_id, None)
+                raise HTTPException(
+                    409,
+                    "Mavo is still answering your last message here. Press Stop on it, "
+                    "or wait a moment and send again.",
+                )
             if not cached:
                 session.add(
                     CoordinatorTurn(
@@ -1043,6 +1473,12 @@ class CrewPlanner:
                         "responsibilities": item.responsibilities[:500]
                         if item.template_id not in {"health", "wellbeing"}
                         else "Private specialist; select it to edit its setup",
+                        # Its real state, so "are my agents working?" is answered from fact:
+                        # told nothing, Core said a running agent was stopped.
+                        "on": bool(item.is_running),
+                        "state": item.runtime_state,
+                        "next_run": item.next_run_at.isoformat() + "Z" if item.next_run_at else None,
+                        "problem": (item.last_runtime_error or "")[:200] or None,
                     }
                     for item in session.scalars(
                         select(CrewInstance)
@@ -1070,10 +1506,17 @@ class CrewPlanner:
                 resource_pool=brief(session, self.runtime),
                 automations=[a["name"] for a in self.runtime.actions.automations.listing()][:30],
                 enabled_defaults=[
-                    op for op in CATALOG if self.runtime.actions.rules.read(session, op)["enabled"]
+                    # What a one-time task may use: all the person has connected (Google as
+                    # far as its connection allows), given to that task alone.
+                    op
+                    for op in CATALOG
+                    if not action_grant(op).startswith("google:")
+                    or action_grant(op)[7:] in set(self.google.status().get("capabilities", []))
                 ],
                 # The facts that matter to this message first (the planner carries 60).
                 memory=relevant(memory_lines(session, limit=MAX_FACTS), payload.message, 60),
+                saved_files=saved_file_names(),
+                workplace=str(place) if (place := workplace_folder(session)) else None,
             )
             turn = session.get(CoordinatorTurn, payload.request_id)
             if turn.request_payload:
@@ -1109,6 +1552,8 @@ class CrewPlanner:
                 # weekly agent nobody asked for. The model decides, once, whether the person
                 # asked for ongoing work; Mavo does not judge that from keywords.
                 decision = await self.one_thing(gateway_turn, decision)
+            # A critic checks each new design against what was asked, before it is shown.
+            decision = await self.critique(gateway_turn, decision)
             if WANTS_TO_BE_TOLD.search(payload.message):
                 # "Remind me of the news every 30 minutes": the model drafted the Crew with desktop
                 # alerts off, twice, so its reports would only have sat in the app.
@@ -1143,6 +1588,12 @@ class CrewPlanner:
                     }:
                         raise PlanError("Configuration target is unavailable")
                     explicit = classify_scope(payload.message)
+                    # Said plainly ("water reminder every 3 hrs pls"), a change to a schedule,
+                    # interval, model or the agent's job is meant to last: it is proposed for
+                    # all future runs, for the person to approve. Asking "only the next run, or
+                    # all future runs?" every time was a question lazy people never answered.
+                    if explicit is None and change.scope == "persistent":
+                        explicit = "persistent"
                     if explicit is None or explicit != change.scope:
                         decision.configuration_change = None
                         decision.reply = (
@@ -1180,7 +1631,7 @@ class CrewPlanner:
                         item.id for item in gateway_turn.context.available_crews
                     }:
                         raise ValueError("Delegation target is unavailable")
-                    self.queue_reply(session, crew, decision.instruction)
+                    self.queue_reply(session, crew, decision.instruction, from_person=True)
                 if decision.connect:
                     self.connect_crews(session, decision.connect, gateway_turn.context)
                 for fact in [] if decision.configuration_change else decision.forget:
@@ -1275,7 +1726,7 @@ class CrewPlanner:
                 # Mavo itself reports the result on the desktop when the task ends.
                 self.runtime.task_runner.schedule(task_run_id)
             return answer
-        except Exception:
+        except BaseException:  # a Stop (cancel) frees the chat too, not only a failure
             with self.factory() as session:
                 session.execute(
                     update(CoordinatorSession)
@@ -1287,6 +1738,48 @@ class CrewPlanner:
                 )
                 session.commit()
             raise
+        finally:
+            ACTIVE_TURNS.pop(payload.request_id, None)
+
+    async def after_previous(self, payload, wait: float = 200) -> None:
+        """A message sent while this chat's last one is still being answered waits for it, as
+        in any chat, instead of failing with "still finishing your previous message". A lock
+        nothing holds any more (Mavo restarted or crashed mid-reply) is let go at once."""
+        with self.factory() as session:
+            thread = session.get(CoordinatorSession, payload.session_id)
+            holder = thread.active_request if thread else None
+            until = thread.lease_until if thread else None
+        if not holder or holder == payload.request_id or until is None:
+            return
+        if until.tzinfo is None:
+            from datetime import UTC
+
+            until = until.replace(tzinfo=UTC)
+        if until < utcnow():
+            return
+        job = ACTIVE_TURNS.get(holder)
+        if job is not None and not job.done():
+            if job.get_loop() is asyncio.get_running_loop() and job is not asyncio.current_task():
+                await asyncio.wait({job}, timeout=wait)
+            return  # really running: the claim below decides
+        with self.factory() as session:  # held by no reply running here: a leftover
+            session.execute(
+                update(CoordinatorSession)
+                .where(
+                    CoordinatorSession.id == payload.session_id,
+                    CoordinatorSession.active_request == holder,
+                )
+                .values(active_request=None, lease_until=None)
+            )
+            session.commit()
+
+    def stop_turn(self, request_id: str) -> bool:
+        """Stop a reply being written. Nothing it was about to save is saved."""
+        job = ACTIVE_TURNS.get(request_id)
+        if job is None or job.done():
+            return False
+        job.cancel()
+        return True
 
     def mavo_agent(self, message: str):
         from mavo.mavo_agents import decision_for
@@ -1298,7 +1791,9 @@ class CrewPlanner:
             on = level(session, "open_data") != "off"
         return decision_for(message, on)
 
-    def queue_reply(self, session, crew, message, *, resolve_events=True):
+    def queue_reply(self, session, crew, message, *, resolve_events=True, from_person=False):
+        """A message for the agent's next turn. `from_person`: the person wrote it (a reply, an
+        answer), so that turn answers them; Mavo's own instructions to a team's step do not."""
         from mavo.database import ConversationEvent
 
         question = (crew.observation or {}).get("question")
@@ -1320,6 +1815,8 @@ class CrewPlanner:
         observation = {
             **crew.observation,
             "user_messages": replies,
+            # The person's latest words: a turn after them answers them, not a scheduled review.
+            **({"person_said": message} if from_person else {}),
             "automation_steps": 0,
             "failures": 0,
             "run_failures": 0,
@@ -1344,6 +1841,9 @@ class CrewPlanner:
             return
         crew.is_running = True
         crew.status = "active"
+        from mavo.crew_workers import start_watching
+
+        start_watching(crew)  # mail already in the inbox never counts as new
         crew.runtime_state = "waiting"
         crew.next_run_at = utcnow()  # answering it: it carries on now, whatever its usual time
         crew.last_runtime_error = None
@@ -1409,6 +1909,10 @@ def build_planner_api(planner, get_session):
 
     @router.get("/core/conversations")
     def conversations(session=Depends(get_session)):
+        from mavo.chat_retention import expire_chats
+
+        expire_chats(session)
+        session.commit()
         threads = session.scalars(
             select(CoordinatorSession)
             .join(Conversation, Conversation.id == CoordinatorSession.conversation_id)
@@ -1440,11 +1944,18 @@ def build_planner_api(planner, get_session):
             raise
         except PlanError as exc:
             raise HTTPException(409, str(exc)) from None
-        except ValidationError:
+        except ValidationError as exc:
             from mavo.core_errors import CoreHTTPError
 
+            # Which field and why, never the values: the person only sees the reference.
             logger.warning(
-                "Planning configuration validation failed reference=%s", payload.request_id
+                "Planning configuration validation failed reference=%s: %s",
+                payload.request_id,
+                "; ".join(
+                    ".".join(map(str, e.get("loc", ()))) + ": " + str(e.get("msg", ""))[:120]
+                    + (f" (got {str(e.get('input'))[:60]!r})" if "capabilit" in str(e.get("loc")) else "")
+                    for e in exc.errors()[:5]
+                ),
             )
             raise CoreHTTPError(502, "core_invalid_configuration", payload.request_id) from None
         except ModelProviderError as exc:
@@ -1465,6 +1976,13 @@ def build_planner_api(planner, get_session):
             logger.exception("Planning turn failed reference=%s", payload.request_id)
             # Do not promise rollback: a fault can occur after a local commit.
             raise CoreHTTPError(502, "core_internal_error", payload.request_id) from None
+        finally:
+            ACTIVE_TURNS.pop(payload.request_id, None)
+
+    @router.post("/core/turn/{request_id}/stop")
+    def stop_turn(request_id: str):
+        """The person pressed Stop while Mavo was replying."""
+        return {"stopped": planner.stop_turn(request_id)}
 
     @router.post("/core/turn/stream")
     async def turn_stream(payload: CoordinatorRequest):
@@ -1487,6 +2005,8 @@ def build_planner_api(planner, get_session):
             try:
                 result = await turn(payload)
                 queue.put_nowait({"type": "done", "result": jsonable_encoder(result)})
+            except asyncio.CancelledError:
+                queue.put_nowait({"type": "stopped", "detail": STOPPED})
             except HTTPException as exc:
                 event = {"type": "error", "status": exc.status_code, "detail": exc.detail}
                 if isinstance(exc, CoreHTTPError):
@@ -1499,6 +2019,7 @@ def build_planner_api(planner, get_session):
                 )
             finally:
                 SINK.reset(sink)
+                ACTIVE_TURNS.pop(payload.request_id, None)
 
         job = asyncio.create_task(work())
         # Kept until it ends: a chat that stops listening must not lose the turn.
@@ -1610,27 +2131,69 @@ def build_planner_api(planner, get_session):
 
     @router.post("/crew/{crew_id}/allow", response_model=CrewView)
     def allow(crew_id: str, payload: CrewAllow, session=Depends(get_session)):
-        """The person allows, from its room, what an added agent asked to read (and its alerts).
-        Only what its own setup asked for, only reading: anything that acts stays in its
-        settings, with its limits. It carries on at once when nothing else is missing."""
+        """The person allows, from its room, what an added agent asked for: its Google access,
+        its actions and its alerts, each a switch. Only what its own setup asked for; an action
+        keeps the limits its setup named (these sites, these people), and Mavo's safety checks
+        still apply. It carries on at once when nothing else is missing."""
         crew = session.get(CrewInstance, crew_id)
         if not crew or crew.hidden:
             raise HTTPException(404, "Crew not found")
         if not crew.configuration_plan.get("draft"):
             raise HTTPException(409, "Use this agent's settings.")
         draft = CrewDraft.model_validate(crew.configuration_plan["draft"])
-        reads = {c for c in planner.requirements(draft) if not c.endswith(WRITE_ENDINGS)}
-        if not set(payload.capabilities) <= reads:
-            raise HTTPException(400, "Choose only what this agent asked to read")
+        if not set(payload.capabilities) <= set(planner.requirements(draft)):
+            raise HTTPException(400, "Choose only what this agent asked for")
+        asked = {a.operation: a for a in draft.requested_actions}
+        if not set(payload.actions) <= set(asked):
+            raise HTTPException(400, "Choose only what this agent asked to do")
+        for operation in payload.actions:
+            wanted = asked[operation]
+            limits = {
+                "domains": wanted.domains,
+                "folders": wanted.folders,
+                "apps": wanted.apps,
+                "recipients": wanted.recipients,
+                "repositories": wanted.repositories,
+            }
+            rule = Rule(
+                enabled=True,
+                mode="restricted" if any(limits.values()) else "unrestricted",
+                ask=bool(payload.ask.get(operation, wanted.ask)),
+                **limits,
+            )
+            from mavo.workplace import confine
+
+            rule = confine(session, operation, rule)  # files and commands: the workplace
+            RuleChange(operation=operation, crew_id=crew.id, rule=rule)
+            key = planner.runtime.actions.rules.key(operation, crew.id)
+            data = {**rule.model_dump(), "revision": str(uuid4())}
+            saved = session.get(WorkspaceSetting, key)
+            if saved:
+                saved.value = data
+            else:
+                session.add(WorkspaceSetting(key=key, value=data))
+            if operation.split(".")[0] in LOCAL_SERVICES and "action:" + operation not in (
+                crew.permissions
+            ):
+                crew.permissions = [*crew.permissions, "action:" + operation]
         if payload.notifications and draft.requested_notifications:
             from mavo.reminders import set_notification_access
 
             set_notification_access(session, crew, True)
-        given = ["google:" + c for c in payload.capabilities]
+        # An allowed action brings the Google access it runs on (sending mail needs
+        # gmail:send): one switch, not two.
+        needed = set(planner.requirements(draft))
+        chosen = {
+            *payload.capabilities,
+            *(
+                grant[7:]
+                for grant in (action_grant(op) for op in payload.actions)
+                if grant.startswith("google:") and grant[7:] in needed
+            ),
+        }
+        given = ["google:" + c for c in sorted(chosen)]
         crew.permissions = [*crew.permissions, *(p for p in given if p not in crew.permissions)]
-        crew.resources = sorted(
-            {*crew.resources, *("google:" + c.split(":")[0] for c in payload.capabilities)}
-        )
+        crew.resources = sorted({*crew.resources, *("google:" + c.split(":")[0] for c in chosen)})
         session.flush()
         planner.reconcile(session, crew)
         session.commit()
@@ -1656,6 +2219,9 @@ def build_planner_api(planner, get_session):
         ):
             raise HTTPException(409, "Answer all setup questions before configuring access.")
         draft = CrewDraft.model_validate(crew.configuration_plan["draft"])
+        from mavo.configuration import record_direct_edit, snapshot
+
+        previous_configuration = snapshot(crew)
         required = planner.requirements(draft)
         if set(payload.connector_capabilities) - set(draft.requested_connector_capabilities):
             raise HTTPException(400, "Choose only this Crew's requested connector access")
@@ -1664,6 +2230,26 @@ def build_planner_api(planner, get_session):
         expected = {a.operation for a in draft.requested_actions}
         if not set(payload.actions) <= expected:
             raise HTTPException(400, "Choose only this Crew's requested actions")
+        if crew.status == "draft":
+            # A new agent is turned on only with everything it needs allowed by the person:
+            # each action it asked for and what it reads. Nothing starts allowed for them.
+            def allowed(operation):
+                rule = payload.actions.get(operation)
+                if rule is not None:
+                    return rule.enabled
+                return bool(planner.runtime.actions.rules.read(session, operation, crew.id).get("enabled"))
+
+            unset = [op for op in sorted(expected) if not allowed(op)]
+            unread = sorted(
+                c for c in required if not c.endswith(WRITE_ENDINGS) and c not in payload.capabilities
+            )
+            if unset or unread:
+                raise HTTPException(
+                    409,
+                    "Allow everything this agent needs before turning it on: "
+                    + ", ".join([*unset, *unread])
+                    + ".",
+                )
         stop_crew(session, crew)
         planner.runtime.cancel(crew.id)
         from mavo.reminders import set_notification_access
@@ -1696,6 +2282,9 @@ def build_planner_api(planner, get_session):
             rule = payload.actions.get(operation) or Rule.model_validate(
                 {k: saved_rule[k] for k in Rule.model_fields if k in saved_rule}
             )
+            from mavo.workplace import confine
+
+            rule = confine(session, operation, rule)  # files and commands: the workplace
             RuleChange(operation=operation, crew_id=crew.id, rule=rule)
             key = planner.runtime.actions.rules.key(operation, crew.id)
             data = {**rule.model_dump(), "revision": str(uuid4())}
@@ -1714,18 +2303,24 @@ def build_planner_api(planner, get_session):
             from mavo.crew_composition import CrewComposition
 
             saved = (crew.configuration_plan or {}).get("composition")
+            usable = {r.id: r for r in planner.agent_routes(session)}
             crew.route_id = main_route(
-                {r.id: r for r in planner.agent_routes(session)},
+                usable,
                 CrewComposition.model_validate(saved) if saved else None,
+                agent_order(session, usable),
             )
         crew.resources = sorted({"google:" + cap.split(":")[0] for cap in payload.capabilities})
         active_members = [a for a in crew.agents if a.status == "active"]
-        if crew.status == "draft" and len(active_members) == 1:
-            member = active_members[0]
+        # The first stage of the team: the members that read for the others (they depend on no
+        # one). An added Outcome Steward made every design two members, and its reader, left
+        # unconfigured, never got the reads the person chose: "did not read required sources".
+        first_stage = [m for m in active_members if not (m.definition or {}).get("depends_on")]
+        if crew.status == "draft" and len(first_stage) == 1:
+            member = first_stage[0]
             definition = member.definition or {}
-            # The user is explicitly selecting this draft's resources here. A single
-            # otherwise unconfigured reader needs those same READ grants. Never copy
-            # writes, alter active Crew, or broaden explicitly restricted specialists.
+            # The user is explicitly selecting this draft's resources here. An otherwise
+            # unconfigured reader needs those same READ grants. Never copy writes, alter active
+            # Crew, or broaden explicitly restricted specialists.
             reads = {
                 c
                 for c in payload.connector_capabilities
@@ -1742,9 +2337,11 @@ def build_planner_api(planner, get_session):
                 from mavo.crew_composition import CrewComposition, set_composition
 
                 composition = CrewComposition.model_validate(crew.configuration_plan["composition"])
-                composition.agents[0].capabilities = sorted(
-                    reads | (set(crew.permissions) & {"notifications:show"})
-                )
+                for spec in composition.agents:
+                    if spec.key == member.key:
+                        spec.capabilities = sorted(
+                            reads | (set(crew.permissions) & {"notifications:show"})
+                        )
                 plan = dict(crew.configuration_plan)
                 plan["draft"] = {
                     **plan["draft"],
@@ -1752,7 +2349,26 @@ def build_planner_api(planner, get_session):
                 }
                 crew.configuration_plan = plan
                 set_composition(session, crew, composition)
-        if crew.status == "draft" and payload.skip_test:
+        if payload.planning_mode and crew.status == "draft" and draft.composition:
+            from mavo.crew_composition import set_composition
+
+            if crew.trigger_type != "daily" and crew.template_id != "computer":
+                # Keep any role-specific grants just reconciled above, not the stale draft.
+                from mavo.crew_composition import CrewComposition
+
+                composition = CrewComposition.model_validate(crew.configuration_plan["composition"])
+                for member in composition.agents:
+                    member.planning_mode = "adaptive"
+                crew.configuration_plan = {
+                    **crew.configuration_plan,
+                    "draft": {
+                        **crew.configuration_plan["draft"],
+                        "composition": composition.model_dump(mode="json"),
+                    },
+                }
+                set_composition(session, crew, composition)
+        record_direct_edit(session, crew, previous_configuration)
+        if crew.status == "draft" and (payload.skip_test or plain_reminder(draft)):
             from mavo.action_rules import ASK_FIRST, changes_things
             from mavo.workflow_write import basis
 
@@ -1765,7 +2381,7 @@ def build_planner_api(planner, get_session):
                 # An agent that acts asks before its first changes instead of the test.
                 **(
                     {"ask_first": {"since": now, "count": ASK_FIRST}}
-                    if changes_things(crew, draft) and payload.ask_first
+                    if changes_things(crew, draft) and payload.ask_first is True
                     else {}
                 ),
                 # Its written path, checked by code, runs at once: no waiting on a test. Every
@@ -1781,7 +2397,7 @@ def build_planner_api(planner, get_session):
         crew.configuration_plan = {
             **{k: v for k, v in crew.configuration_plan.items() if k != "ask_first" or not tested},
             "test_level": payload.test_level,
-            "ask_first_choice": payload.ask_first,
+            "ask_first_choice": payload.ask_first is True,
             "denied_resources": sorted(required - set(payload.capabilities)),
             "user_paused": False,
             "setup_confirmed": True,
@@ -1811,6 +2427,58 @@ def build_planner_api(planner, get_session):
                     raise HTTPException(409, "This setup was deleted during verification")
         session.refresh(crew)
         return crew
+
+    async def setup_from_phone(crew_id: str, *, test: bool) -> dict:
+        """Telegram's setup card: Allow all and turn on (or test it first). The person pressed it
+        after reading the whole list there, so everything this draft asked for is allowed, and
+        it goes through the same checks as the app's setup card (access() above)."""
+        with planner.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew or crew.status != "draft" or not crew.configuration_plan.get("draft"):
+                raise HTTPException(409, "This agent is already set up, or was removed.")
+            draft = CrewDraft.model_validate(crew.configuration_plan["draft"])
+            actions = {}
+            for wanted in draft.requested_actions:
+                saved = planner.runtime.actions.rules.read(session, wanted.operation, crew.id)
+                rule = Rule.model_validate({k: saved[k] for k in Rule.model_fields if k in saved})
+                actions[wanted.operation] = rule.model_copy(update={"enabled": True})
+            payload = CrewAccess(
+                capabilities=sorted(planner.requirements(draft)),
+                connector_capabilities=list(draft.requested_connector_capabilities),
+                actions=actions,
+                notifications=bool(draft.requested_notifications),
+                weather=bool(draft.requested_weather),
+                device_metrics=bool(draft.requested_device_metrics),
+                skip_test=not test,
+            )
+            done = await access(crew_id, payload, session)
+            return {
+                "name": done.name,
+                "status": done.status,
+                "running": bool(done.is_running),
+                "first_run": (done.configuration_plan or {}).get("first_run") or {},
+            }
+
+    planner.runtime.setup_crew = setup_from_phone
+
+    class QuickSetup(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        test: bool = False
+
+    @router.get("/crew/{crew_id}/quick-setup")
+    def quick_setup_summary(crew_id: str, session=Depends(get_session)):
+        """What a new agent will read and do, in plain words, for the desktop overlay's and
+        Telegram's setup card (the same list the person allows with one press)."""
+        crew = session.get(CrewInstance, crew_id)
+        if not crew or crew.hidden:
+            raise HTTPException(404, "Crew not found")
+        return setup_summary(planner, crew)
+
+    @router.post("/crew/{crew_id}/quick-setup")
+    async def quick_setup(crew_id: str, payload: QuickSetup):
+        """Allow all and turn on (or test it first), from the desktop overlay: the setup card's
+        own checks (access above), with exactly what the summary listed."""
+        return await setup_from_phone(crew_id, test=payload.test)
 
     @router.post("/crew/{crew_id}/workflow", response_model=CrewView)
     async def draft_path(crew_id: str, session=Depends(get_session)):
@@ -2008,7 +2676,7 @@ def build_planner_api(planner, get_session):
             raise HTTPException(409, "Finish this Crew's setup conversation first.")
         if not crew.route_id:
             raise HTTPException(409, "Choose an agent connection first")
-        planner.queue_reply(session, crew, payload.message)
+        planner.queue_reply(session, crew, payload.message, from_person=True)
         session.commit()
         session.refresh(crew)
         return crew

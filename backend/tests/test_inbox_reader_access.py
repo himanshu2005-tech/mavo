@@ -329,3 +329,200 @@ def test_a_question_about_a_sample_email_is_not_a_setup_question(action_env, sam
     assert plan["first_run"]["status"] == "passed", plan["first_run"]
     assert plan["first_run"]["asked_on_sample"] is True
     assert "earlier slot" in plan["first_run"]["preview"]
+
+
+def test_a_critic_checks_each_design_fixes_it_once_and_shows_what_it_found(action_env):
+    """A day planner got a meeting-booking design. A critic now looks before the person does,
+    using the model that planned it, and the design goes back once when it is faulted."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from mavo.database import ModelRoute, WorkspaceSetting
+
+    client, auth, _, _ = action_env
+    runtime = client.app.state.crew_runtime
+    planner = runtime.planner
+    with runtime.factory() as session:
+        route = ModelRoute(name="Planner", provider="ollama", model="p")
+        session.add(route)
+        session.flush()
+        session.add(WorkspaceSetting(key="planning-route", value={"route_id": route.id}))
+        session.commit()
+    verdicts = [
+        {
+            "verdict": "fix",
+            "covered": ["Reads your inbox"],
+            "issues": ["No desktop alert"],
+            "fix": "Turn on desktop alerts.",
+        },
+        {
+            "verdict": "pass",
+            "covered": ["Reads your inbox", "Alerts you on your desktop"],
+            "issues": [],
+        },
+    ]
+    seen = []
+
+    async def chat(provider, model, messages, system, credential_id=None, **kw):
+        seen.append(model)
+        return json.dumps(verdicts.pop(0))
+
+    runtime.router.chat = chat
+    first = proposal()
+    first.requested_notifications = False
+    fixed = proposal()
+
+    async def revise(turn):
+        return CoordinatorDecision(reply="Done", crew_proposal=fixed), "p"
+
+    planner._complete_plan = revise
+    turn = SimpleNamespace(
+        messages=[SimpleNamespace(role="user", content="Summarise my inbox and alert me")],
+        model_copy=lambda update: SimpleNamespace(**update),
+    )
+    decision = asyncio.run(
+        planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=first))
+    )
+    assert decision.crew_proposal is fixed  # the faulted design went back and came back fixed
+    assert seen == ["p", "p"]  # the planning model, never an agent connection
+    assert decision.crew_proposal.critique == {
+        "verdict": "pass",
+        "covered": ["Reads your inbox", "Alerts you on your desktop"],
+        "issues": [],
+        "revised": True,
+    }
+
+
+def test_a_design_still_faulted_after_one_fix_is_fixed_again_before_the_person_sees_it(
+    action_env,
+):
+    """A first fix left the schedule unset; Mavo fixes it a second time itself, so the person
+    is not shown the critic's notes."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from mavo.database import ModelRoute, WorkspaceSetting
+
+    client, _, _, _ = action_env
+    runtime = client.app.state.crew_runtime
+    planner = runtime.planner
+    with runtime.factory() as session:
+        route = ModelRoute(name="Planner", provider="ollama", model="p")
+        session.add(route)
+        session.flush()
+        session.add(WorkspaceSetting(key="planning-route", value={"route_id": route.id}))
+        session.commit()
+    verdicts = [
+        {"verdict": "fix", "covered": [], "issues": ["It could send mail"], "fix": "a"},
+        {"verdict": "fix", "covered": [], "issues": ["The timer is not set"], "fix": "b"},
+        {"verdict": "pass", "covered": ["Writes a poem every 5 minutes"], "issues": []},
+    ]
+
+    async def chat(provider, model, messages, system, credential_id=None, **kw):
+        return json.dumps(verdicts.pop(0))
+
+    runtime.router.chat = chat
+    designs = [proposal(), proposal()]
+    asked = []
+
+    async def revise(turn):
+        asked.append(turn.messages[-1].content)
+        return CoordinatorDecision(reply="Done", crew_proposal=designs[len(asked) - 1]), "p"
+
+    planner._complete_plan = revise
+    turn = SimpleNamespace(
+        messages=[SimpleNamespace(role="user", content="Mail me a poem every 5 minutes")],
+        model_copy=lambda update: SimpleNamespace(**update),
+    )
+    decision = asyncio.run(
+        planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=proposal()))
+    )
+    assert len(asked) == 2 and "fix it: a" in asked[0] and "fix it: b" in asked[1]
+    assert decision.crew_proposal is designs[1]
+    assert decision.crew_proposal.critique["verdict"] == "pass"
+    assert decision.crew_proposal.critique["issues"] == []
+
+
+def test_the_critic_sees_how_often_an_agent_runs_and_is_told_not_to_judge_review_chains(
+    action_env,
+):
+    """It was shown "runs: interval" with no number and faulted every five-minute agent for an
+    unset schedule, which no redesign could fix."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from mavo.crew_planner import CRITIC
+    from mavo.database import ModelRoute, WorkspaceSetting
+
+    client, _, _, _ = action_env
+    runtime = client.app.state.crew_runtime
+    planner = runtime.planner
+    with runtime.factory() as session:
+        route = ModelRoute(name="Planner", provider="ollama", model="p")
+        session.add(route)
+        session.flush()
+        session.add(WorkspaceSetting(key="planning-route", value={"route_id": route.id}))
+        session.commit()
+    shown = []
+
+    async def chat(provider, model, messages, system, credential_id=None, **kw):
+        shown.append(messages[-1]["content"])
+        return json.dumps({"verdict": "pass", "covered": ["Every 5 minutes"], "issues": []})
+
+    runtime.router.chat = chat
+    design = proposal()
+    design.review_interval_minutes = 5
+    turn = SimpleNamespace(
+        messages=[SimpleNamespace(role="user", content="every 5 minutes")],
+        model_copy=lambda update: SimpleNamespace(**update),
+    )
+    asyncio.run(planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=design)))
+    assert '"every_minutes": 5' in shown[0]
+    assert "do not fault, ask for or count review chains" in CRITIC
+
+
+def test_the_critic_sees_whole_instructions_and_what_mail_can_carry(
+    action_env, tmp_path, monkeypatch
+):
+    """Shown instructions cut at 900 characters, the critic said they "end mid-sentence"; not
+    told what Mavo can do, it asked for "access to Knowledge" and "permission to open
+    attachments", which do not exist. Fix it went round in a loop."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import mavo.knowledge_files as knowledge_files
+    from mavo.database import ModelRoute, WorkspaceSetting
+
+    monkeypatch.setattr(knowledge_files, "ACTIVE", tmp_path)
+    saved = knowledge_files.add(tmp_path, "Resume-1.pdf", b"%PDF-1.4 x")
+    knowledge_files.describe(tmp_path, saved["id"], "my resume")
+    client, _, _, _ = action_env
+    runtime = client.app.state.crew_runtime
+    with runtime.factory() as session:
+        route = ModelRoute(name="Planner", provider="ollama", model="p")
+        session.add(route)
+        session.flush()
+        session.add(WorkspaceSetting(key="planning-route", value={"route_id": route.id}))
+        session.commit()
+    shown = []
+
+    async def chat(provider, model, messages, system, credential_id=None, **kw):
+        shown.append((system, messages[-1]["content"]))
+        return json.dumps({"verdict": "pass", "covered": ["Replies"], "issues": []})
+
+    runtime.router.chat = chat
+    design = proposal()
+    long = "Reply to each email. " * 60 + "Then tell the person what was sent."
+    design.composition.agents[0].instructions = long[:3000]
+    turn = SimpleNamespace(
+        messages=[SimpleNamespace(role="user", content="reply to my mail")],
+        model_copy=lambda update: SimpleNamespace(**update),
+    )
+    asyncio.run(
+        runtime.planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=design))
+    )
+    system, content = shown[0]
+    assert "Then tell the person what was sent." in content  # whole, never cut
+    assert "Mavo cannot open, download or forward attachments" in system
+    assert "Resume-1.pdf (my resume)" in system
+    assert "never ask for access, a permission or an ability Mavo does not have" in system

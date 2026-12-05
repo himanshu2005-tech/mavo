@@ -1,7 +1,7 @@
 import asyncio
 import json
 import re
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -411,6 +411,135 @@ def add_crew(factory, template="research", **changes):
     return values["id"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_browser_waiting_for_click_approval_is_retained_unless_access_is_revoked(
+    factory, revoked
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from mavo.google_actions import ActionPolicyError
+
+    add_crew(factory, runtime_state="needs_input", permissions=["action:browser.click"])
+    with factory() as session:
+        session.add(
+            ActionRequest(
+                crew_id="crew",
+                account_subject="local",
+                source="crew",
+                generation=1,
+                operation="browser.click",
+                arguments={"ref": "e1"},
+                status="pending",
+                fingerprint="pending-browser",
+            )
+        )
+        session.commit()
+    desktop = SimpleNamespace(
+        browser_owner="crew",
+        page=SimpleNamespace(is_closed=lambda: False),
+        sign_in_held=lambda crew: False,
+        close_owner=AsyncMock(),
+    )
+
+    def check(session, action):
+        if revoked:
+            raise ActionPolicyError("Browser access revoked")
+
+    runtime = CrewWorkerRuntime(factory, Router())
+    runtime.actions = SimpleNamespace(desktop=desktop, check_actor=check)
+    await runtime.tick()
+    if revoked:
+        desktop.close_owner.assert_awaited_once_with("crew")
+    else:
+        desktop.close_owner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_deterministic_cleanup_uses_saved_grant_or_one_typed_request(
+    factory, monkeypatch, allowed
+):
+    from mavo.crew_composition import set_composition
+    from mavo.database import ConversationEvent
+
+    cleaned = []
+    monkeypatch.setattr(
+        "mavo.crew_workers.clean_temp",
+        lambda days: (
+            cleaned.append(days) or {"days": days, "deleted": 2, "skipped": 0, "freed_gb": 0.25}
+        ),
+    )
+    monkeypatch.setattr(
+        "mavo.crew_workers.empty_recycle_bin", lambda: pytest.fail("Recycle Bin was not authorized")
+    )
+    monkeypatch.setattr(
+        "mavo.crew_workers.read_storage_metrics",
+        lambda drive: {
+            "drive": drive,
+            "storage_free_gb": 12.0,
+            "storage_total_gb": 100.0,
+            "storage_percent": 88.0,
+        },
+    )
+    add_crew(
+        factory,
+        template="computer",
+        permissions=["model:invoke", "device:read"] + (["device:clean_temp"] if allowed else []),
+        configuration_plan={
+            "device_monitor": {
+                "kind": "storage",
+                "drive": "C:",
+                "notifications": "each_check",
+                "clean_temp_days": 1,
+                "empty_recycle_bin": False,
+            },
+        },
+    )
+    with factory() as session:
+        crew = session.get(CrewInstance, "crew")
+        set_composition(
+            session,
+            crew,
+            {
+                "agents": [
+                    {
+                        "key": "watcher",
+                        "name": "Space Guardian",
+                        "role": "Storage watcher",
+                        "instructions": "Watch storage",
+                        "capabilities": ["device:read"],
+                        "completion_criteria": "Read the counters",
+                    }
+                ]
+            },
+        )
+        session.commit()
+    router = Router()
+    runtime = CrewWorkerRuntime(factory, router)
+    await runtime.work("crew")
+    if not allowed:
+        await runtime.work("crew")
+    with factory() as session:
+        requests = list(
+            session.scalars(
+                select(ConversationEvent).where(ConversationEvent.kind == "permission_request")
+            )
+        )
+        alerts = list(
+            session.scalars(select(ReminderEvent).where(ReminderEvent.kind == "permission"))
+        )
+        runs = list(session.scalars(select(CrewRun)))
+        assert len(requests) == len(alerts) == (0 if allowed else 1)
+        assert all(r.status == ("completed" if allowed else "failed") for r in runs)
+        if not allowed:
+            assert requests[0].payload["capability"]["scope"]["recycle_bin"] == ["false"]
+            assert session.get(CrewInstance, "crew").runtime_state == "needs_input"
+    assert cleaned == ([1] if allowed else [])
+    assert not router.calls
+
+
 def remember_a_page_read(factory, minutes_ago, view):
     with factory() as session:
         session.add(
@@ -438,7 +567,7 @@ async def test_a_new_review_treats_the_last_pages_as_history_and_must_look_again
     remember_a_page_read(factory, 30, view)
     router = Router(state="wait_for_next_review")
     await CrewWorkerRuntime(factory, router).work("crew")
-    prompt = router.calls[0][0][0]["content"]
+    prompt = json.loads(router.calls[0][0][0]["content"])["text"]
     system = router.calls[0][1]
     assert "HISTORY from your previous review" in prompt and "NEW scheduled review" in prompt
     assert "Prior action results" not in prompt
@@ -482,6 +611,95 @@ async def test_a_new_review_treats_the_last_pages_as_history_and_must_look_again
     await CrewWorkerRuntime(factory, router).work("crew")
     prompt = router.calls[0][0][0]["content"]
     assert "FRESH-READ" in prompt and "END-OF-PAGE" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_reviewers_fix_in_the_same_run_carries_on_with_the_rows_already_read(factory):
+    """A scout read all seven pages and reported; its steps went back to zero, and the reviewer's
+    "fix" turn was taken for a new scheduled review: no rows in view, "read the site again", and
+    all seven pages were read twice. In the same, unfinished run it carries on, rows in view."""
+    from mavo.database import TaskRun
+
+    add_crew(factory, permissions=["model:invoke", "action:browser.open"])
+    with factory() as session:
+        session.add(
+            TaskRun(
+                id="scout-run",
+                crew_id="crew",
+                title="Placement Scout",
+                request="x",
+                status="running",
+                plan={},
+                steps=[],
+                created_at=utcnow() - timedelta(minutes=10),
+            )
+        )
+        crew = session.get(CrewInstance, "crew")
+        crew.configuration_plan = {"task_run_id": "scout-run"}
+        # The report set the steps to zero; the review began before the pages were read.
+        crew.observation = {
+            "automation_steps": 0,
+            "review_started_at": (utcnow() - timedelta(minutes=9)).isoformat(),
+        }
+        session.commit()
+    remember_a_page_read(
+        factory, 5, "TABLE 1: Company | Role | Status\n1. Acme | Intern | In Progress PAGE-TWO-ROW"
+    )
+    router = Router(state="wait_for_next_review")
+    await CrewWorkerRuntime(factory, router).work("crew")
+    prompt = router.calls[0][0][0]["content"]
+    assert "NEW scheduled review" not in prompt
+    assert "TABLE ROWS YOU HAVE ALREADY READ" in prompt and "PAGE-TWO-ROW" in prompt
+
+    # Once the run has finished, the next turn is a new review, as before.
+    with factory() as session:
+        session.get(TaskRun, "scout-run").finished_at = utcnow()
+        crew = session.get(CrewInstance, "crew")
+        crew.observation = {"automation_steps": 0}
+        crew.next_run_at = None
+        crew.runtime_state = "waiting"
+        session.commit()
+    router = Router(state="wait_for_next_review")
+    await CrewWorkerRuntime(factory, router).work("crew")
+    prompt = json.loads(router.calls[0][0][0]["content"])["text"]
+    assert "NEW scheduled review" in prompt and "TABLE ROWS YOU HAVE ALREADY READ" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_new_run_is_a_new_review_even_when_the_last_one_ended_on_a_question(factory):
+    """Run 7 stopped on a question with its steps above zero; run 8 took itself for the same
+    check, read pages 4-7 only, and reported 13 pending jobs of 16."""
+    from mavo.database import TaskRun
+
+    add_crew(factory, permissions=["model:invoke", "action:browser.open"])
+    remember_a_page_read(factory, 18, "TABLE 1: Company | Status\n1. EPAM | In Progress OLD-ROW")
+    with factory() as session:
+        session.add(
+            TaskRun(
+                id="run-8",
+                crew_id="crew",
+                title="Placement Scout",
+                request="x",
+                status="running",
+                plan={},
+                steps=[],
+                created_at=utcnow() - timedelta(minutes=1),
+            )
+        )
+        crew = session.get(CrewInstance, "crew")
+        crew.configuration_plan = {"task_run_id": "run-8"}
+        crew.observation = {
+            "automation_steps": 21,
+            "review_started_at": (utcnow() - timedelta(minutes=20)).isoformat(),
+        }
+        session.commit()
+    router = Router(state="wait_for_next_review")
+    await CrewWorkerRuntime(factory, router).work("crew")
+    prompt = json.loads(router.calls[0][0][0]["content"])["text"]
+    assert "NEW scheduled review" in prompt and "TABLE ROWS YOU HAVE ALREADY READ" not in prompt
+    with factory() as session:
+        began = session.get(CrewInstance, "crew").observation["review_started_at"]
+    assert datetime.fromisoformat(began) > utcnow() - timedelta(minutes=1)
 
 
 @pytest.mark.asyncio
@@ -880,7 +1098,10 @@ async def test_invalid_checkpoint_blocks_instead_of_spending_tokens_forever(fact
         assert "valid work checkpoint" in crew.observation["error_detail"]  # the detail is kept
     # One reply, one repair attempt that says what was wrong.
     assert len(router.calls) == 2
-    assert "not valid" in router.calls[1][0][-1]["content"]
+    repair = json.loads(router.calls[1][0][-1]["content"])
+    assert repair["protocol"] == "mavo.checkpoint-repair"
+    assert "state:" in repair["error"] and "continue" in repair["error"]
+    assert repair["run_state"] is None  # legacy worker; no invented adaptive journal
     for _ in range(2):
         await runtime.work("crew")
     await runtime.tick()
@@ -1212,3 +1433,46 @@ async def test_a_runs_one_off_helper_starts_from_the_page_its_crew_found(factory
     router = Router(state="wait_for_next_review")
     await CrewWorkerRuntime(factory, router).work("fresh")
     assert "front page rarely shows an account's own numbers" in router.calls[0][1]
+
+
+@pytest.mark.asyncio
+async def test_a_report_longer_than_mavo_keeps_is_written_again_shorter(factory):
+    """A scout listed all 135 postings where the job asked for the pending ones; the report was
+    cut off mid-word on page 2 of 7. It is asked once to write it shorter instead."""
+    add_crew(factory)
+    long_report = "\n".join(f"\item Posting {n} | Closed For Applications" for n in range(600))
+
+    class Writer(Router):
+        async def chat(self, provider, model, messages, system, credential_id=None):
+            self.calls.append((messages, system))
+            summary = long_report if len(self.calls) == 1 else "Pending: 2 jobs"
+            return json.dumps({"state": "wait_for_next_review", "summary": summary})
+
+    router = Writer()
+    await CrewWorkerRuntime(factory, router).work("crew")
+    assert len(router.calls) == 2
+    assert "Keep the report under 10,000 characters" in router.calls[0][1]
+    asked = router.calls[1][0][-1]["content"]
+    assert "Write the same report again, shorter" in asked and "Do not read any page" in asked
+    with factory() as session:
+        assert session.get(CrewInstance, "crew").checkpoint.startswith("Pending: 2 jobs")
+
+
+def test_a_report_still_too_long_is_cut_at_the_end_of_a_line_not_mid_word():
+    from mavo.crew_workers import WorkCheckpoint
+
+    report = "\n".join(f"- Posting {n}: status Closed For Applications" for n in range(400))
+    kept = WorkCheckpoint.model_validate({"state": "wait_for_next_review", "summary": report})
+    assert len(kept.summary) <= 12000
+    assert kept.summary.endswith("Closed For Applications…")
+
+
+def test_each_browser_action_in_a_step_is_its_own_request():
+    """A step read page 3, then opened pages 5, 6 and 7 with a read after each; the reads were
+    matched to the read of page 3 and never ran."""
+    from mavo.crew_workers import step_key
+
+    reads = {step_key("c", "browser.read", "run", n) for n in (0, 2, 4)}
+    assert len(reads) == 3
+    assert step_key("c", "browser.read", "run", 2) == step_key("c", "browser.read", "run", 2)
+    assert step_key("c", "gmail.send", "run", 3) == "c"  # a mail is still sent once

@@ -21,6 +21,11 @@ PROBLEMS = {
         "This is not fixed by changing your instructions or granting extra permissions.",
         False,
     ),
+    "core_model_missing": (
+        "Mavo Core has no model yet.",
+        "Add a model for Mavo Core in Settings, with its provider key.",
+        False,
+    ),
     "core_not_configured": (
         "Mavo Core has not been configured.",
         "The app publisher must configure the Core service. "

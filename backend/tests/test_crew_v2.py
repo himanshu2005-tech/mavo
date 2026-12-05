@@ -283,7 +283,7 @@ def run_composed(planning, team, responses, *, pause=0, trace=None):
     seen = []
 
     async def chat(provider, model, messages, system=None, credential_id=None):
-        seen.append(system)
+        seen.append((system or "") + "\n" + json.dumps(messages, ensure_ascii=False))
         if trace is not None:
             trace["active"] = trace.get("active", 0) + 1
             trace["peak"] = max(trace.get("peak", 0), trace["active"])
@@ -1108,3 +1108,90 @@ def test_one_change_is_the_same_target_however_worded():
     assert not same_change(
         "calendar.create", event, {**event, "start": "2026-11-18T11:00:00+05:30"}
     )
+
+
+def test_a_review_judges_the_work_in_front_of_it_not_its_own_last_verdict(planning, monkeypatch):
+    """A reviewer was shown its last verdict as its checkpoint ("the producer must resubmit")
+    and answered "nothing new was supplied" to a corrected report, run after run."""
+    import mavo.crew_composition as composition_module
+
+    real = composition_module.worker_for
+
+    def with_old_verdict(session, crew, agent):
+        worker = real(session, crew, agent)
+        worker.checkpoint = "OLD REVIEW: the producer must resubmit.\nVERDICT: fix"
+        return worker
+
+    monkeypatch.setattr(composition_module, "worker_for", with_old_verdict)
+    team = composition(spec("draft"), spec("review", depends_on=["draft"], reviews="draft"))
+    client, auth, runtime, crew_id, run_id, seen = run_composed(
+        planning, team, ["Revised draft", "Checked\nVERDICT: pass"]
+    )
+    assert wait(client, auth, run_id)["status"] == "done"
+    producer, review = seen
+    assert "OLD REVIEW" in producer  # a producer keeps its own memory
+    assert "Revised draft" in review and "OLD REVIEW" not in review
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_crew_run_cut_off_by_mavo_closing_is_stopped_not_replayed_unless_it_changed_something(
+    planning, changed
+):
+    """A placement scout's run was cut off mid-read when Mavo closed. After the restart it
+    waited as "Interrupted tool work needs review" and its Crew showed "working" with nothing
+    running. Only reading: stopped, its Crew back on its schedule, nothing run again. With a
+    change made, it still waits for the person."""
+    from datetime import timedelta
+
+    from mavo.database import ActionRequest
+
+    client, auth, runtime, _ = planning
+    setup(client, auth)
+    with runtime.factory() as session:
+        crew = seed(session)
+        set_composition(session, crew, composition(spec("find")))
+        agent = crew.agents[0]
+        worker = worker_for(session, crew, agent)
+        step_ = {"id": "find", "kind": "crew", "crew_id": crew.id, "agent_id": agent.id}
+        run = TaskRun(
+            title="Scout",
+            plan={"title": "Scout", "deliver": "Jobs", "steps": [step_]},
+            status="running",
+            crew_id=crew.id,
+            steps=[{"id": "find", "title": "Find", "kind": "crew", "status": "running"}],
+        )
+        session.add(run)
+        session.flush()
+        later = utcnow() + timedelta(hours=5)
+        crew.runtime_state, crew.next_run_at = "working", later
+        worker.runtime_state, worker.is_running = "working", True
+        worker.configuration_plan = {**worker.configuration_plan, "task_run_id": run.id}
+        for operation in ["browser.open", "browser.read"] + (["gmail.send"] if changed else []):
+            session.add(
+                ActionRequest(
+                    crew_id=worker.id,
+                    account_subject="local",
+                    operation=operation,
+                    arguments={},
+                    fingerprint=uuid4().hex,
+                    status="completed",
+                    result={"url": "https://placements.example.com/jobs"},
+                )
+            )
+        ids = crew.id, worker.id, run.id
+        session.commit()
+    runtime.task_runner.recover()
+    with runtime.factory() as session:
+        crew, worker, run = (
+            session.get(CrewInstance, ids[0]),
+            session.get(CrewInstance, ids[1]),
+            session.get(TaskRun, ids[2]),
+        )
+        assert not worker.is_running, "the cut-off agent is never replayed"
+        assert crew.runtime_state == "waiting" and crew.is_running, "no longer shown working"
+        assert crew.next_run_at.replace(tzinfo=UTC) == later, "its schedule is kept"
+        if changed:
+            assert run.status == "needs_you" and "needs review" in run.error
+        else:
+            assert run.status == "stopped" and "Nothing was changed" in run.error
+            assert run.steps[0]["status"] == "stopped" and run.steps[0]["interrupted"]

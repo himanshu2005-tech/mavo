@@ -1,0 +1,47 @@
+.agent-instructions { flex:0 0 auto; min-width:0; }
+.crew-update-card { padding:18px; background:var(--fill); border-radius:12px; min-width:0; }
+.crew-update-card h3 { font-size:15px; font-weight:600; margin:0 0 12px; }
+.instruction-prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.7; max-height:220px; overflow:auto; }
+.crew-update-card h4 { font-size:13px; margin:16px 0 8px; font-weight:600; }
+.crew-update-access { margin:12px 0; }
+.crew-update-card > p { margin:12px 0; line-height:1.7; }
+.crew-update-card > button { margin-top:10px; }
+.crew-update-access label { display:flex; gap:10px; align-items:flex-start; font-size:13px; line-height:1.6; }
+.crew-update-review { animation:instruction-review-in 180ms ease-out both; }
+@keyframes instruction-review-in { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+:root[data-motion=off] .crew-update-review { animation:none; }
+@media (prefers-reduced-motion:reduce) { .crew-update-review { animation:none; } }
+.room-chat > .agent-instructions { flex-shrink:1; min-height:0; max-height:calc(100% - 72px); overflow:auto; }
+.agent-instructions-reveal { display:grid; grid-template-rows:0fr; opacity:0; }
+.agent-instructions[data-open=true] .agent-instructions-reveal { grid-template-rows:1fr; opacity:1; }
+.agent-instructions-inner { min-height:0; overflow:hidden; }
+.agent-instructions[data-open=true] .agent-instructions-inner { padding:20px; background:var(--fill); border-radius:12px; margin:0 0 16px; max-height:65vh; overflow:auto; }
+.agent-instructions header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.agent-instructions h3 { margin:0; font-size:15px; font-weight:600; }
+.agent-instructions header p,.instruction-hint { font-size:12px; color:var(--muted); line-height:1.6; margin:8px 0; }
+.instruction-scope { display:flex; flex-wrap:wrap; gap:16px; margin:16px 0; }
+.instruction-scope button { border:0; background:none; padding:4px 0; color:var(--muted); font:inherit; font-size:13px; }
+.instruction-scope button[aria-pressed=true] { color:var(--text); font-weight:600; }
+.instruction-label { display:grid; gap:8px; font-size:12px; color:var(--muted); }
+.instruction-label textarea { width:100%; min-width:0; resize:vertical; min-height:130px; max-height:45vh; line-height:1.6; font-size:14px; }
+.instruction-controls { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
+.instruction-saved { margin-top:18px; font-size:13px; display:grid; gap:10px; }
+.instruction-saved p { max-height:160px; overflow:auto; margin:0; padding-bottom:6px; }
+.instruction-saved p,.configuration-instructions p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.7; }
+.configuration-instructions { min-width:0; margin-top:12px; }
+.configuration-instructions h4 { font-size:13px; font-weight:600; margin:0 0 8px; }
+.configuration-diff .configuration-instructions p { display:block; }
+.configuration-instructions details { margin:10px 0; color:var(--muted); font-size:12px; }
+.configuration-diff > p > span:first-child { flex:0 0 115px; overflow-wrap:normal; }
+.configuration-diff > p > span:last-child { min-width:0; }
+:root[data-motion=on] .agent-instructions-reveal { transition:grid-template-rows var(--motion-panel) var(--motion-ease),opacity var(--motion-panel); }
+@media (prefers-reduced-motion:reduce) { .agent-instructions-reveal { transition:none!important; } }
+@container agent-room (max-width:850px) {
+  .room[data-editing=true] > .room-body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+  .room[data-editing=true] > .room-body > .room-map { display:none; }
+  .room-head { flex-wrap:wrap; }
+  .room-head > .min-w-0 { min-width:140px; }
+  .room-head > .room-tools { flex:1 0 100%; min-width:0; flex-wrap:wrap; justify-content:flex-end; }
+  .room-tools button { white-space:nowrap; }
+}
+@media (max-width:650px) { .configuration-diff > p { display:block; } .configuration-diff > p > span { display:block; } .agent-instructions[data-open=true] .agent-instructions-inner { padding:14px; } }

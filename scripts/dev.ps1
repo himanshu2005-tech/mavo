@@ -46,11 +46,38 @@ if ($UserRustupHome -and (Test-Path $UserRustupHome)) {
 
 & (Join-Path $PSScriptRoot "enter-msvc.ps1")
 
+# The launcher's own log, beside the backend's: when Mavo started, everything the desktop shell
+# printed, and when and how it ended. A run once stopped mid-way with nothing logged; a log
+# here that ends without a "Mavo ended" line means this launcher was itself ended from outside.
+$LogDir = Join-Path $env:LOCALAPPDATA "dev.mavo.desktop\logs"
+New-Item -ItemType Directory -Force $LogDir | Out-Null
+$LauncherLog = Join-Path $LogDir "launcher.log"
+if ((Test-Path $LauncherLog) -and (Get-Item $LauncherLog).Length -gt 5MB) {
+    Move-Item -Force $LauncherLog (Join-Path $LogDir "launcher.old.log")
+}
+function Write-LauncherLog([string]$Line) {
+    $Stamped = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Line"
+    try { Add-Content -Path $LauncherLog -Value $Stamped -Encoding utf8 } catch { }
+    return $Stamped
+}
+Write-LauncherLog "Mavo starting (launcher PID $PID, parent PID $((Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId))" | Out-Null
+
 Push-Location $ProjectRoot
+$ExitCode = $null
 try {
-    npm run tauri dev
-    if ($LASTEXITCODE -ne 0) { throw "Tauri development process failed." }
+    # The shell's output goes to the screen as before and into the log, each line timed. Its
+    # error output is ordinary progress text here (cargo prints there), never a failure.
+    $ErrorActionPreference = "Continue"
+    npm run tauri dev 2>&1 | ForEach-Object {
+        $Text = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+        Write-LauncherLog $Text | Out-Null
+        Write-Host $Text
+    }
+    $ExitCode = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    if ($ExitCode -ne 0) { throw "Tauri development process failed." }
 }
 finally {
+    Write-LauncherLog "Mavo ended (exit code $(if ($null -eq $ExitCode) { 'none: interrupted' } else { $ExitCode }))" | Out-Null
     Pop-Location
 }

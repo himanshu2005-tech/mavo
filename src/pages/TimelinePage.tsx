@@ -1,3 +1,4 @@
+import { EmptyNote } from "../components/EmptyNote";
 import { clockTime, parseTime } from "../lib/time";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -60,7 +61,7 @@ export function TimelineView() {
       <section aria-label="Upcoming">
         <div className="mb-3 flex items-center justify-between"><h2 className="group-title !mb-0">Upcoming</h2><div className="flex items-center gap-3"><button className="btn-quiet !px-2 !py-1" aria-label="Refresh timeline" disabled={loading} onClick={() => void load()}><RefreshCw size={13} className={loading ? "animate-spin" : ""} /></button><div className="segmented" role="radiogroup" aria-label="Range">{RANGES.map(r => <button key={r.days} role="radio" aria-checked={days === r.days} aria-pressed={days === r.days} onClick={() => setDays(r.days)}>{r.label}</button>)}</div></div></div>
         {loading && !data && <p role="status" className="flex items-center gap-2 text-xs text-zinc-500"><LoaderCircle size={13} className="animate-spin" />Loading…</p>}
-        {data && !groups.length && <div className="list-card px-5 py-8 text-[13px] leading-6 text-zinc-500">Nothing scheduled.</div>}
+        {data && !groups.length && <EmptyNote word="All clear." info="What your agents will do next, in time order: each run, reminder and check they have planned." />}
         <div className="tl">{groups.map(group => <div key={group.heading} className="mb-6">
           <h3 className="tl-day">{group.heading}</h3>
           {group.events.map(e => <div key={e.at + (e.crew_id ?? "") + e.title} className="tl-event" style={{ ["--hue" as string]: hueFor(e.crew_name) }}>

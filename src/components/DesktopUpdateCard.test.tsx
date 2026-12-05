@@ -7,6 +7,12 @@ import type { Reminder } from "../types";
 const base: Reminder = { kind: "crew_update", id: "r", crew_id: "owner", crew_name: "Build: Expense Tracker", message: "Needs your answer. Keep fixing or stop here?", scheduled_for: "2026-11-05T16:00:00Z", local_date: "2026-11-05" };
 const html = (r: Reminder) => renderToStaticMarkup(<DesktopUpdateCard reminder={r} busy={false} onDismiss={() => undefined} onOpen={() => undefined} onSpeak={() => undefined} />);
 
+it("uses the typed permission card rather than answering an unrelated task", () => {
+  const view = html({...base, kind:'permission', task_run_id:'run', task_step_id:'permission:request-id'});
+  expect(view).toContain('Loading access request');
+  expect(view).not.toContain('Reply to this question');
+});
+
 it("reads the server's zoneless times as UTC, so a fresh update says now, not 5h", () => {
   const now = Date.parse("2026-11-05T16:00:00Z");
   expect(ago("2026-11-05T15:58:30", now)).toBe("1m");

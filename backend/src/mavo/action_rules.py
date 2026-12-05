@@ -2,7 +2,7 @@
 
 import json
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -19,92 +19,16 @@ from pydantic import (
 )
 from sqlalchemy import func, select
 
-from mavo.connectors.catalog import ACTIONS, action_grant, provider_for
+from mavo.action_registry import ALWAYS_ASKS as ALWAYS_ASKS
+from mavo.action_registry import CATALOG as CATALOG
+from mavo.action_registry import LOCAL_SERVICES as LOCAL_SERVICES
+from mavo.action_registry import READ_ACTIONS as LOOKS_ONLY
+from mavo.connectors.catalog import action_grant, provider_for
 from mavo.database import ActionRequest, CrewInstance, WorkspaceSetting, utcnow
 from mavo.projects import NEEDS_APPROVAL
 
-# Tools that only look: they change nothing, so redoing them is safe and they are not what an
-# agent "did" for the person.
-LOOKS_ONLY = frozenset(
-    {
-        "browser.open",
-        "browser.read",
-        "browser.search",
-        "browser.navigate",
-        "browser.scroll",
-        "browser.wait",
-        "browser.close",
-        "notes.find",
-        "notes.read",
-        "files.list",
-        "files.read",
-        "files.find",
-        "project.read",
-        "windows.list",
-    }
-)
-
-
-CATALOG = {
-    **{op: (entry[2], entry[3], entry[4]) for op, entry in ACTIONS.items()},
-    "gmail.draft": ("Mail", "Create email draft", False),
-    "gmail.send": ("Mail", "Send & reply", True),
-    "gmail.archive": ("Mail", "Archive", False),
-    "gmail.mark_read": ("Mail", "Mark read", False),
-    "gmail.trash": ("Mail", "Move to trash", True),
-    "calendar.create": ("Calendar", "Create event", False),
-    "calendar.update": ("Calendar", "Edit event", False),
-    "calendar.delete": ("Calendar", "Delete event", True),
-    "tasks.create": ("Tasks", "Create task", False),
-    "tasks.update": ("Tasks", "Edit task", False),
-    "tasks.complete": ("Tasks", "Complete task", False),
-    "tasks.delete": ("Tasks", "Delete task", True),
-    "terminal.run": ("Terminal", "Run a command", False),
-    "browser.open": ("Browser", "Open page", False),
-    "browser.search": ("Browser", "Search the web", False),
-    "browser.navigate": ("Browser", "Find a page", False),
-    "browser.read": ("Browser", "Read page", False),
-    "browser.click": ("Browser", "Click element", True),
-    "browser.double_click": ("Browser", "Double-click element", True),
-    "browser.hover": ("Browser", "Hover over element", False),
-    "browser.drag": ("Browser", "Drag and drop", True),
-    "browser.fill": ("Browser", "Fill field", True),
-    "browser.upload": ("Browser", "Attach a saved file", True),
-    "browser.select": ("Browser", "Choose an option", True),
-    "browser.press": ("Browser", "Press a key", True),
-    "browser.scroll": ("Browser", "Scroll", False),
-    "browser.wait": ("Browser", "Wait for the page", False),
-    "browser.close": ("Browser", "Close browser", False),
-    "windows.list": ("Windows", "Find windows", False),
-    "windows.focus": ("Windows", "Focus window", False),
-    "windows.minimize": ("Windows", "Minimize window", False),
-    "windows.type": ("Windows", "Type text", True),
-    "windows.key": ("Windows", "Press key", True),
-    "windows.sleep": ("Windows", "Put the computer to sleep", True),
-    "windows.shutdown": ("Windows", "Shut down the computer (60-second warning)", True),
-    "windows.lock": ("Windows", "Lock the computer", False),
-    "windows.volume": ("Windows", "Set the volume", False),
-    "windows.media": ("Windows", "Play, pause or skip music", False),
-    "windows.speak": ("Windows", "Say something aloud", False),
-    "notes.find": ("Notes", "Search notes", False),
-    "notes.read": ("Notes", "Read a note", False),
-    "notes.write": ("Notes", "Write or add to a note (never overwrites)", False),
-    "files.list": ("Files", "List a folder", False),
-    "files.move": ("Files", "Move or rename files (never overwrites)", True),
-    "files.backup": ("Files", "Back up a folder as a zip", False),
-    "files.read": ("Files", "Read a file", False),
-    "files.find": ("Files", "Find files by name or text", False),
-    "files.copy": ("Files", "Copy files (never overwrites)", False),
-    "files.write": ("Files", "Write a file (new, or add to one)", True),
-    "files.delete": ("Files", "Delete files (to the Recycle Bin, asks first)", True),
-    "helper.ask": ("Agents", "Ask a one-time helper agent", False),
-    "user.remind": ("You", "Remind you", False),
-    "project.create": ("Projects", "Create a project folder", False),
-    "project.write": ("Projects", "Write a file in a project", False),
-    "project.read": ("Projects", "Read a project's files", False),
-    "project.run": ("Projects", "Run a script (asks first)", True),
-}
-LOCAL_SERVICES = {"terminal", "browser", "windows", "project", "helper", "notes", "files"}
+# Actions Mavo runs itself for every agent that may reach the person: never in Actions settings.
+BUILT_IN = frozenset({"user.remind"})
 TRUST_PREFIX = "project:"
 RUN_TOOLS = {"python.exe", "blender.exe"}
 
@@ -148,6 +72,9 @@ class Rule(BaseModel):
     apps: list[str] = Field(default_factory=list, max_length=20)
     recipients: list[str] = Field(default_factory=list, max_length=20)
     repositories: list[str] = Field(default_factory=list, max_length=10)
+    # Ask me first: this action always waits for the person's OK, even when allowed. Off, an
+    # allowed action runs directly. Set per action, for each agent (its setup card's switch).
+    ask: bool = False
 
     @field_validator("repositories")
     @classmethod
@@ -383,6 +310,8 @@ class ActionRules:
         rule = self.check(session, action)
         if not rule["enabled"]:
             return False
+        if rule.get("ask") and action.approved_by != "user" and not browsing_ok(session, action):
+            return False  # the person chose to be asked first for this one
         if action.approved_by != "user" and asks_first(session, action):
             return False
         if action.operation in ALWAYS_ASKS and action.approved_by != "user":
@@ -408,6 +337,44 @@ class ActionRules:
 
 ASK_FIRST = 3  # actions the person approves before an agent added without a test runs alone
 
+BROWSING_OK_FOR = timedelta(hours=1)
+
+
+def browsing_ok(session, action) -> bool:
+    """ "Ask me first" on page steps means once per run, not once per click: an agent paging
+    through a job portal asked for page 2, then 3, then 4, and never finished. The person's OK
+    to one page step lets this agent's next page steps go ahead for the rest of that run (its
+    run's start, or the last hour). Mail, files and anything else still ask every time."""
+    # Typing into a form or attaching a file hands something of the person's to the site: those
+    # keep asking each time.
+    gives = action.operation in {"browser.fill", "browser.upload"}
+    if gives or not action.operation.startswith("browser.") or not action.crew_id:
+        return False
+    crew = session.get(CrewInstance, action.crew_id)
+    config = (crew.configuration_plan or {}) if crew else {}
+    since = utcnow() - BROWSING_OK_FOR
+    run_id = config.get("task_run_id") or config.get("held_for_review")
+    if run_id:
+        from mavo.database import TaskRun
+
+        run = session.get(TaskRun, run_id)
+        if run is not None and run.created_at:
+            started = run.created_at
+            started = started if started.tzinfo else started.replace(tzinfo=UTC)
+            since = max(since, started)
+    return bool(
+        session.scalar(
+            select(ActionRequest.id).where(
+                ActionRequest.crew_id == action.crew_id,
+                ActionRequest.operation.startswith("browser."),
+                ActionRequest.approved_by == "user",
+                ActionRequest.status == "completed",
+                ActionRequest.created_at >= since,
+                ActionRequest.id != action.id,
+            )
+        )
+    )
+
 
 def held_for_review(session, action) -> bool:
     """A change by an agent whose work a reviewer checks waits for that review: made at once, a
@@ -416,6 +383,33 @@ def held_for_review(session, action) -> bool:
     if looks or not action.crew_id:
         return False
     crew = session.get(CrewInstance, action.crew_id)
+    if crew and action.operation.startswith("browser."):
+        # The automatically added Outcome Steward verifies evidence AFTER browsing.
+        # Holding a filter click until that final report creates a dependency deadlock.
+        # Explicit user-designed pre-action reviewers still hold browser changes.
+        from mavo.crew_composition import is_steward
+        from mavo.database import CrewAgent, TaskRun
+
+        config = crew.configuration_plan or {}
+        task = (
+            session.get(TaskRun, config.get("held_for_review"))
+            if config.get("held_for_review")
+            else None
+        )
+        reviewers = (
+            [
+                s
+                for s in (task.plan or {}).get("steps", [])
+                if s.get("params", {}).get("review_target") == config.get("task_step_id")
+            ]
+            if task
+            else []
+        )
+        members = [session.get(CrewAgent, s.get("agent_id")) for s in reviewers]
+        if members and all(
+            a and a.status == "active" and is_steward(a.definition) for a in members
+        ):
+            return False  # scopes, user approvals and setup previews are separate checks
     return bool(crew and (crew.configuration_plan or {}).get("held_for_review"))
 
 
@@ -463,7 +457,6 @@ def changes_things(crew, draft) -> bool:
 
 # Changes that wait for the person's OK every time, whatever the rule: deleting files (to the
 # Recycle Bin, but still the person's to decide).
-ALWAYS_ASKS = frozenset({"files.delete"})
 
 
 def asks_first(session, action) -> bool:
@@ -512,6 +505,44 @@ def needs_reason(crew) -> str:
     if not line:
         return "Has a question" if crew.runtime_state == "needs_input" else "Stopped by a problem"
     return line if len(line) <= 90 else line[:87].rsplit(" ", 1)[0] + "…"
+
+
+def put_back_driven(crew, next_run_at=None) -> None:
+    """An agent paused for Let me drive, on again on its own schedule."""
+    from datetime import datetime
+
+    plan = dict(crew.configuration_plan or {})
+    note = plan.pop("paused_for_drive", None) or {}
+    if next_run_at is None and note.get("next_run_at"):
+        next_run_at = datetime.fromisoformat(note["next_run_at"])
+    plan["user_paused"] = False
+    crew.configuration_plan = plan
+    if crew.is_running:
+        return
+    crew.is_running = True
+    crew.status = "active"
+    crew.runtime_generation += 1
+    crew.runtime_state = (
+        "waiting_event" if crew.trigger_type.endswith(("_message", "_changed")) else "waiting"
+    )
+    crew.last_runtime_error = None
+    crew.next_run_at = next_run_at or utcnow()
+
+
+def resume_drives(session) -> int:
+    """At start: agents left paused by a Let me drive that a restart cut short, on again."""
+    resumed = 0
+    for crew in session.scalars(select(CrewInstance)):
+        if (crew.configuration_plan or {}).get("paused_for_drive") is not None:
+            put_back_driven(crew)
+            resumed += 1
+    if resumed:
+        session.commit()
+    return resumed
+
+
+DRIVING: dict = {}  # the one "Let me drive" in progress: crew id, its name, when it began
+SHOWN: dict[str, list] = {}  # recorded steps shown back after Read, until Save or Don't save
 
 
 def build_policy_api(engine, runtime):
@@ -571,7 +602,7 @@ def build_policy_api(engine, runtime):
                 "paused": True,
                 "url": payload.url,
                 "message": "Sign in in Mavo's separate browser, then "
-                + ("Verify & add in setup. " if is_draft else "Resume Crew. ")
+                + ("press Turn it on in its setup. " if is_draft else "Resume Crew. ")
                 + "The sign-in window stays open for up to 15 minutes.",
             }
         except ActionPolicyError as exc:
@@ -580,6 +611,319 @@ def build_policy_api(engine, runtime):
         except Exception:
             engine.desktop.interactive_owner = None
             raise
+
+    # Show me once (show_me.py): the person walks the site in this same window and marks the
+    # lists to read; they become the agent's route.
+    @router.post("/crew/{crew_id}/show-me")
+    async def show_me_start(crew_id: str, payload: BrowserOpen):
+        from mavo import show_me
+
+        opened = await open_sign_in(crew_id, payload)  # same checks, same window
+        show_me.start(crew_id, payload.url)
+        return {**opened, "recording": True}
+
+    @router.get("/crew/{crew_id}/show-me")
+    async def show_me_state(crew_id: str):
+        from mavo import show_me
+
+        state = await show_me.look(crew_id, engine.desktop)
+        if state is None:
+            raise HTTPException(404, "Not showing Mavo anything right now.")
+        return state
+
+    @router.post("/crew/{crew_id}/show-me/mark")
+    async def show_me_mark(crew_id: str):
+        from mavo import show_me
+
+        try:
+            return await show_me.mark(crew_id, engine.desktop)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/crew/{crew_id}/show-me/unmark")
+    def show_me_unmark(crew_id: str, payload: BrowserOpen):
+        from mavo import show_me
+
+        try:
+            return show_me.unmark(crew_id, payload.url)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/crew/{crew_id}/show-me/done")
+    async def show_me_done(crew_id: str):
+        from mavo import show_me
+
+        recording = show_me.RECORDINGS.get(crew_id)
+        if recording is None:
+            raise HTTPException(404, "Not showing Mavo anything right now.")
+        await show_me.look(crew_id, engine.desktop)  # the last page shown counts as visited
+        if not recording["marked"]:
+            raise HTTPException(409, "Press “Read this list” on at least one page first.")
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew:
+                raise HTTPException(404, "Crew not found")
+            saved = show_me.save(session, crew, recording)
+            session.commit()
+        show_me.RECORDINGS.pop(crew_id, None)
+        await close_shown(crew_id)
+        return {"saved": True, **saved}
+
+    @router.post("/crew/{crew_id}/show-me/cancel")
+    async def show_me_cancel(crew_id: str):
+        from mavo import show_me
+
+        show_me.RECORDINGS.pop(crew_id, None)
+        await close_shown(crew_id)
+        return {"cancelled": True}
+
+    # Let me drive: the person goes to the page themselves in Mavo's window (signing in on the
+    # way), and presses Read on the bot that floats on their screen; that page, and only that
+    # page, is handed to the agent. Mavo watches which page is in front, as Show me once does.
+    @router.post("/crew/{crew_id}/drive")
+    async def drive_start(crew_id: str, payload: BrowserOpen):
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            # Opening the window pauses the agent (open_sign_in); driving ends by putting it
+            # back as it was. The Credit Monitor was left stopped, its 3-hourly check off.
+            was = (
+                {"running": True, "next_run_at": crew.next_run_at}
+                if crew and crew.is_running
+                else {"running": False}
+            )
+        opened = await open_sign_in(crew_id, payload)
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            name = crew.name if crew else "Agent"
+            if crew and was.get("running"):
+                # Kept on the agent too: a restart mid-drive forgot it and left the agent off.
+                at = was.get("next_run_at")
+                crew.configuration_plan = {
+                    **(crew.configuration_plan or {}),
+                    "paused_for_drive": {"next_run_at": at.isoformat() if at else None},
+                }
+                session.commit()
+        DRIVING.clear()
+        DRIVING.update(
+            crew_id=crew_id, name=name, started=time.monotonic(), was=was, start=payload.url
+        )
+        return {**opened, "driving": True}
+
+    def resume_after_driving(crew_id: str, was: dict | None) -> None:
+        """Puts an agent that was on before Let me drive back on, on its own schedule."""
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if crew is None:
+                return
+            if was and was.get("running"):
+                put_back_driven(crew, was.get("next_run_at"))
+            else:
+                crew.configuration_plan = {
+                    k: v for k, v in (crew.configuration_plan or {}).items()
+                    if k != "paused_for_drive"
+                }
+            session.commit()
+
+    @router.get("/browser/driving")
+    async def drive_state():
+        from mavo import show_me
+
+        if not DRIVING:
+            return {"driving": None}
+        open_now = engine.desktop.user_window_open() or engine.desktop.context is not None
+        if not open_now and time.monotonic() - DRIVING.get("started", 0) > 15:
+            crew_id, was = DRIVING.get("crew_id"), DRIVING.get("was")
+            from mavo import show_steps
+
+            show_steps.stop_now(crew_id or "")
+            DRIVING.clear()  # they closed the window themselves
+            resume_after_driving(crew_id, was)
+            return {"driving": None}
+        pages = await show_me.showing(engine.desktop)
+        public = {k: v for k, v in DRIVING.items() if k not in {"started", "was", "start"}}
+        from mavo import show_steps
+
+        recording = show_steps.state(DRIVING.get("crew_id", ""))
+        return {
+            "driving": {
+                **public,
+                "page": pages[0] if pages else None,
+                "recording": bool(recording),
+                "steps": recording["count"] if recording else 0,
+            }
+        }
+
+    # Let me do it first (show_steps.py): while driving, the person's clicks to the page are
+    # recorded, shown back in plain words after Read, and saved as the agent's steps if they say so.
+    class Record(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        on: bool
+
+    @router.post("/crew/{crew_id}/drive/record")
+    async def drive_record(crew_id: str, payload: Record):
+        from mavo import show_steps
+
+        if DRIVING.get("crew_id") != crew_id:
+            raise HTTPException(404, "Not driving for this agent right now.")
+        if not payload.on:
+            show_steps.stop_now(crew_id)
+            return {"recording": False, "steps": 0}
+        try:
+            return show_steps.start(crew_id, engine.desktop)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    class SaveSteps(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        save: bool
+
+    @router.post("/crew/{crew_id}/drive/steps")
+    def drive_steps(crew_id: str, payload: SaveSteps):
+        """Saves (or drops) the steps shown back after Read. Saving is the person allowing the
+        clicks, choices and typing they did themselves, on the sites they did them on."""
+        from mavo import show_steps
+
+        steps = SHOWN.pop(crew_id, None)
+        if steps is None:
+            raise HTTPException(404, "There are no recorded steps to save.")
+        if not payload.save:
+            return {"saved": False}
+        from urllib.parse import urlsplit
+
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew:
+                raise HTTPException(404, "Crew not found")
+            hosts = sorted(
+                {
+                    urlsplit(str(s.get("url") or "")).hostname
+                    for s in steps
+                    if s.get("url")
+                }
+                - {None}
+            )
+            for operation in show_steps.needed_operations(steps):
+                current = engine.rules.read(session, operation, crew.id)
+                if current.get("enabled") and current.get("mode") == "unrestricted":
+                    continue
+                domains = sorted({*(current.get("domains") or []), *hosts}) if current.get(
+                    "enabled"
+                ) else hosts
+                rule = Rule(enabled=True, mode="restricted", domains=domains, ask=False)
+                key = engine.rules.key(operation, crew.id)
+                data = {**rule.model_dump(), "revision": str(uuid4()), "origin": "shown-steps"}
+                row = session.get(WorkspaceSetting, key)
+                if row is None:
+                    session.add(WorkspaceSetting(key=key, value=data))
+                else:
+                    row.value = data
+                if "action:" + operation not in crew.permissions:
+                    crew.permissions = [*crew.permissions, "action:" + operation]
+            show_steps.give_browsers(session, crew, show_steps.needed_operations(steps))
+            saved = show_steps.save(session, crew, steps)
+            session.commit()
+        return {"saved": True, "steps": [show_steps.plain(s) for s in saved["steps"]]}
+
+    @router.get("/crew/{crew_id}/shown-steps")
+    def shown_steps(crew_id: str):
+        from mavo import show_steps
+
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew:
+                raise HTTPException(404, "Crew not found")
+            steps = show_steps.recall(session, crew)
+        return {"steps": [show_steps.plain(s) for s in steps]}
+
+    @router.delete("/crew/{crew_id}/shown-steps", status_code=204)
+    def forget_steps(crew_id: str):
+        from mavo import show_steps
+
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew:
+                raise HTTPException(404, "Crew not found")
+            show_steps.forget(session, crew)
+            session.commit()
+
+    @router.post("/crew/{crew_id}/drive/read")
+    async def drive_read(crew_id: str):
+        from mavo import show_me
+
+        if DRIVING.get("crew_id") != crew_id:
+            raise HTTPException(404, "Not driving for this agent right now.")
+        pages = await show_me.showing(engine.desktop)
+        if not pages:
+            raise HTTPException(409, "Open the page you want read in Mavo's window first.")
+        page = pages[0]
+        from mavo import show_steps
+
+        recording = await show_steps.finish(crew_id, engine.desktop)
+        steps = (
+            show_steps.route(recording, DRIVING.get("start") or page["url"], page)
+            if recording
+            else []
+        )
+        await close_shown(crew_id)  # closing keeps the sign-in for the agent's own browser
+        was = DRIVING.get("was")
+        DRIVING.clear()
+        resume_after_driving(crew_id, was)
+        if len(steps) > 2 or any(s.get("do") == "skipped" for s in steps):
+            SHOWN[crew_id] = steps  # waits for Save or Don't save
+            return {
+                "page": page,
+                "steps": [show_steps.plain(s) for s in steps],
+                "needs": show_steps.needed_operations(steps),
+            }
+        return {"page": page, "steps": []}
+
+    @router.post("/crew/{crew_id}/drive/cancel")
+    async def drive_cancel(crew_id: str):
+        if DRIVING.get("crew_id") == crew_id:
+            from mavo import show_steps
+
+            show_steps.stop_now(crew_id)
+            was = DRIVING.get("was")
+            DRIVING.clear()
+            await close_shown(crew_id)
+            resume_after_driving(crew_id, was)
+        return {"cancelled": True}
+
+    async def close_shown(crew_id: str) -> None:
+        """Close the window it was shown in: the agent's own browser (closed as an action of
+        that agent), or the plain sign-in window."""
+        from mavo.google_actions import ActionDraft
+
+        desktop = engine.desktop
+        if desktop.context is not None and desktop.browser_owner == crew_id:
+            with engine.factory() as session:
+                crew = session.get(CrewInstance, crew_id)
+                generation = crew.runtime_generation if crew else None
+            try:
+                action = engine.propose(
+                    ActionDraft(operation="browser.close", arguments={}), crew_id, generation
+                )
+                await engine.maybe_execute(action["id"])
+            except Exception:  # noqa: BLE001 - the person can close the window themselves
+                pass
+        elif desktop.user_window_open():
+            await desktop.close_user_window()
+        desktop.interactive_owner = None
+
+    @router.get("/crew/{crew_id}/browser/live")
+    async def browser_live(crew_id: str, since: int = 0):
+        """Watch this Crew work in Mavo's browser: the latest picture of its page (only when
+        newer than `since`), the address, and what it is doing. Nothing while another Crew, or
+        nobody, has the browser."""
+        with engine.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if crew is None:
+                raise HTTPException(404, "Crew not found")
+            owners = {crew.id} | {a.worker_id for a in crew.agents if a.worker_id}
+        desktop = engine.desktop
+        if desktop.context is None or desktop.browser_owner not in owners:
+            return {"open": False}
+        return await desktop.live.look(max(0, since))
 
     @router.get("/browser")
     def browser_state():
@@ -684,6 +1028,19 @@ def build_policy_api(engine, runtime):
                 grant = action_grant(operation)
                 return not crew or grant in crew.permissions
 
+            def confirmation(operation):
+                if operation in ALWAYS_ASKS or operation in NEEDS_APPROVAL:
+                    return "mandatory"
+                if crew and asks_first(
+                    session, SimpleNamespace(operation=operation, crew_id=crew.id)
+                ):
+                    return "first_runs"
+                return (
+                    "every_time"
+                    if engine.rules.read(session, operation, crew_id).get("ask")
+                    else "automatic"
+                )
+
             return {
                 "paused": engine.rules.paused(session),
                 "actions": [
@@ -692,6 +1049,8 @@ def build_policy_api(engine, runtime):
                         "group": group,
                         "label": label,
                         "requires_review": risk,
+                        "read_only": op in LOOKS_ONLY,
+                        "confirmation": confirmation(op),
                         "authorized": authorized(op),
                         "available": available(op),
                         "provider": provider_for(op),
@@ -699,7 +1058,8 @@ def build_policy_api(engine, runtime):
                         "arguments_schema": engine.models[op].model_json_schema(),
                     }
                     for op, (group, label, risk) in CATALOG.items()
-                    if include_unavailable or available(op)
+                    # Remind you is Mavo's own, always there: not a switch in Actions.
+                    if op not in BUILT_IN and (include_unavailable or available(op))
                 ],
             }
 
@@ -786,7 +1146,7 @@ def build_policy_api(engine, runtime):
             crew = owner_of(session, change.crew_id)
             changed, skipped = [], []
             for operation, (_, label, _risk) in CATALOG.items():
-                if not available(operation):
+                if operation in BUILT_IN or not available(operation):
                     continue
                 existing = engine.rules.read(session, operation, change.crew_id)
                 fields = {k: existing[k] for k in Rule.model_fields if k in existing}

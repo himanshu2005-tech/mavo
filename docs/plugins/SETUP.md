@@ -6,7 +6,7 @@ Do not paste keys into chat. Publisher credentials belong on the publisher servi
 
 **Working:** Google Gmail/Calendar/Tasks, read-only Drive file metadata, read-only Contacts (People API), GitHub repository/issue/open-PR/workflow-status resources, issue/comment actions, curated public RSS/Atom feeds, weather/location and local tools.
 
-**Preparation only—not implemented:** Google document contents/Docs/Sheets editing, Contacts editing, Notion, Telegram and arbitrary user-entered feed URLs. There are no working key fields or hidden `.env` switches for these future adapters. Enabling an API or creating a credential does not install an integration.
+**Preparation only—not implemented:** Google document contents/Docs/Sheets editing, Contacts editing, Notion and arbitrary user-entered feed URLs. There are no working key fields or hidden `.env` switches for these future adapters. Enabling an API or creating a credential does not install an integration. Personal Telegram bots are supported through Resources; see below.
 
 ## Google Workspace: Gmail, Calendar, Tasks, Drive and Contacts — working
 
@@ -37,7 +37,7 @@ For Firebase login, paste the full **public Web app configuration** into `backen
 
 Open **Resources → Google → Connect Google**. Read the access summary, review Google's consent screen and return; Connected updates automatically. No service forms or Save step. Give each Crew only the needed resource permissions and separately enable write Actions. Read-only consent never permits writes. [Simple connection/revocation guide](../connecting-accounts.md).
 
-Read [Google setup](../google-setup.md) and [Firebase setup](../firebase-setup.md) for exact scopes, errors and release requirements. The missing-client-secret error is fixed through publisher-side token exchange; users should not create another OAuth project to work around it.
+Read [Google setup](../google-setup.md) for exact scopes, errors and release requirements. The missing-client-secret error is fixed through publisher-side token exchange; users should not create another OAuth project to work around it.
 
 ## GitHub — working
 
@@ -85,16 +85,16 @@ For an initial personal/internal test:
 
 For a public one-click integration, the publisher must implement Notion's public OAuth connection and secure server-side credential handling; end users should consent/select pages rather than send tokens to the publisher. Mavo's current Google token broker is Google-only and cannot exchange Notion credentials. [Notion authorization and page sharing](https://developers.notion.com/guides/get-started/authorization).
 
-## Telegram — future adapter
+## Telegram — personal bot supported
 
 For an initial personal bot:
 
 1. Open the verified **@BotFather** in Telegram and create a bot using `/newbot`.
-2. Keep its bot token private. Open your new bot yourself and send `/start`.
-3. The future connector must explicitly pair an allowed chat/user, validate updates, store its cursor, and separately authorize receiving commands versus sending messages. A bot token is not permission to read the user's complete personal Telegram inbox.
-4. Enter the token only into the future masked Telegram connection form—not a public README, source file, browser URL or chat here. Do not grant group administrator privileges just for reminders.
+2. Keep its bot token private and enter it only in Mavo's masked Resources → Telegram form—not a public README, source file, browser URL or chat here.
+3. Open your bot, then send the one-time code shown in Mavo to link your chat. A bot token is not access to your complete personal Telegram inbox. Do not grant group administrator privileges for reminders.
+4. Send `/help`. `/fact` and `/new` accept the next message without repeating the command; plain messages talk to Core. Read [Telegram controls](../connecting-accounts.md#telegram) for agent controls, memory and permissions.
 
-For one shared public Mavo bot, its token stays on the publisher server, and each user needs a verified pairing flow. Local polling works only while Mavo is running; hosted delivery requires a deployed webhook/polling service. None of these Telegram flows are implemented yet. [BotFather setup](https://core.telegram.org/bots/features#botfather), [Telegram Bot API](https://core.telegram.org/bots/api).
+For a future shared public Mavo bot, its token must stay on the publisher server and each user needs a verified pairing flow. The implemented personal-bot bridge works only while Mavo is running; hosted delivery is not implemented. [BotFather setup](https://core.telegram.org/bots/features#botfather), [Telegram Bot API](https://core.telegram.org/bots/api).
 
 ## Public feeds — working, no key
 

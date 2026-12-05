@@ -3,7 +3,7 @@ import type { ActionRule } from "../components/ActionAccessEditor";
 // Server policy revisions are read-only fencing metadata, not editable settings.
 export function actionRuleInput(rule: ActionRule): ActionRule {
   return {enabled: rule.enabled, mode: rule.mode, folders: [...rule.folders],
-    domains: [...rule.domains], apps: [...rule.apps], recipients: [...rule.recipients],repositories:[...(rule.repositories??[])]};
+    domains: [...rule.domains], apps: [...rule.apps], recipients: [...rule.recipients],repositories:[...(rule.repositories??[])],ask:!!rule.ask};
 }
 
 export type ScopeField = "folders" | "domains" | "apps" | "recipients" | "repositories";

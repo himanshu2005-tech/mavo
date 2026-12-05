@@ -1,8 +1,13 @@
 export type ThemeChoice = "auto" | "light" | "dark";
-/** Mavo has one accent: lime, as a small decoration on black and white. Kept as a type so old saved choices are ignored. */
-export type AccentChoice = "lime";
+export type ResolvedTheme = "light" | "dark";
+/** The look: Swiss (grid, rules, one red) or Calm (soft and minimal, violet). */
+export type StyleChoice = "swiss" | "calm";
+/** One existing violet accent over neutral black/white surfaces. No alternate theme store. */
+export type AccentChoice = "violet";
 
-const THEME_KEY = "mavo-theme";
+export const THEME_KEY = "mavo-theme";
+export const STYLE_KEY = "mavo-style";
+export const DEFAULT_STYLE: StyleChoice = "swiss";
 
 function read(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -16,13 +21,28 @@ export function storedTheme(): ThemeChoice {
   return value === "light" || value === "dark" ? value : "auto";
 }
 
-/** Light or Dark. "Auto" follows Windows, and keeps following it while the app is open. */
-export function applyTheme(choice: ThemeChoice = storedTheme()) {
-  const dark = window.matchMedia?.("(prefers-color-scheme: dark)");
-  document.documentElement.dataset.theme = choice === "auto" ? (dark?.matches === false ? "light" : "dark") : choice;
+export function storedStyle(): StyleChoice {
+  const value = read(STYLE_KEY);
+  return value === "calm" || value === "swiss" ? value : DEFAULT_STYLE;
 }
 
-export function applyAccent(choice: AccentChoice = "lime") {
+/** What "auto" means right now: Windows' own light or dark. */
+export function resolveTheme(choice: ThemeChoice = storedTheme()): ResolvedTheme {
+  if (choice !== "auto") return choice;
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === false ? "light" : "dark";
+}
+
+/** Light or Dark. "Auto" follows Windows, and keeps following it while the app is open. */
+export function applyTheme(choice: ThemeChoice = storedTheme()) {
+  document.documentElement.dataset.theme = resolveTheme(choice);
+  document.documentElement.dataset.lgTheme = document.documentElement.dataset.theme;
+}
+
+export function applyStyle(choice: StyleChoice = storedStyle()) {
+  document.documentElement.dataset.style = choice;
+}
+
+export function applyAccent(choice: AccentChoice = "violet") {
   document.documentElement.dataset.accent = choice;
 }
 
@@ -31,11 +51,15 @@ export function chooseTheme(choice: ThemeChoice) {
   applyTheme(choice);
 }
 
-/** Called once per window before anything is drawn. */
+export function chooseStyle(choice: StyleChoice) {
+  write(STYLE_KEY, choice === DEFAULT_STYLE ? null : choice);
+  applyStyle(choice);
+}
+
+/** Called once per window before anything is drawn, so the first frame already has the right
+ *  theme and style. Keeping them in step afterwards is the ThemeProvider's job. */
 export function startTheme() {
   applyTheme();
+  applyStyle();
   applyAccent();
-  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (storedTheme() === "auto") applyTheme("auto"); });
-  // The desktop icon window follows a change made in the main window.
-  window.addEventListener("storage", (event) => { if (event.key === THEME_KEY) applyTheme(); });
 }

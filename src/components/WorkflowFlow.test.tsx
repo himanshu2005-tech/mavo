@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { deskFlow, flowRows, gateText, liveNodes, WorkflowFlow, type FlowStep } from "./WorkflowFlow";
+import { deskFlow, flowPath, flowRows, gateText, liveNodes, WorkflowFlow, type FlowStep } from "./WorkflowFlow";
 
 const STEPS: FlowStep[] = [
   { id: "mail", kind: "read", source: "gmail", new_only: true },
@@ -47,6 +47,49 @@ it("draws the guarded agent in the order it works: the email, reading it, the ca
 
 it("leaves any other path as it is", () => {
   expect(deskFlow(STEPS)).toBe(STEPS);
+});
+
+it("keeps canonical decision IDs when presenting a guarded workflow", () => {
+  const input: FlowStep[] = [{ id: "inbox", kind: "read", source: "gmail" },
+    { id: "choose_next", kind: "automation", automation: "agent.desk", uses: ["inbox"] }];
+  const flow = deskFlow(input, ["gmail.draft"]);
+  expect(flow.find(s => s.id === "do_gmail.draft")).toMatchObject({ uses: ["choose_next"], when: { step: "choose_next" } });
+  expect(flowRows(flow).map(row => row.map(s => s.id))).toEqual([["inbox"], ["desk_read"], ["choose_next"], ["do_gmail.draft", "ask_you"]]);
+  expect(input).toHaveLength(2);
+  expect(liveNodes(input, [{ tool: "think" }]).active).toBe("choose_next");
+});
+
+it("routes adjacent steps directly and stacked/long branches around intervening cards", () => {
+  const a = { left: 24, top: 0, width: 200, height: 68 };
+  const b = { left: 40, top: 220, width: 200, height: 80 };
+  expect(flowPath(a, b, [])).toBe("M124,68 C124,144 140,144 140,216");
+  const side = flowPath(a, b, [], true);
+  expect(side).toContain("H16 Q8,78");
+  expect(side).toContain("H35");
+  const bypass = flowPath(a, b, [{ left: 24, top: 100, width: 200, height: 68 }]);
+  expect(bypass).toContain("H16 Q8,78");
+  expect(bypass).toContain("V216"); // top port, clear of siblings in a wrapped row
+  expect(flowPath(a, a, [])).toBeNull();
+});
+
+it("offers an expanded reader without duplicating the graph or implying work is running", () => {
+  const html = renderToStaticMarkup(<WorkflowFlow steps={STEPS} />);
+  expect(html).toContain('aria-label="Expand workflow"');
+  expect(html).toContain('data-branches="true"');
+  expect(html.match(/data-node=/g)).toHaveLength(STEPS.length);
+  expect(html).not.toContain('data-active="true"');
+  expect(html).not.toContain("animateMotion");
+  expect(html).not.toContain("<dialog");
+  expect(renderToStaticMarkup(<WorkflowFlow steps={[]} />)).toBe("");
+});
+
+it("puts readable state labels on real working/blocked steps and keeps conditions in their cards", () => {
+  const html = renderToStaticMarkup(<WorkflowFlow steps={STEPS} active="book" refused="book" done={["mail"]} />);
+  expect(html).toContain("Blocked");
+  expect(html).not.toContain("Working");
+  expect(html).not.toContain("animateMotion");
+  expect(html).toMatch(/class="wf-node"[^>]*>[\s\S]*?class="wf-gate"/);
+  expect(html).toContain('aria-controls=');
 });
 
 it("lights where the agent is: reading, then the calendar, then a refused reply, then the reply again", () => {

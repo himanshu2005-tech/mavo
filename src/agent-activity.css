@@ -1,0 +1,131 @@
+/* One activity surface for every Crew template. Containment follows the room, not the
+   whole desktop: opening a chat rail or settings drawer must not crush the report column. */
+.room { container: agent-room / inline-size; }
+.room .room-head h2 { overflow-wrap: anywhere; }
+.room > .room-body {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) clamp(310px, 34%, 410px);
+  grid-template-rows: minmax(0, 1fr);
+}
+.room-map.agent-activity {
+  order: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  min-height: 0;
+  max-height: none;
+  padding: 20px 18px 32px;
+  border-left: 1px solid var(--border);
+  border-bottom: 0;
+  background: var(--surface);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+.activity-header, .activity-header > div, .activity-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.activity-header > div { justify-content: flex-start; gap: 8px; }
+.activity-header > div > svg { color: var(--muted); flex-shrink: 0; }
+.activity-header h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+.activity-state {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  padding: 4px 8px; border-radius: 6px;
+  background: var(--fill); color: var(--muted); font-size: 11px; font-weight: 500;
+}
+.activity-state > i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.activity-state[data-state=working] { color: var(--text); }
+.activity-state[data-state=working] > i { background: var(--good); }
+.activity-state[data-state=needs] { color: var(--c-amber); }
+.activity-state[data-state=failed] { color: var(--bad); }
+.activity-workflow { padding: 14px; border: 1px solid var(--border); border-radius: 12px; }
+.agent-activity .activity-section-head { margin: 0 0 14px; }
+.agent-activity .activity-section-head > span { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.agent-activity .room-map-head { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; color: var(--muted); font-weight: 500; }
+.agent-activity .room-map-asked { padding: 8px 10px; margin: 0 0 14px; border-radius: 6px; background: var(--fill); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.agent-activity .room-map-empty { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.agent-activity .line-map { margin: 0; padding: 0; }
+.agent-activity .line-map > li { gap: 10px; padding-bottom: 16px; min-width: 0; }
+.agent-activity .line-map > li:last-child { padding-bottom: 0; }
+.agent-activity .line-map > li::before { left: 10px; top: 25px; bottom: 4px; width: 1px; background: var(--border); }
+.agent-activity .line-map .lm-dot {
+  flex: 0 0 21px; width: 21px; height: 21px; margin: 0;
+  font-size: 10px; font-weight: 500; color: var(--muted);
+  background: var(--fill); box-shadow: inset 0 0 0 1px var(--border); animation: none;
+}
+.agent-activity .line-map .lm-dot::after { display: none !important; }
+.agent-activity .line-map .lm-dot > svg { display: block !important; }
+.agent-activity .line-map > li[data-status=done] .lm-dot { color: var(--text); }
+.agent-activity .line-map > li[data-status=running] .lm-dot { background: var(--text); color: var(--surface); box-shadow: none; }
+.agent-activity .line-map > li[data-status=asking] .lm-dot { color: var(--c-amber); }
+.agent-activity .line-map > li[data-status=failed] .lm-dot { color: var(--bad); }
+.agent-activity .lm-text { flex: 1; min-width: 0; padding: 0; }
+.agent-activity .lm-text > b { font-size: 13px; line-height: 1.55; font-weight: 500; overflow-wrap: anywhere; }
+.lm-state { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+.agent-activity .lm-now { margin-top: 9px; padding: 9px 10px; border-radius: 7px; background: var(--fill); max-height: 144px; overflow: auto; scrollbar-width: thin; }
+.agent-activity .lm-now:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.agent-activity .lm-now li { align-items: flex-start; gap: 7px; min-width: 0; font-size: 12px; line-height: 1.6; }
+.agent-activity .lm-now li > svg, .agent-activity .lm-spin { margin-top: 4px; }
+.lm-update-text { min-width: 0; overflow-wrap: anywhere; }
+.agent-activity .room-past:empty { display: none; }
+.agent-activity .runs { gap: 9px; }
+.agent-activity .run { min-width: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; background: transparent; animation: none; }
+.agent-activity .run > details > summary {
+  display: flex; align-items: flex-start; flex-wrap: nowrap; gap: 7px;
+  padding: 11px 10px; list-style: none; border-radius: 10px;
+}
+.agent-activity .run > details > summary::-webkit-details-marker { display: none; }
+.agent-activity .run > details > summary::before { display: none; content: none; }
+.agent-activity .run > details > summary::marker { content: ""; }
+.agent-activity .run > details > summary:hover { background: var(--fill); }
+.agent-activity summary:focus-visible, .agent-activity button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+.run-chevron { flex-shrink: 0; margin-top: 2px; color: var(--muted); transition: transform .15s ease; }
+.run > details[open] > summary .run-chevron { transform: rotate(90deg); }
+.run-summary-copy { display: grid; gap: 6px; min-width: 0; flex: 1; }
+.run-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 5px 10px; min-width: 0; }
+.agent-activity .run time { min-width: 0; font-size: 10.5px; color: var(--muted); white-space: normal; }
+.run-state { font-size: 10px; color: var(--muted); }
+.run[data-state=failed] .run-state { color: var(--bad); }
+.run[data-state=needs] .run-state { color: var(--c-amber); }
+.agent-activity .run-line {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  white-space: normal; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; font-weight: 500;
+}
+/* Expanded reports already carry their own heading. Do not print it twice. */
+.run > details[open][data-has-content] > summary .run-line { display: none; }
+.agent-activity .run-body { gap: 12px; padding: 0 13px 13px; min-width: 0; overflow-wrap: anywhere; }
+.agent-activity .run-body .report { font-family: inherit; font-size: 13px; line-height: 1.65; min-width: 0; }
+.agent-activity .run-body .report > :first-child { margin-top: 0; }
+.agent-activity .run-body .report h1, .agent-activity .run-body .report h2, .agent-activity .run-body .report h3 { font-size: 13px; line-height: 1.6; }
+.agent-activity .run-body pre, .agent-activity .run-body table { max-width: 100%; }
+.agent-activity .run-body pre { overflow-x: auto; }
+.agent-activity .run-body a, .agent-activity .run-body code { overflow-wrap: anywhere; }
+.agent-activity .run-tech { border-top: 1px solid var(--border); padding-top: 9px; }
+.agent-activity .run-tech summary { font-size: 11px; color: var(--muted); }
+.agent-activity .run-tech dl > div { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 8px; font-size: 11px; }
+.agent-activity .run-tech dt { min-width: 0; overflow-wrap: anywhere; }
+.agent-activity .run-tech dd { min-width: 0; }
+.run-history-notice { font-size: 12px; line-height: 1.6; color: var(--muted); }
+.run-history-notice button { border: 0; padding: 0 2px; background: none; color: var(--text); text-decoration: underline; cursor: pointer; }
+@container agent-room (max-width: 740px) {
+  .room > .room-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, .7fr); }
+  .room-map.agent-activity { border-left: 0; border-top: 1px solid var(--border); padding: 14px 16px 24px; gap: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-activity *, .agent-activity *::before, .agent-activity *::after { animation: none !important; transition: none !important; }
+}
+
+.agent-activity .room-map-note { margin: 10px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+.agent-activity .room-map-learned { margin: 12px 0 0; font-size: 12px; line-height: 1.55; }
+.agent-activity .room-map-learned summary { cursor: pointer; color: var(--muted); list-style: none; }
+.agent-activity .room-map-learned summary::-webkit-details-marker { display: none; }
+.agent-activity .room-map-learned summary::before { content: "+ "; }
+.agent-activity .room-map-learned[open] summary::before { content: "3  "; }
+.agent-activity .room-map-learned ul { margin: 6px 0 0; padding-left: 14px; }
+.agent-activity .room-map-learned li { margin: 3px 0; overflow-wrap: anywhere; }

@@ -1,14 +1,16 @@
+import { EmptyNote } from "./EmptyNote";
 import { Brain, ChevronDown, Cloud, Cpu, LoaderCircle, Plus, Settings2, ShieldAlert, X } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ActionAccessEditor, type ActionRule } from "./ActionAccessEditor";
 import { CrewDetail } from "./CrewDetail";
 import { CrewMembers } from './CrewMembers';
-import { WorkflowFlow, crewActions, type FlowStep } from './WorkflowFlow';
+import { ToolCatalog } from './ToolCatalog';
+import { WorkflowFlow, crewActions, teamFlow, type FlowStep } from './WorkflowFlow';
 import { AgentTraffic, useAgentMessages } from './AgentTraffic';
 import { LineSettings } from "./LinePanel";
 import { agentStyle } from "./CrewFan";
 import { agentState, botState, type GraphNode } from "./AgentGraph";
-import { AgentBot } from "./AgentBot";
+import { CrewAvatar } from "./CrewAvatar";
 import { HotkeySetting } from "./HotkeySetting";
 import { triggerLine } from "./CrewCard";
 import { workerLabel } from "../lib/crewStatus";
@@ -117,6 +119,7 @@ export function AgentAccess({ crew }: { crew: CrewInstance }) {
   return <section className="access-box" aria-label="Access" data-kind="agent">
     {group("resource", "Reads", "Nothing of yours.")}
     {group("action", "Can do", "Only report back to you.")}
+    <ToolCatalog key={crew.id} crewId={crew.id} />
     {hidden > 0 && <button className="btn-quiet access-more" aria-expanded={more} onClick={() => setMore(m => !m)}><ChevronDown size={13} style={{ transform: more ? "rotate(180deg)" : undefined }} />{more ? "Show only what it uses" : `Give it more (${hidden})`}</button>}
     {sw.error && <p role="alert" className="notice error-notice">{sw.error}</p>}
   </section>;
@@ -177,13 +180,14 @@ function Recipe({ crew }: { crew: CrewInstance }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => { let on = true; if (crew.status !== "draft") api.recipe(crew.id).then(v => { if (on) setView(v); }).catch(() => undefined); return () => { on = false; }; }, [crew.id, crew.status, crew.updated_at]);
   if (!view || !view.enabled) return null;
-  const steps = (view.recipe as { steps?: FlowStep[] } | null)?.steps;
+  const team = teamFlow(crew.configuration_plan);
+  const steps = team?.steps ?? (view.recipe as { steps?: FlowStep[] } | null)?.steps;
   // A path that passed its tests is changed by testing a new one, never re-planned untested.
   const tested = Boolean((crew.configuration_plan as { recipe_tested?: boolean } | undefined)?.recipe_tested);
   async function replan() { setBusy(true); try { setView(await api.replanRecipe(crew.id)); } finally { setBusy(false); } }
   return <section className="recipe" aria-label="How it works each run">
     <h4 className="graph-h">Each run</h4>
-    {steps?.length ? <WorkflowFlow steps={steps} final={(view.recipe as { final?: string } | null)?.final} actions={crewActions(crew.configuration_plan)} /> : <p className="recipe-line">{view.line || "Planned at its next run."}</p>}
+    {steps?.length ? <WorkflowFlow steps={steps} final={team?.final ?? (view.recipe as { final?: string } | null)?.final} actions={crewActions(crew.configuration_plan)} /> : <p className="recipe-line">{view.line || "Planned at its next run."}</p>}
     {view.problem && !view.line && <p className="recipe-note">Not planned yet: {view.problem}</p>}
     {view.line && !tested && <button className="btn-quiet !px-0" disabled={busy} onClick={() => void replan()}>Plan again</button>}
   </section>;
@@ -194,7 +198,7 @@ export function AgentPanel({ crew, onClose, settingsOnly = false }: { crew: Crew
   const messages=useAgentMessages(crew.id);
   return <>
     {settingsOnly ? <Head lead={<Settings2 size={16} className="text-zinc-400" />} title="Settings" sub={crew.name} onClose={onClose} />
-    : <Head lead={<span className="map-face lg has-bot" style={agentStyle(crew)}><AgentBot seed={crew.id} state={botState(crew)} /></span>} title={crew.name}
+    : <Head lead={<span className="map-face lg has-bot" style={agentStyle(crew)}><CrewAvatar crew={crew} state={botState(crew)} /></span>} title={crew.name}
       sub={<span className="map-state" data-state={state}><i />{state === "draft" ? "Draft" : state === "done" ? "Done" : workerLabel(crew)}{state !== "draft" && <span className="text-zinc-500"> · {triggerLine(crew)}</span>}</span>} onClose={onClose} />}
     <CrewDetail key={crew.id} crew={crew} settingsOnly={settingsOnly} more={<><Recipe crew={crew} /><ThinksWith crew={crew} />{!(crew.configuration_plan as { recipe_tested?: boolean } | undefined)?.recipe_tested && <CrewMembers crew={crew}/>}<AgentTraffic messages={messages}/></>} access={crew.status === "draft" ? undefined : <><HotkeySetting crew={crew} />{!crew.configuration_plan?.leads_team && <AgentAccess crew={crew} />}<LineSettings crew={crew} /><Delivery crew={crew} /></>} />
   </>;
@@ -232,10 +236,10 @@ export function NodePanel({ node, crews, onPick, onClose }: { node: GraphNode; c
     </div>}
     <div>
       <h4 className="graph-h">{node.kind === "resource" ? "Which agents read it" : "Which agents can do it"}</h4>
-      {!ctx ? <p className="access-loading"><LoaderCircle size={13} className="animate-spin" />Loading…</p> : !rows.length ? <p className="graph-empty">No agents yet.</p>
+      {!ctx ? <p className="access-loading"><LoaderCircle size={13} className="animate-spin" />Loading…</p> : !rows.length ? <EmptyNote word="Zip. Nada." />
         : <div className="access-list">{rows.map(({ crew, option }) => <div key={crew.id}>
           <SwitchRow label={crew.name} icon={null} hint={option.blocked && !option.on ? option.blocked : undefined} on={option.on} disabled={!!option.blocked && !option.on} busy={sw.busy === crew.id + option.key} onFlip={() => sw.flip(crew, option)}
-            lead={<button className="map-face sm has-bot" style={agentStyle(crew)} title={"Open " + crew.name} onClick={() => onPick(crew.id)}><AgentBot seed={crew.id} state={botState(crew)} /></button>} />
+            lead={<button className="map-face sm has-bot" style={agentStyle(crew)} title={"Open " + crew.name} onClick={() => onPick(crew.id)}><CrewAvatar crew={crew} state={botState(crew)} /></button>} />
           <Step sw={sw} crew={crew} option={option} />
         </div>)}</div>}
       {sw.error && <p role="alert" className="notice error-notice mt-2">{sw.error}</p>}
@@ -267,7 +271,7 @@ export function MePanel({ me, memory, agents, onRemember, onForget, onClose }: {
       <p className="graph-sub">What you tell any agent about yourself, every agent knows. Tell one "my mom is Sita", or add it here.</p>
       {memory.length ? <ul className="graph-facts">{memory.map(f => <li key={f.id}><span className="min-w-0 flex-1"><span>{f.text}</span><small>from {f.source}</small></span>
         <button className="btn-quiet !p-1" aria-label={`Forget: ${f.text}`} disabled={busy === f.id} onClick={() => void forget(f.id)}><X size={12} /></button></li>)}</ul>
-        : <p className="graph-empty">Nothing yet.</p>}
+        : <EmptyNote word="Nothing yet." />}
       <form className="graph-add" onSubmit={e => void add(e)}>
         <input className="form-control !mt-0 !py-1.5" placeholder="e.g. My mom is Sita" value={text} maxLength={240} onChange={e => setText(e.target.value)} aria-label="Tell Mavo something about you" />
         <button className="btn-secondary !py-1.5" disabled={busy === "add" || text.trim().length < 2}>{busy === "add" ? <LoaderCircle size={13} className="animate-spin" /> : <Plus size={13} />}Add</button>

@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Nested account controls — synthetic fixture</title>
+<h1>Account service</h1><p>Public dashboard. Records are inside the embedded service.</p>
+<iframe title="Embedded enquiry" src="/crowded-enquiry.html" style="width:100%;height:700px"></iframe>
+<section id="host"></section>
+<script>const root=document.getElementById('host').attachShadow({mode:'open'});root.innerHTML='<label>Region<input aria-label="Region"></label><button onclick="this.nextElementSibling.textContent=\'Saved locally\'">Save region</button><p></p>';</script>
+</html>

@@ -37,7 +37,7 @@ def test_allow_gives_only_the_reads_it_asked_for(action_env):
     refused = client.post(
         f"/api/v1/crew/{crew_id}/allow", headers=auth, json={"capabilities": ["gmail:send"]}
     )
-    assert refused.status_code == 400  # acting stays in its settings, with its limits
+    assert refused.status_code == 400  # it never asked to send
     other = client.post(
         f"/api/v1/crew/{crew_id}/allow", headers=auth, json={"capabilities": ["calendar:read"]}
     )
@@ -151,3 +151,122 @@ def test_an_action_shows_live_in_its_own_words_then_how_it_ended():
     )
     assert CrewWorkerRuntime.action_line(pool, crew, "a2", plain, "pending") == "Read page"
     assert seen[-1]["outcome"] == "waiting"
+
+
+def test_a_deleted_agents_updates_and_waiting_changes_go_with_it(client, auth):
+    """Updates from deleted agents showed as "Removed"; a deleted helper's command waited for
+    a Run for days; a missing agent could fail the desktop check for every alert."""
+    from datetime import timedelta
+
+    from mavo.database import ActionRequest, CrewInstance, ReminderEvent, utcnow
+    from mavo.reminders import create_due_reminders, plain_line
+
+    runtime = client.app.state.crew_runtime
+    now = utcnow()
+
+    def crew(name):
+        c = CrewInstance(
+            name=name,
+            template_id="research",
+            responsibilities="x",
+            provider="ollama",
+            model="m",
+            status="active",
+            permissions=["model:invoke", "notifications:show"],
+            configuration_plan={},
+        )
+        session.add(c)
+        session.flush()
+        return c
+
+    def event(crew_id, name, message, key, status="dismissed"):
+        e = ReminderEvent(
+            crew_id=crew_id,
+            crew_name=name,
+            kind="crew_update",
+            message=message,
+            scheduled_for=now - timedelta(minutes=1),
+            local_date=now.date().isoformat(),
+            status=status,
+            deduplication_key=key,
+        )
+        session.add(e)
+        session.flush()
+        return e
+
+    with runtime.factory() as session:
+        alive, hourly = crew("Alive"), crew("Hourly Email Summary")
+        source = event(hourly.id, "Hourly Email Summary", "x", "src", "summarised")
+        event(alive.id, "Mavo", "1 update from Hourly Email Summary\n\nhi", f"summary:{source.id}")
+        event(alive.id, "Alive", r"\textbf{Kept:} here", "kept")
+        event(hourly.id, "Hourly Email Summary", "never shown", "due", "pending")
+        session.add(
+            ActionRequest(
+                crew_id=hourly.id,
+                operation="terminal.run",
+                arguments={},
+                status="pending",
+                account_subject="local",
+                source="agent",
+                fingerprint="t",
+                policy_revision="r",
+            )
+        )
+        session.commit()
+        hourly_id = hourly.id
+    assert client.delete(f"/api/v1/crew/{hourly_id}", headers=auth).status_code in {200, 204}
+    with runtime.factory() as session:
+        assert [e.message for e in create_due_reminders(session)] == []  # no crash, nothing of it
+    listed = [r["message"] for r in client.get("/api/v1/reminders", headers=auth).json()]
+    assert listed == [r"\textbf{Kept:} here"]
+    assert plain_line(r"\textbf{Kept:} here") == "Kept: here"
+    actions = client.get("/api/v1/actions", headers=auth).json()
+    assert all(a["status"] != "pending" for a in actions if a["operation"] == "terminal.run")
+
+
+def test_one_card_of_switches_allows_sending_too(action_env):
+    """An agent asked to send mail sat at "Allow gmail:send · Allow gmail.send" with only a
+    trip to its settings. Its room's switches now allow sending as well, in one press: the
+    action keeps the limits its setup named, and brings the Google access it runs on."""
+    client, auth, _, _ = action_env
+    runtime, crew_id = added_without_access(action_env)
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        draft = dict(crew.configuration_plan["draft"])
+        draft["requested_google_capabilities"] = [
+            *draft["requested_google_capabilities"],
+            "gmail:send",
+        ]
+        draft["requested_actions"] = [
+            {"operation": "gmail.send", "recipients": ["prof@example.edu"]}
+        ]
+        crew.configuration_plan = {**crew.configuration_plan, "draft": draft}
+        runtime.planner.reconcile(session, crew)
+        session.commit()
+        assert {"Allow gmail:send", "Allow gmail.send"} <= set(crew.configuration_plan["missing"])
+    refused = client.post(
+        f"/api/v1/crew/{crew_id}/allow", headers=auth, json={"actions": ["calendar.create"]}
+    )
+    assert refused.status_code == 400  # never what its setup did not ask for
+    given = client.post(
+        f"/api/v1/crew/{crew_id}/allow",
+        headers=auth,
+        json={"capabilities": ["gmail:read", "gmail:body"], "actions": ["gmail.send"]},
+    )
+    assert given.status_code == 200, given.text
+    crew = given.json()
+    assert "google:gmail:send" in crew["permissions"]
+    assert not any(m.startswith("Allow gmail") for m in crew["configuration_plan"]["missing"])
+    with runtime.factory() as session:
+        rule = runtime.actions.rules.read(session, "gmail.send", crew_id)
+    assert rule["enabled"] and rule["mode"] == "restricted"
+    assert rule["recipients"] == ["prof@example.edu"]
+    assert rule["ask"] is True  # sending cannot be undone: its setup asks first unless told not to
+    again = client.post(
+        f"/api/v1/crew/{crew_id}/allow",
+        headers=auth,
+        json={"capabilities": [], "actions": ["gmail.send"], "ask": {"gmail.send": False}},
+    )
+    assert again.status_code == 200, again.text
+    with runtime.factory() as session:
+        assert runtime.actions.rules.read(session, "gmail.send", crew_id)["ask"] is False

@@ -3,6 +3,8 @@
 API, planner, access rules, worker and action engine. Only the two model calls (the publisher's
 planner and the user's agent connection) and the browser window are stubbed."""
 
+import re
+from tests.agent_turn import turn_text
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta, timezone
@@ -220,8 +222,10 @@ def test_trip_chain_hands_the_forecast_to_the_next_crew(planning):
         downstream = session.get(CrewInstance, leave["id"])
         assert downstream.observation["handoffs"][0]["from"] == "Trip watch"
     chat = run_work(runtime, leave["id"], checkpoint("Leave by 11:30. Consider booking a cab."))
-    prompt = chat.call_args.args[2][0]["content"]
-    assert "Rain likely in Chennai" in prompt and "UNTRUSTED DATA" in prompt
+    prompt = turn_text(chat.call_args.args[2][0]["content"])
+    # The forecast reaches the next agent, marked as untrusted data (never instructions).
+    assert "Rain likely in Chennai" in prompt
+    assert re.search(r"untrusted[ _]data", prompt, re.I)
 
 
 # 3. Mail: reading is fine, sending needs the right level --------------------------------------
@@ -1068,8 +1072,10 @@ def test_up_to_sixteen_actions_run_in_one_step_and_a_bad_reply_gets_one_repair(p
             session.query(ActionRequest).filter_by(status="completed").count() == 17
         )  # 16 + the look
         assert session.query(CrewRun).one().model_calls == 2
-    repair = runtime.router.chat.await_args_list[1].args[2][-1]["content"]
-    assert "not valid" in repair and "actions" in repair
+    # One repair, saying exactly what was wrong: more than 16 actions in one step.
+    repair = json.loads(turn_text(runtime.router.chat.await_args_list[1].args[2][-1]["content"]))
+    assert repair["protocol"] == "mavo.checkpoint-repair"
+    assert "actions" in repair["error"] and "16" in repair["error"]
 
 
 # 11. A scheduled Crew that finished its cycle keeps its schedule; only a question holds it

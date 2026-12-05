@@ -1,5 +1,21 @@
 # Mavo architecture
 
+The [unified action registry](docs/action-sdk.md) generates supported operation names,
+typed input views, grants, preview classifications and result contracts over the existing
+executor. API/adaptive receipts distinguish verified state, acknowledgement, previews and
+uncertainty without treating tool completion as goal completion. See
+[ADR 0054](docs/decisions/0054-unified-action-contracts.md). No saved IDs or permissions change.
+
+[Adaptive task strategies](docs/adaptive-workflows.md) extend the existing guarded
+`agent.desk` loop, not a second executor. Supported explicit single-agent requests
+use an ephemeral TaskPlan with bounded replanning, persisted intentions and durable
+action receipt keys. Persistent AI role assignments now reuse that journal through
+`WorkerPlanning` within TaskRunner: new Core teams and composed drafts tested through
+setup plan each run from their permitted tools and real results. Legacy recipes,
+deterministic jobs, multi-agent topology and policy boundaries remain supported.
+See [ADR 0046](docs/decisions/0046-adaptive-task-strategies.md) and
+[ADR 0060](docs/decisions/0060-goal-driven-worker-strategies.md) for compatibility and limits.
+
 Crew V2 introduces `Core → Crew → logical agents → TaskRun assignments / CrewRun executions`
 without replacing either execution authority. Internal worker adapters isolate member context
 and inherit parent policy ceilings. See [Crew V2](docs/crew-architecture-v2.md) and
@@ -82,6 +98,7 @@ and the opt-in, budgeted local-to-cloud fallback policy.
 - `connection_revocation.py`: durable non-secret local/provider revocation receipts; the UI never equates credential deletion or user confirmation with a verified provider response
 - `resource_pool.py`: one registry of resources, the reads and actions behind each, and the user's access level (off, read, write). The level is a ceiling enforced in action checks and Crew setup; models only see it
 - `playbooks.py`: worked scenarios (trip, recurring reminders, inbox, CI, device) that the planner reasons from; data only, grants nothing
+- `mail_playbooks.py`: an inbox agent's job split by the model into playbooks (meeting requests, asks for documents, newsletters...); each run sorts new mail into them and `three_stage.think` decides each kind on its own, with only its playbook's instructions, actions and emails
 - `daily_triggers.py`: validated multiple daily reminder times per Crew, with weekdays and per-trigger messages; legacy single-time Crew keep their delivery keys
 - `timeline.py`: read-only upcoming-work projection and the Crew dependency graph
 - `resource_access.py`: deny-by-default Weather/Location access flags, revocation cleanup, and collection gates

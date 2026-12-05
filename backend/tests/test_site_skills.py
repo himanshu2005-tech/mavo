@@ -141,15 +141,16 @@ def test_a_skill_that_needs_the_person_asks_them_with_the_address_and_one_that_f
     assert failed["status"] == "failed" and "did not show the form designer" in failed["error"]
 
 
-def test_a_skill_only_runs_with_the_actions_the_person_turned_on(client, auth, monkeypatch):
-    setup(client, auth)
+def test_a_one_time_skill_runs_with_the_tasks_own_access(client, auth, monkeypatch):
+    """A one-time task's skill acts with access given to that task: nothing has to be on in the
+    person's defaults, and nothing there is turned on by it."""
+    runtime = setup(client, auth)
     calls = fake_skill(monkeypatch, "x")
-    done = wait(client, auth, start(client, auth, plan(skill_step())))  # nothing is on yet
-    assert done["status"] == "needs_you" and not calls
-    assert (
-        "Turn on in Actions (Defaults)" in done["error"] and "Press Try again" not in done["error"]
-    )
-    assert "Click element" in done["error"] and "Fill field" in done["error"]
+    done = wait(client, auth, start(client, auth, plan(skill_step())))  # nothing is on
+    assert done["status"] == "done", done.get("error")
+    assert calls  # it ran
+    with runtime.factory() as session:
+        assert not runtime.actions.rules.read(session, "browser.click")["enabled"]
 
 
 # ---- the page logic, against a stand-in designer ---------------------------------------------

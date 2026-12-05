@@ -29,6 +29,8 @@ from typing import Literal
 import psutil
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from mavo.action_registry import SCRIPT_APPROVALS
+
 MARKER = ".mavo-project.json"
 RUN_LOG = ".mavo-run.log"
 # Files an agent may write: text only, nothing a double-click would execute.
@@ -66,7 +68,7 @@ RESERVED = {
     *(f"lpt{n}" for n in range(1, 10)),
 }
 TOOLS = {"python": "python.exe", "blender": "blender.exe"}
-NEEDS_APPROVAL = {"project.run"}
+NEEDS_APPROVAL = SCRIPT_APPROVALS
 # What a script is given of the person's environment: enough to run, never keys or tokens.
 ENVIRONMENT = {
     "PATH",

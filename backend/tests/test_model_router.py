@@ -295,3 +295,56 @@ async def test_provider_error_redacts_credential_and_explains_unsupported_model(
         await router.chat("airouter", "bad-model", [], "Test")
     assert "Unsupported model" in str(error.value)
     assert "test-credential" not in str(error.value)
+
+
+def router_answering(replies):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json=replies.pop(0))
+
+    credentials = MemoryCredentialStore()
+    credentials.set("airouter", "test-credential")
+    router = ModelRouter(
+        OllamaClient("http://127.0.0.1:11434"), credentials, httpx.MockTransport(handler)
+    )
+    return router, calls
+
+
+@pytest.mark.asyncio
+async def test_an_error_sent_instead_of_a_reply_is_said_in_its_own_words():
+    """ "AIRouter returned no text" stopped a build and said nothing of why: the provider had
+    answered with an error in place of a reply."""
+    router, _ = router_answering(
+        [{"error": {"message": "Insufficient credits (key test-credential)"}}]
+    )
+    with pytest.raises(ModelProviderError) as said:
+        await router.chat("airouter", "m", [], "Test")
+    assert "could not answer: Insufficient credits" in str(said.value)
+    assert "test-credential" not in str(said.value)  # never the key
+
+
+@pytest.mark.asyncio
+async def test_a_blank_reply_is_asked_once_more_before_it_fails_a_step():
+    blank = {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}
+    good = {"choices": [{"message": {"content": "Here is the code."}, "finish_reason": "stop"}]}
+    router, calls = router_answering([blank, good])
+    assert await router.chat("airouter", "m", [], "Test") == "Here is the code."
+    assert len(calls) == 2
+    router, calls = router_answering([dict(blank), dict(blank)])
+    with pytest.raises(ModelProviderError, match="sent an empty reply twice"):
+        await router.chat("airouter", "m", [], "Test")
+    assert len(calls) == 2  # never more than once more
+
+
+@pytest.mark.asyncio
+async def test_a_reply_the_providers_filter_stopped_says_so_and_is_not_asked_again():
+    """AIRouter's filter cut Claude Haiku's code in the middle of plain CSS; it was reported as
+    "returned no text", and asking again only spent credits."""
+    stopped = {"choices": [{"message": {"content": ""}, "finish_reason": "content-filter"}]}
+    router, calls = router_answering([stopped, dict(stopped)])
+    with pytest.raises(ModelProviderError, match="content filter stopped") as said:
+        await router.chat("airouter", "anthropic/claude-haiku-5.5", [], "Test")
+    assert "Choose another model" in str(said.value)
+    assert len(calls) == 1

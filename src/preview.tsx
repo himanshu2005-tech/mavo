@@ -13,6 +13,7 @@ import { TelegramCard } from "./components/TelegramCard";
 import { identityColor, identityStyle } from "./lib/identityColors";
 import { Report } from "./components/Report";
 import { MissedList, OrbMenu, firstLine } from "./pages/StatusOverlay";
+import { QuickCreate } from "./components/QuickCreate";
 import { ActivityView, happenings } from "./pages/EmptyPages";
 import { AgentInbox } from "./components/AgentInbox";
 import { PageHeader } from "./components/PageHeader";
@@ -22,19 +23,30 @@ import { CrewFan } from "./components/CrewFan";
 import { MentionText } from "./components/CrewMentions";
 import { Home } from "./pages/Home";
 import { AgentGraph } from "./components/AgentGraph";
-import { applyAccent, applyTheme, type ThemeChoice } from "./lib/theme";
+import { applyAccent, applyStyle, applyTheme, type StyleChoice, type ThemeChoice } from "./lib/theme";
 import type { CrewInstance, Reminder, TaskRun } from "./types";
 import { AgentLife } from "./components/AgentLife";
 import { AgentPanel } from "./components/GraphPanels";
 import { Rooms } from "./components/Rooms";
 import { api } from "./lib/api";
 import { AgentBot } from "./components/AgentBot";
+import { LibraryPage } from "./pages/LibraryPage";
+import { MavoMark } from "./components/MavoMark";
 import { Thinking } from "./pages/ChatPage";
 import "./styles.css";
+import "./glass.css";
+import "./assistant.css";
+import "./finish.css";
+import "./swiss.css";
+import "./map-style.css";
+import "./rooms-style.css";
+import "./chat-style.css";
+import "./overlay-style.css";
 
 const query = new URLSearchParams(window.location.search);
 applyTheme((query.get("theme") as ThemeChoice) ?? "dark");
 applyAccent();
+applyStyle((query.get("style") as StyleChoice) ?? "swiss");
 const view = query.get("view") ?? "all";
 
 const SAMPLE = `Checked **placements.haveloc.com**. The portal currently displays **108 Jobs Listed**.
@@ -89,14 +101,14 @@ function Desktop() {
 }
 
 function Orbs() {
-  const mark = <svg className="orb-mark" viewBox="0 0 24 24" fill="none"><path d="M4.5 19V6.2c0-.5.6-.7.9-.3L12 14.4l6.6-8.5c.3-.4.9-.2.9.3V19" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+  const mark = <MavoMark className="orb-mark"/>;
   return <div className="orbs" style={{ display: "flex", gap: 24, padding: 16 }}>{["idle", "running", "attention", "paused", "offline"].map(state =>
     <button key={state} className="status-orb" data-state={state} data-muted="false" title={state}>{mark}<span className="orb-dot" /></button>)}
     <button className="status-orb" data-state="idle" data-muted="true">{mark}<span className="orb-dot" /><span className="orb-badge">15m</span></button></div>;
 }
 
 function Pill() {
-  return <div style={{ width: 380, height: 72 }} className="pill-stage"><button className="pill"><span className="pill-mark"><svg className="orb-mark" viewBox="0 0 24 24" fill="none"><path d="M4.5 19V6.2c0-.5.6-.7.9-.3L12 14.4l6.6-8.5c.3-.4.9-.2.9.3V19" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg></span><span className="pill-text"><b>AI News</b><span>{firstLine(NEWS)}</span></span><span className="pill-time">4m</span></button></div>;
+  return <div style={{ width: 380, height: 72 }} className="pill-stage"><button className="pill"><span className="pill-mark"><MavoMark className="orb-mark"/></span><span className="pill-text"><b>AI News</b><span>{firstLine(NEWS)}</span></span><span className="pill-time">4m</span></button></div>;
 }
 
 
@@ -314,15 +326,16 @@ function Widget() {
     { id: "1", crew_id: "a", crew_name: "Inbox Summary", message: "3 important mails: placement drive on Friday, a bill due, and a reply from Prof. Rao.", scheduled_for: soon(-95), kind: "crew_update" },
     { id: "2", crew_id: "d", crew_name: "Battery Watch", message: "Battery fell 18% in an hour while idle.", scheduled_for: soon(-240), kind: "crew_update" },
   ] as unknown as Reminder[];
-  const orb = (state = "running") => <div className="orb-foot"><span /><div className="orb-slot"><button className="status-orb" data-state={state}><svg className="orb-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 19V6.2c0-.5.6-.7.9-.3L12 14.4l6.6-8.5c.3-.4.9-.2.9.3V19" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg><span className="orb-dot" /></button></div></div>;
+  const orb = (state = "running") => <div className="orb-foot"><span /><div className="orb-slot"><button className="status-orb" data-state={state}><MavoMark className="orb-mark"/><span className="orb-dot" /></button></div></div>;
   const frame = (w: number, h: number, body: React.ReactNode, name: string, state = "running") => <div className={"widget-preview " + name} style={{ width: w, height: h, borderRadius: 4, background: "linear-gradient(160deg,#2b4f86,#122444 60%,#0b1427)" }}>
     <div className="orb-menu-stage" style={{ height: h }}>{body}{orb(state)}</div></div>;
   const noop = () => undefined;
   return <div style={{ display: "flex", gap: 32, alignItems: "flex-end" }}>
-    {frame(248, 336, <OrbMenu headline="Placements Job Watch is working" tone="busy" running={5} missed={2} pending={1} needs={[{ id: "d", name: "Battery Watch", reason: "Allow device metrics in Edit to monitor this computer." }]} onNeed={noop} muted={false} confirmQuit={false} onOpen={noop} onAgents={noop} onMissed={noop} onAttention={noop} onMute={noop} onUnmute={noop} onAskQuit={noop} onQuit={noop} />, "w-menu", "working")}
+    {frame(248, 336, <OrbMenu onNew={noop} headline="Placements Job Watch is working" tone="busy" running={5} missed={2} pending={1} needs={[{ id: "d", name: "Battery Watch", reason: "Allow device metrics in Edit to monitor this computer." }]} onNeed={noop} muted={false} confirmQuit={false} onOpen={noop} onAgents={noop} onMissed={noop} onAttention={noop} onMute={noop} onUnmute={noop} onAskQuit={noop} onQuit={noop} />, "w-menu", "working")}
     <div className="w-idle" style={{ width: 60, height: 60, display: "grid", placeItems: "center", background: "#1b3b6f" }}><button className="status-orb" data-state="working"><b style={{ color: "#f4f2ed" }}>M</b><span className="orb-dot" /></button></div>
     {frame(320, 400, <CrewQuickList initial={crews} onBack={noop} onOpen={noop} />, "w-agents")}
     {frame(320, 400, <MissedList items={missed} busy={false} error={null} onBack={noop} onClear={noop} onOpen={noop} />, "w-missed")}
+    {frame(380, 520, <QuickCreate onBack={noop} onOpen={noop} initial={{ lines: [{ who: "you", text: "tell me when iphone 17 gets cheap" }, { who: "mavo", text: "Should I alert you when the 256 GB iPhone 17 drops below ₹70,000?" }, { who: "you", text: "ok" }, { who: "mavo", text: "I've drafted a price watch for the 256 GB iPhone 17. It checks Indian stores every 6 hours." }], setup: { id: "x", name: "iPhone Price Watch", status: "draft", ready: true, questions: [], job: "Every 6 hours, I'll search Amazon.in, Flipkart and Croma for the 256 GB iPhone 17 and tell you when a listing is below ₹70,000.", reads: [], does: ["Search the web", "Open websites", "Read pages", "Send you alerts"] } }} />, "w-create")}
     {frame(248, 336, <OrbMenu headline="Muted · 14:02" tone="warn" running={5} missed={0} pending={0} onNeed={noop} muted confirmQuit onOpen={noop} onAgents={noop} onMissed={noop} onAttention={noop} onMute={noop} onUnmute={noop} onAskQuit={noop} onQuit={noop} />, "w-muted")}
   </div>;
 }
@@ -582,6 +595,7 @@ function Preview() {
       {view === "mailreport" && <MailReport />}
       {view === "telegram" && <TelegramView />}
       {view === "orbs" && <OrbsView />}
+      {view === "library" && <LibraryPage />}
       {view === "tgrow" && <TelegramRowView />}
       {view === "celebrate" && <div className="surface setup" style={{ width: 680 }}><Celebration seed="inbox" name="Priority Inbox Watch" passed /></div>}
     </div>

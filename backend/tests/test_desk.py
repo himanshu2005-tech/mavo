@@ -142,9 +142,13 @@ class Desk:
             session.commit()
             self.crew_id = crew.id
 
-    def run(self, brain) -> str:
+    def run(self, brain, *, direct=None, adaptive=False) -> str:
         self.brain = brain
         plan = TaskPlan.model_validate(desk_plan(self.sources, self.settings, "Book meetings."))
+        if direct:
+            plan.trigger_context["user_request"] = {"id": "fixture-direct", "text": direct}
+        if adaptive:
+            plan.trigger_context["adaptive"] = True
         run_id = str(uuid4())
         runner = self.runtime.task_runner
 
@@ -379,7 +383,9 @@ def test_it_works_for_other_crews_too_tasks_from_mail(client, auth, monkeypatch)
     assert desk.made == [("tasks.create", {"title": "Send the report"})]
 
 
-def test_a_confused_agent_ends_in_needs_you_never_in_a_guess(client, auth, monkeypatch):
+def test_a_confused_agent_stops_without_a_guess_or_an_unanswerable_question(
+    client, auth, monkeypatch
+):
     desk = Desk(client, auth, monkeypatch, ["calendar.create", "gmail.send"])
     desk.mails = [mail(1, "Asha <asha@example.com>", "Sync", "Meet?")]
     desk.brain = None
@@ -388,7 +394,10 @@ def test_a_confused_agent_ends_in_needs_you_never_in_a_guess(client, auth, monke
         return "not a tool call"
 
     result = desk.run(nonsense)
-    assert desk.made == [] and "Needs you" in result and "could not finish" in result
+    assert desk.made == [] and "invalid response three times" in result
+    assert len(desk.prompts) == 3
+    assert not desk.memory().get("desk_asks")
+    assert "m1" not in desk.memory().get("desk_handled", [])
 
 
 def test_times_a_message_names_are_read_as_clock_times():

@@ -34,6 +34,13 @@ TAGS it may use:
 STEPS (each has a unique short "id"):
 - read: {{"id", "kind": "read", "source": a READ tag, "new_only": true for a stream where only
   new items matter (mail); a calendar is read whole}}
+  Google reads can set params.filters for on/from_day/to_day (inclusive local days), timezone,
+  or after/before aware timestamps. Gmail supports query/from_address/to_address/subject,
+  day=today/yesterday/tomorrow and last_hours (mail/calendar only) make relative windows
+  refresh on each run instead of freezing the creation date.
+  unread/has_attachment/label_ids; calendar supports calendar_id/query; tasks supports
+  list_id/status/updated_since. Search requires the relevant granted read access, and Gmail
+  search also requires email contents consent. limit is at most 20; page_token continues a page.
 - think: {{"id", "kind": "helper", "role": a THINK tag, "title", "instructions": exactly what to
   decide or write and how to handle each case, "uses": [ids it reads], "returns": CONTRACT}}
   CONTRACT: {{"list": true, "fields": {{name: type}}, "required": [names]}}. Types: "text",
@@ -719,9 +726,14 @@ def wants_workflow(runtime, crew) -> bool:
     from mavo.recipes import changes_anything
 
     plan = crew.configuration_plan or {}
+    composition = composition_of(plan) or {}
     return bool(
         getattr(runtime, "recipes", False)
         and composition_of(plan)
+        and not any(a.get("planning_mode") == "adaptive" for a in composition.get("agents", []))
+        # A team runs as its team (recipes.eligible): a path written for it would be shown on
+        # its card and never run. A day planner showed a meeting-booking path; its team ran.
+        and len(composition.get("agents") or []) <= 1
         and changes_anything({**plan, "composition": composition_of(plan)})
         and crew.trigger_type != "daily"
         and crew.template_id != "computer"
@@ -908,7 +920,14 @@ def core_chat(runtime):
             except CoordinatorUnavailable as exc:
                 if (exc.problem or {}).get("code") != "core_not_configured":
                     raise
-        route = runtime.task_runner.models()[0]
+        # The model chosen for Mavo Core writes it; without one, the person's first model.
+        route = None
+        planner = getattr(runtime, "planner", None)
+        if planner is not None:
+            with runtime.factory() as session:
+                route = planner.own_route(session)
+        if route is None:
+            route = runtime.task_runner.models()[0]
         messages = workflow_messages(WorkflowRequest.model_validate(request))
         return await runtime.router.chat(
             route.provider, route.model, messages[1:], messages[0]["content"], route.credential_id
@@ -945,6 +964,7 @@ async def setup_test(runtime, crew_id) -> dict:
             else None
         )
         tests = current.get("workflow_tests") if written else None
+        level = current.get("test_level") or "standard"  # shown while it tests
     started = utcnow().isoformat()
     if written is None or is_desk(written):
         # The guarded agent: no program was generated for this crew, so there is none to
@@ -980,7 +1000,15 @@ async def setup_test(runtime, crew_id) -> dict:
         )
         return record
     chat = limited(core_chat(runtime), CORE_CALLS)
-    save({"status": "running", "phase": "writing", "started_at": started, "kind": "workflow"})
+    save(
+        {
+            "status": "running",
+            "phase": "writing",
+            "started_at": started,
+            "kind": "workflow",
+            "level": level,
+        }
+    )
     try:
         # The path the person was shown, when it is still the one for this draft.
         plan, tests = (
@@ -995,7 +1023,13 @@ async def setup_test(runtime, crew_id) -> dict:
     # The path is shown as soon as it is written, while its tests run, and stays when one
     # fails: the person sees what was tried, not only that it did not pass.
     save(
-        {"status": "running", "phase": "testing", "started_at": started, "kind": "workflow"},
+        {
+            "status": "running",
+            "phase": "testing",
+            "started_at": started,
+            "kind": "workflow",
+            "level": level,
+        },
         workflow_draft=plan.model_dump(mode="json"),
         workflow_tests=tests,
         workflow_basis=written_for,
@@ -1013,6 +1047,7 @@ async def setup_test(runtime, crew_id) -> dict:
                 "phase": "testing",
                 "started_at": started,
                 "kind": "workflow",
+                "level": level,
                 "done": done,
                 "total": total,
                 **({"round": fix_round, "rounds": rounds} if fix_round else {}),
@@ -1031,6 +1066,7 @@ async def setup_test(runtime, crew_id) -> dict:
                 "phase": "fixing",
                 "started_at": started,
                 "kind": "workflow",
+                "level": level,
                 "round": fix_round,
                 "rounds": rounds,
                 "failed": len(failed),
@@ -1043,7 +1079,13 @@ async def setup_test(runtime, crew_id) -> dict:
             logger.warning("Workflow for %s not fixed: %s", crew_id, exc)
             break
         save(
-            {"status": "running", "phase": "testing", "started_at": started, "kind": "workflow"},
+            {
+                "status": "running",
+                "phase": "testing",
+                "started_at": started,
+                "kind": "workflow",
+                "level": level,
+            },
             workflow_draft=plan.model_dump(mode="json"),
             workflow_tests=tests,
             workflow_basis=written_for,
@@ -1057,6 +1099,7 @@ async def setup_test(runtime, crew_id) -> dict:
     record = {
         "status": "passed" if not failed else "partial" if mostly else "failed",
         "kind": "workflow",
+        "level": level,
         "tests": results,
         "fixed_rounds": fix_round,
         "passed_count": passed,

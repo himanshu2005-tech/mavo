@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
+import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -12,6 +15,8 @@ from mavo.credentials import CredentialStore
 from mavo.ollama import OllamaClient, OllamaUnavailable
 from mavo.runtime_activity import ActivityFeed
 from mavo.schemas import ModelInfo, ProviderId, ProviderStatus
+
+logger = logging.getLogger(__name__)
 
 
 class ModelProviderError(RuntimeError):
@@ -41,6 +46,12 @@ def reply_seconds() -> float:
     return 300.0 if LONG_REPLY.get() else 120.0
 
 
+# A provider's answer that its account has run out of credit (AIRouter: 402, "Insufficient
+# credits"); such a model is set aside for SPENT_FOR seconds while another can do the work.
+OUT_OF_CREDIT = re.compile(r"\(402\)|insufficient credit|out of credit|credit balance is too low", re.I)
+SPENT_FOR = 1800.0
+
+
 @dataclass(frozen=True)
 class ProviderDefinition:
     id: ProviderId
@@ -48,12 +59,37 @@ class ProviderDefinition:
     base_url: str
 
 
+def airouter_url() -> str:
+    """AIRouter's address. For testing only, MAVO_AIROUTER_URL points it at the AIRouter stand-in
+    on this computer (scripts/airouter-standin.py: answered by Claude, so tests spend no AIRouter
+    credit). Only an address on this computer is taken; anything else is ignored."""
+    import os
+
+    url = os.environ.get("MAVO_AIROUTER_URL", "").strip().rstrip("/")
+    if re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d{2,5}(?:/[\w/-]*)?", url):
+        logging.getLogger(__name__).warning("Test mode: AIRouter calls go to the stand-in at %s", url)
+        return url
+    return "https://api.airouter.in/v1"
+
+
 PROVIDERS: dict[ProviderId, ProviderDefinition] = {
     "openai": ProviderDefinition("openai", "OpenAI", "https://api.openai.com/v1"),
     "anthropic": ProviderDefinition("anthropic", "Anthropic", "https://api.anthropic.com/v1"),
     "openrouter": ProviderDefinition("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
-    "airouter": ProviderDefinition("airouter", "AIRouter", "https://api.airouter.in/v1"),
+    "airouter": ProviderDefinition("airouter", "AIRouter", airouter_url()),
 }
+
+
+def provider_error(data: object, name: str, credential: str) -> None:
+    """An error the provider sent in place of a reply (a 200 with {"error": ...}, or inside a
+    stream when credits run out mid-reply), raised in its own words: it was read as "returned
+    no text", which said nothing of why."""
+    error = data.get("error") if isinstance(data, dict) else None
+    if not error:
+        return
+    message = error.get("message") if isinstance(error, dict) else error
+    said = str(message or "an error").replace(credential, "[redacted]")[:300]
+    raise ModelProviderError(f"{name} could not answer: {said}")
 
 
 class ModelRouter:
@@ -72,6 +108,7 @@ class ModelRouter:
         self.activity = ActivityFeed()
         self.slots = asyncio.Semaphore(max(1, min(16, max_concurrent_calls)))
         self.max_output_tokens = max(256, min(16000, max_output_tokens))
+        self.spent: dict[str, float] = {}
 
     async def statuses(self, defaults: dict[str, str]) -> list[ProviderStatus]:
         ollama_status = await self.ollama.status()
@@ -130,8 +167,18 @@ class ModelRouter:
             try:
                 with self.activity.model_call(provider, model, credential_id):
                     return await self._chat(provider, model, messages, system, credential_id)
+            except ModelProviderError as exc:
+                if OUT_OF_CREDIT.search(str(exc)):
+                    self.spent[credential_id or provider] = time.monotonic()
+                raise
             finally:
                 OUTPUT_CEILING.reset(token)
+
+    def out_of_credit(self, provider: str, credential_id: str | None) -> bool:
+        """This model's account said it is out of credit in the last half hour: work is given
+        to another model meanwhile (planner.working_routes), and tried here again after."""
+        at = self.spent.get(credential_id or provider)
+        return at is not None and time.monotonic() - at < SPENT_FOR
 
     async def _chat(
         self,
@@ -160,6 +207,164 @@ class ModelRouter:
             return await self._compatible_chat(provider, credential, model, messages, system)
         except (AttributeError, IndexError, TypeError) as exc:
             raise ModelProviderError(f"{PROVIDERS[provider].name} returned invalid data") from exc
+
+    async def can_see(
+        self, provider: ProviderId, model: str, credential_id: str | None = None
+    ) -> bool:
+        """Does this model take pictures? From the provider's own model list (AIRouter tags a
+        model "vision", OpenRouter lists "image" among its inputs), asked once a day. OpenAI and
+        Anthropic chat models all do; a local Ollama model is not sent pictures."""
+        if provider in {"openai", "anthropic"}:
+            return True
+        if provider not in {"airouter", "openrouter"}:
+            return False
+        import time
+
+        cache = self.__dict__.setdefault("_sight", {})
+        held = cache.get(provider)
+        if not held or time.monotonic() - held[0] > 86400:
+            credential = self.credentials.get(credential_id or provider)
+            if not credential:
+                return False
+            try:
+                async with httpx.AsyncClient(
+                    base_url=PROVIDERS[provider].base_url,
+                    headers=self._headers(provider, credential),
+                    timeout=10.0,
+                    transport=self.transport,
+                ) as client:
+                    response = await client.get("/models")
+                    response.raise_for_status()
+                    items = response.json().get("data", [])
+            except (httpx.HTTPError, ValueError, AttributeError):
+                # Unreachable: no, and asked again in five minutes, not on every read.
+                cache[provider] = (time.monotonic() - 86400 + 300, set())
+                return False
+            seeing = {
+                item["id"]
+                for item in items
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and (
+                    "vision" in (item.get("tags") or [])
+                    or "image" in ((item.get("architecture") or {}).get("input_modalities") or [])
+                )
+            }
+            held = cache[provider] = (time.monotonic(), seeing)
+        return model in held[1]
+
+    async def see(
+        self,
+        provider: ProviderId,
+        model: str,
+        picture: bytes,
+        question: str,
+        system: str,
+        credential_id: str | None = None,
+    ) -> str:
+        """One picture (a JPEG) and one question, one short answer in words. The conversation
+        that asked stays text: the picture is sent once, here, and never again."""
+        import base64
+
+        data = base64.b64encode(picture).decode("ascii")
+        async with self.slots:
+            if guard := BEFORE_DISPATCH.get():
+                guard()
+            credential = self.credentials.get(credential_id or provider)
+            if provider == "ollama" or not credential:
+                raise ModelProviderError("This agent's model cannot be sent pictures")
+            name = PROVIDERS[provider].name
+            with self.activity.model_call(provider, model, credential_id):
+                try:
+                    if provider == "openai":
+                        reply = await self._post(
+                            "openai",
+                            credential,
+                            "/responses",
+                            {
+                                "model": model,
+                                "instructions": system,
+                                "store": False,
+                                "max_output_tokens": 1500,
+                                "input": [
+                                    {
+                                        "role": "user",
+                                        "content": [
+                                            {"type": "input_text", "text": question},
+                                            {
+                                                "type": "input_image",
+                                                "image_url": f"data:image/jpeg;base64,{data}",
+                                            },
+                                        ],
+                                    }
+                                ],
+                            },
+                        )
+                        text = "".join(
+                            c.get("text", "")
+                            for o in reply.get("output", [])
+                            if isinstance(o, dict) and o.get("type") == "message"
+                            for c in o.get("content", [])
+                            if isinstance(c, dict) and c.get("type") == "output_text"
+                        )
+                    elif provider == "anthropic":
+                        reply = await self._post(
+                            "anthropic",
+                            credential,
+                            "/messages",
+                            {
+                                "model": model,
+                                "system": system,
+                                "max_tokens": 1500,
+                                "messages": [
+                                    {
+                                        "role": "user",
+                                        "content": [
+                                            {
+                                                "type": "image",
+                                                "source": {
+                                                    "type": "base64",
+                                                    "media_type": "image/jpeg",
+                                                    "data": data,
+                                                },
+                                            },
+                                            {"type": "text", "text": question},
+                                        ],
+                                    }
+                                ],
+                            },
+                        )
+                        text = "".join(
+                            i.get("text", "")
+                            for i in reply.get("content", [])
+                            if isinstance(i, dict) and i.get("type") == "text"
+                        )
+                    else:
+                        payload = {
+                            "model": model,
+                            "max_tokens": 1500,
+                            "reasoning": {"effort": "low"},
+                            "messages": [
+                                {"role": "system", "content": system},
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {"type": "text", "text": question},
+                                        {
+                                            "type": "image_url",
+                                            "image_url": {"url": f"data:image/jpeg;base64,{data}"},
+                                        },
+                                    ],
+                                },
+                            ],
+                        }
+                        reply = await self._post(provider, credential, "/chat/completions", payload)
+                        provider_error(reply, name, credential)
+                        choices = reply.get("choices") or [{}]
+                        text = (choices[0].get("message") or {}).get("content") or ""
+                except (AttributeError, IndexError, TypeError) as exc:
+                    raise ModelProviderError(f"{name} returned invalid data") from exc
+            return self._require_text(text, name)
 
     async def _cloud_models(self, provider: ProviderId, credential: str) -> list[ModelInfo]:
         definition = PROVIDERS[provider]
@@ -251,6 +456,15 @@ class ModelRouter:
             payload["reasoning"] = {"effort": "low"}
         try:
             text = await self._compatible_reply(provider, credential, payload)
+            if text is not None and not str(text).strip():
+                # A blank reply with no thinking either: a provider hiccup. Once more before
+                # it fails a step ("AIRouter returned no text" stopped a whole build).
+                text = await self._compatible_reply(provider, credential, payload)
+                if text is not None and not str(text).strip():
+                    raise ModelProviderError(
+                        f"{PROVIDERS[provider].name} sent an empty reply twice. Try again; if it "
+                        f"keeps happening, check your {PROVIDERS[provider].name} balance."
+                    )
         except ReplyCutOff:
             text = None  # retried below with the room of a long reply
         if text is None:
@@ -317,7 +531,18 @@ class ModelRouter:
         if emit and WORKER_SCHEMA.get() is None:
             return await self._compatible_stream(provider, credential, payload, emit)
         data = await self._post(provider, credential, "/chat/completions", payload)
+        provider_error(data, PROVIDERS[provider].name, credential)
         choices = data.get("choices", [])
+        if choices and str(choices[0].get("finish_reason") or "").replace("_", "-") == (
+            "content-filter"
+        ):
+            # The provider's own filter stopped the reply part-way: on AIRouter, Claude Haiku's
+            # was cut in the middle of plain CSS, again and again, so asking again only spends.
+            raise ModelProviderError(
+                f"{PROVIDERS[provider].name}'s content filter stopped {payload.get('model')} "
+                "part-way through its answer (a false alarm on ordinary work). Choose another "
+                "model for this in Settings, Models, then press Try again."
+            )
         if (
             WORKER_SCHEMA.get() is not None
             and choices
@@ -329,6 +554,16 @@ class ModelRouter:
             )
         message = choices[0].get("message", {}) if choices else {}
         text = message.get("content") or ""
+        if not str(text).strip():
+            # What came back instead of words, so an empty reply can be explained afterwards
+            # (one stopped a build, and nothing said why). Never the text or the key.
+            logger.warning(
+                "Empty reply from %s: finish=%s fields=%s usage=%s",
+                PROVIDERS[provider].name,
+                choices[0].get("finish_reason") if choices else "no choices",
+                sorted(message) if isinstance(message, dict) else type(message).__name__,
+                data.get("usage"),
+            )
         if not str(text).strip() and (message.get("reasoning") or message.get("reasoning_content")):
             return None
         return text
@@ -360,8 +595,13 @@ class ModelRouter:
                         if data == "[DONE]":
                             break
                         try:
-                            choice = (json.loads(data).get("choices") or [{}])[0]
-                        except (ValueError, AttributeError, IndexError):
+                            chunk = json.loads(data)
+                        except ValueError:
+                            continue
+                        provider_error(chunk, definition.name, credential)
+                        try:
+                            choice = (chunk.get("choices") or [{}])[0]
+                        except (AttributeError, IndexError):
                             continue
                         delta = choice.get("delta") or {}
                         thought |= bool(delta.get("reasoning") or delta.get("reasoning_content"))

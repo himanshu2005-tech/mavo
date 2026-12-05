@@ -1,0 +1,84 @@
+/* Mavo / quiet menus. Text-first, nearly square; shared by selects and popovers. */
+:root {
+  --mavo-menu-surface: var(--glass-float, var(--surface));
+  --mavo-menu-ink: var(--text);
+  --mavo-menu-accent: var(--brand-purple,#a69dc4);
+  --mavo-menu-focus: color-mix(in srgb,var(--mavo-menu-accent) 18%,transparent);
+  --mavo-menu-rim: color-mix(in srgb,var(--text) 12%,transparent);
+  --mavo-menu-shadow: inset 0 1px 0 var(--glass-top,transparent),0 18px 44px -16px rgb(0 0 0 / .55);
+  --mavo-menu-curve: 4px;
+}
+:root[data-theme=light] { --mavo-menu-accent:#6f5d9a; }
+
+/* The control remains a real select: labels, validation, form data and change handlers
+   are unchanged. Older WebView versions keep their OS picker as a fallback. */
+:root select:not([multiple]):not([size]) {
+  min-inline-size:0; max-inline-size:100%; min-block-size:32px;
+  border-radius:4px; color:var(--mavo-menu-ink); cursor:pointer;
+  background-color:var(--glass-input,var(--surface));
+  box-shadow:inset 0 1px 0 var(--glass-top,transparent),inset 0 0 0 1px var(--mavo-menu-rim);
+  transition:background-color .16s ease,box-shadow .16s ease;
+}
+:root select:not([multiple]):not([size]):focus-visible { outline:2px solid var(--mavo-menu-accent); outline-offset:3px; }
+:root select:not([multiple]):not([size]):disabled { cursor:not-allowed; opacity:.45; }
+
+@supports (appearance:base-select) {
+  :root select:not([multiple]):not([size]),
+  :root select:not([multiple]):not([size])::picker(select) { appearance:base-select; }
+  :root select:not([multiple]):not([size]) { background-image:none; padding-inline:12px; gap:0; align-items:center; }
+  :root select:not([multiple]):not([size])::picker-icon { display:none; }
+  :root select:not([multiple]):not([size])::picker(select) {
+    margin-block:6px; padding:6px; border:1px solid var(--mavo-menu-rim);
+    border-radius:var(--mavo-menu-curve); background:var(--mavo-menu-surface); color:var(--mavo-menu-ink);
+    box-shadow:var(--mavo-menu-shadow); backdrop-filter:blur(18px) saturate(1.08);
+    max-inline-size:calc(100dvw - 24px); max-block-size:min(340px,55dvh);
+    overflow-y:auto; overflow-x:clip; overscroll-behavior:contain;
+    font-family:inherit; font-size:13px; line-height:1.5; scrollbar-width:thin;
+    opacity:0; translate:0 -4px; pointer-events:none;
+    transition:opacity .16s ease,translate .16s ease,display .16s allow-discrete,overlay .16s allow-discrete;
+  }
+  :root select:not([multiple]):not([size]):open::picker(select) { opacity:1; translate:0 0; pointer-events:auto; }
+  @starting-style { :root select:not([multiple]):not([size]):open::picker(select) { opacity:0; translate:0 -4px; } }
+  :root select:not([multiple]):not([size]) option {
+    display:flex; align-items:center; gap:12px; min-block-size:36px; padding:8px 11px;
+    border:0; border-radius:2px; color:var(--mavo-menu-ink); background:transparent;
+    white-space:normal; overflow-wrap:anywhere; cursor:pointer;
+  }
+  :root select:not([multiple]):not([size]) option:checked { background:var(--mavo-menu-focus); font-weight:550; }
+  :root select:not([multiple]):not([size]) option:is(:hover,:focus-visible) { background:var(--fill-hover); outline:0; }
+  :root select:not([multiple]):not([size]) option:checked:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--mavo-menu-accent) 25%,var(--surface)); }
+  :root select:not([multiple]):not([size]) option:disabled { opacity:.4; cursor:not-allowed; }
+  :root select:not([multiple]):not([size]) option::checkmark { display:none; }
+  :root select:not([multiple]):not([size]) optgroup { padding:4px; font-size:11px; color:var(--muted); }
+}
+
+/* Same menu material, with each menu keeping its own layout and interaction model. */
+:root :is(.chat-history-pop,.mention-menu,.mavo-options) {
+  border-radius:var(--mavo-menu-curve); background:var(--mavo-menu-surface);
+  color:var(--mavo-menu-ink); box-shadow:var(--mavo-menu-shadow);
+  backdrop-filter:blur(18px) saturate(1.08);
+}
+:root .chat-history-pop .chat-history { background:transparent; }
+:root :is(.chat-history-pop .chat-history-row,.chat-history-pop .chat-history-new,.chat-history-pop .chat-history-tools button,.mention-menu [role=option],.mavo-option) { border-radius:2px; }
+:root :is(.chat-history-row[data-active=true],.mention-menu [aria-selected=true],.mavo-option[aria-selected=true]) { background:var(--mavo-menu-focus); }
+.mavo-model-input { position:relative; display:block; min-width:0; }
+.mavo-model-input > input { padding-inline-end:68px; }
+.mavo-model-toggle { position:absolute; inset-inline-end:5px; top:50%; translate:0 -50%; display:grid; place-items:center; min-width:54px; height:30px; padding-inline:6px; border-radius:2px; background:transparent; color:var(--muted); font-size:11px; }
+.mavo-model-toggle:disabled { opacity:.4; cursor:not-allowed; }
+.mavo-options { position:fixed; z-index:1000; box-sizing:border-box; padding:6px; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; border:1px solid var(--mavo-menu-rim); font-size:13px; animation:mavo-options-in .16s ease-out; scrollbar-width:thin; }
+.mavo-option { display:flex; align-items:center; gap:12px; width:100%; min-width:0; min-height:36px; padding:8px 11px; border-radius:2px; background:transparent; text-align:start; font:inherit; color:inherit; }
+.mavo-option > span { min-width:0; overflow-wrap:anywhere; }
+.mavo-option:hover,.mavo-option[data-active=true] { background:var(--fill-hover); }
+.mavo-option[aria-selected=true] { font-weight:550; }
+.mavo-options-note { padding:10px 11px; font-size:12px; line-height:1.6; color:var(--muted); }
+@keyframes mavo-options-in { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:translateY(0); } }
+:root[data-material=solid] :is(.chat-history-pop,.mention-menu,.mavo-options),
+:root[data-material=solid] select:not([multiple]):not([size])::picker(select) { background:var(--surface); backdrop-filter:none; }
+:root[data-motion=off] select:not([multiple]):not([size]),:root[data-motion=off] select:not([multiple]):not([size])::picker-icon,:root[data-motion=off] select:not([multiple]):not([size])::picker(select),:root[data-motion=off] .mavo-options { transition:none; animation:none; }
+@media(prefers-reduced-motion:reduce) { :root select:not([multiple]):not([size]),:root select:not([multiple]):not([size])::picker-icon,:root select:not([multiple]):not([size])::picker(select),:root .mavo-options { transition:none; animation:none; } }
+@media(prefers-reduced-transparency:reduce) { :root :is(.chat-history-pop,.mention-menu,.mavo-options),:root select:not([multiple]):not([size])::picker(select) { background:var(--surface); backdrop-filter:none; } }
+@media(forced-colors:active) {
+  :root select:not([multiple]):not([size]),:root select:not([multiple]):not([size])::picker(select),:root :is(.chat-history-pop,.mention-menu,.mavo-options) { background:Canvas; color:CanvasText; border:1px solid ButtonText; box-shadow:none; backdrop-filter:none; }
+  :root select:not([multiple]):not([size]) option:checked,:root .mavo-option[aria-selected=true] { background:Highlight; color:HighlightText; }
+  :root select:not([multiple]):not([size]) option::checkmark,.mavo-option[aria-selected=true]::after { background:HighlightText; }
+}

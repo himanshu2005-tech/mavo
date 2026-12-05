@@ -3,6 +3,7 @@
 "set all actions" control, and the Crew that ties them together."""
 
 import asyncio
+import json
 import subprocess
 import sys
 import time
@@ -787,7 +788,7 @@ def test_a_crew_builds_waits_for_approval_and_continues_with_the_result(planning
     chat = run_work(
         runtime, crew["id"], checkpoint("Built and ran it.", state="wait_for_next_review")
     )
-    prompt = chat.await_args_list[0].args[2][0]["content"]
+    prompt = json.loads(chat.await_args_list[0].args[2][0]["content"])["text"]
     assert "hello from drone" in prompt and '"project.run"' in prompt
 
 
@@ -811,7 +812,9 @@ def test_a_script_the_person_denies_is_reported_back_to_the_crew(planning, tmp_p
     chat = run_work(
         runtime, crew["id"], checkpoint("Understood, not running it.", state="wait_for_next_review")
     )
-    assert '"status": "rejected"' in chat.await_args_list[0].args[2][0]["content"]
+    assert (
+        '"status": "rejected"' in json.loads(chat.await_args_list[0].args[2][0]["content"])["text"]
+    )
     assert not (tmp_path / "drone" / "result.txt").exists()
 
 

@@ -90,9 +90,17 @@ def create_due_reminders(session: Session, now: datetime | None = None) -> list[
         )
     ).all()
     today = local_now.date().isoformat()
+    from mavo.crew_workers import ends_on, finish_crew
+
     for crew in crews:
+        until = ends_on(crew)
+        if until and local_now.date() > until:
+            # A one-time reminder (or one with an end date) is over: it stops, marked done.
+            finish_crew(session, crew, f"Its last reminder was on {until:%d %b %Y}.")
+            session.commit()
+            continue
         for rule in rules_for(crew):
-            if not rule.enabled or local_now.weekday() not in rule.weekdays:
+            if not rule.enabled or not rule.fires_on(local_now.date()):
                 continue
             hour, minute = (int(part) for part in rule.time.split(":"))
             scheduled_local = datetime.combine(
@@ -137,12 +145,12 @@ def create_due_reminders(session: Session, now: datetime | None = None) -> list[
                 CrewInstance.is_running.is_(True),
                 or_(
                     CrewInstance.trigger_type == "daily",
-                    ReminderEvent.kind.in_(["crew_update", "approval", "question"]),
+                    ReminderEvent.kind.in_(["crew_update", "approval", "question", "permission"]),
                 ),
                 # Crew results remain available after midnight/restart in Missed.
                 # Daily time reminders keep their same-day delivery semantics.
                 or_(
-                    ReminderEvent.kind.in_(["crew_update", "approval", "question"]),
+                    ReminderEvent.kind.in_(["crew_update", "approval", "question", "permission"]),
                     ReminderEvent.local_date == local_now.date().isoformat(),
                 ),
                 ReminderEvent.scheduled_for <= local_now.astimezone(UTC),
@@ -155,7 +163,11 @@ def create_due_reminders(session: Session, now: datetime | None = None) -> list[
         crew = session.get(CrewInstance, event.crew_id)
         # A change waiting for the person's OK ("approval") always reaches them: without it,
         # the crew waits and they never know. Routine updates follow their alert setting.
-        if event.kind == "crew_update" and "notifications:show" not in crew.permissions:
+        if crew is None or from_removed_agent(session, event):
+            # Its agent was deleted: nothing of it pops up. (A missing agent here once failed
+            # the whole check, so no alert reached the desktop at all.)
+            event.status = "cancelled"
+        elif event.kind == "crew_update" and "notifications:show" not in crew.permissions:
             event.status = "cancelled"
         else:
             result.append(event)
@@ -191,18 +203,45 @@ def approval_alert(session: Session, crew: CrewInstance, action_id: str, message
     return True
 
 
+def lock_question_owner(session: Session, crew_id: str) -> CrewInstance | None:
+    """Serialize updates to a Crew's bounded question map before reading it.
+
+    A no-op row update takes a write lock on SQLite and a row lock on other
+    SQLAlchemy databases, without changing the Crew's configuration/generation.
+    Callers commit the question and its alert in the same transaction.
+    """
+    changed = session.execute(
+        update(CrewInstance)
+        .where(CrewInstance.id == crew_id)
+        .values(observation=CrewInstance.observation)
+        .execution_options(synchronize_session=False)
+    )
+    return session.get(CrewInstance, crew_id, populate_existing=True) if changed.rowcount else None
+
+
 def answer_question(session, reminder_id: str, answer: str) -> tuple[int, str] | None:
     """The person answers an agent's question (from its desktop alert, or from Telegram): the
     agent carries that item on with the answer. Returns (status, why) when it cannot."""
+    answer = answer.strip()
+    if not answer or len(answer) > 1000:
+        return 422, "Please provide an answer between 1 and 1000 characters"
     reminder = session.get(ReminderEvent, reminder_id)
     if reminder is None or reminder.kind != "question":
         return 404, "Question not found"
-    crew = session.get(CrewInstance, reminder.crew_id)
-    observation = dict((crew.observation if crew else None) or {})
+    crew = lock_question_owner(session, reminder.crew_id)
+    if crew is None:
+        return 404, "This Crew no longer exists"
+    session.refresh(reminder)
+    observation = dict(crew.observation or {})
     asks = dict(observation.get("desk_asks") or {})
+    if crew.status != "active" or reminder.status == "cancelled":
+        return 409, "This question is no longer active"
     if reminder.id not in asks or asks[reminder.id].get("answer"):
         return 409, "Already answered"
-    asks[reminder.id] = {**asks[reminder.id], "answer": answer.strip()}
+    pending = asks[reminder.id]
+    if pending.get("generation", crew.runtime_generation) != crew.runtime_generation:
+        return 409, "This question belongs to an earlier Crew run"
+    asks[reminder.id] = {**pending, "answer": answer}
     crew.observation = {**observation, "desk_asks": asks, "question": None}
     reminder.status = "dismissed"
     reminder.dismissed_at = utcnow()
@@ -211,3 +250,44 @@ def answer_question(session, reminder_id: str, answer: str) -> tuple[int, str] |
         crew.next_run_at = utcnow()  # now, not at its next mail
     session.commit()
     return None
+
+
+def from_removed_agent(session, event) -> bool:
+    """An update whose agent the person deleted: not shown any more. A summary Mavo wrote of
+    held updates ("1 update from Hourly Email Summary") goes with the agent it summarised; Mavo's
+    own updates (a one-time task's result) stay."""
+    if event.crew_id and session.get(CrewInstance, event.crew_id) is None:
+        return True
+    key = event.deduplication_key or ""
+    if key.startswith("summary:"):
+        source = session.get(ReminderEvent, key.split(":", 2)[1])
+        if source is not None and source.crew_id:
+            agent = session.get(CrewInstance, source.crew_id)
+            return agent is None or agent.status == "deleted"
+        # Its source went with its agent: the agents its heading names (Mavo writes it as
+        # "N updates from A, B"), and none of them is one of the person's agents now.
+        heading = re.match(
+            r"\d+ updates? from (.+?)(?: and \d+ more)?\s*(?:\n|$)", event.message or ""
+        )
+        if heading:
+            named = {n.strip() for n in heading.group(1).split(",") if n.strip()}
+            alive = {
+                c.name for c in session.query(CrewInstance).filter(CrewInstance.status != "deleted")
+            }
+            return bool(named) and not (named & alive)
+    return False
+
+
+def plain_line(text: str, limit: int = 140) -> str:
+    """A report's opening, as one line of plain text for a list: no LaTeX or markdown marks."""
+    s = re.sub(r"\\(?:sub)*section\*?\{([^}]*)\}", r"\1: ", text or "")
+    s = re.sub(r"\\(?:textbf|textit|emph|texttt|underline)\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\href\{[^}]*\}\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\(?:begin|end)\{[^}]*\}|\\item\b|\\\\", " ", s)
+    s = re.sub(r"\\([$%&#_{}])", r"\1", s)
+    from mavo.report_style import without_layout
+
+    s = without_layout(s)  # \hfill and any other command: never shown by name
+    s = re.sub(r"[*_`#>]+", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" :")
+    return s[:limit]

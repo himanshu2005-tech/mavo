@@ -235,7 +235,7 @@ def test_the_app_sees_each_open_question_and_it_goes_once_answered(client, auth,
 
 
 def test_what_you_tell_it_in_its_room_shapes_every_run(client, auth, monkeypatch):
-    """"Only reply on weekdays" told in its room reached ordinary agents but never these: they
+    """ "Only reply on weekdays" told in its room reached ordinary agents but never these: they
     saw only the job they were made with."""
     desk = Desk(client, auth, monkeypatch, ["calendar.create", "gmail.send"])
     with desk.runtime.factory() as session:

@@ -100,7 +100,7 @@ export function TaskRunCard({ run, onDeleted, details = false }: { run: TaskRun;
   if (deleted) return null;
   return <section className={"task-card" + (details ? " task-details" : " surface")} aria-label={"Task: " + run.title} data-status={run.status}>
     {details ? <p className="text-xs text-zinc-500">{run.used_calls} of {run.budget_calls} model calls</p> : <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0"><h3 className="text-[15px] font-semibold tracking-[-0.01em]">{run.title}</h3><p className="mt-0.5 text-xs text-zinc-500">One-time task · {run.used_calls} of {run.budget_calls} model calls</p></div>
+      <div className="min-w-0"><span className="once-tag" title="Runs once for this request, then ends. It is not a standing agent.">One time</span><h3 className="text-[15px] font-semibold tracking-[-0.01em]">{run.title}</h3><p className="mt-0.5 text-xs text-zinc-500">{run.used_calls} of {run.budget_calls} model calls</p></div>
       <span className="chip" data-tone={run.status === "done" ? "on" : asking ? "limit" : run.status === "running" ? "info" : run.status === "needs_you" ? "limit" : "warn"}><i />{asking ? "Asks you" : WORD[run.status]}</span>
     </div>}
     {asking && asking.choices?.length ? <form className="grid gap-2" aria-label="Your call" onSubmit={e => { e.preventDefault(); void reply(); }}>

@@ -160,7 +160,7 @@ async def run_trial(runtime, session, crew_id, progress=None):
         }
     route = session.get(ModelRoute, crew.route_id) if crew.route_id else None
     if not route:
-        routes = runtime.planner.agent_routes(session)
+        routes = runtime.planner.working_routes(session)
         route = routes[0] if routes else None
     if not route:
         raise HTTPException(409, "Choose an agent connection first.")

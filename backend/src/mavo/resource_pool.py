@@ -369,7 +369,7 @@ def build_pool_api(runtime, weather, get_session):
     @router.get("/pool")
     def pool(session=Depends(get_session)):
         from mavo.playbooks import PLAYBOOKS
-        from mavo.resources.open_data import SOURCES
+        from mavo.resources.open_data import ENDPOINTS, SOURCES
 
         return {
             "resources": describe(session, runtime),
@@ -381,6 +381,7 @@ def build_pool_api(runtime, weather, get_session):
                     "gives": s.gives,
                     "sends": s.sends,
                     "home": s.home,
+                    "endpoints": ENDPOINTS.get(s.id, []),
                 }
                 for s in SOURCES.values()
             ],

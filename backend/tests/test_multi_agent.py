@@ -1404,7 +1404,7 @@ def test_actions_need_exactly_one_target_and_never_fill_passwords():
 
     click = DESKTOP_MODELS["browser.click"]
     assert click(ref="e12").ref == "e12" and click(selector="#go").selector == "#go"
-    for bad in ({}, {"ref": "e1", "selector": "#a"}, {"ref": "12"}, {"ref": "e99999"}):
+    for bad in ({}, {"ref": "e1", "selector": "#a"}, {"ref": "12"}, {"ref": "e9999999"}):
         with pytest.raises(ValidationError):
             click(**bad)
     assert DESKTOP_MODELS["browser.select"](ref="e3", option="50").option == "50"
@@ -1434,7 +1434,12 @@ def test_a_model_is_shown_the_compact_page_view_not_raw_json():
         },
     )
     memo = action_memo(item, 1000)
-    assert set(memo["result"]) == {"view"} and len(memo["result"]["view"]) == 1000
+    # The compact view only: never the raw page text or its 150 elements.
+    assert "text" not in memo["result"] and "elements" not in memo["result"]
+    assert len(memo["result"]["view"]) == 1000
+    # It is told the view was cut, so it reads on (scrolls) rather than trusting a partial page.
+    assert memo["result"]["view_truncated"] is True
+    assert memo["result"]["table_summaries"] == []  # no tables were read, so none are listed
     wall = SimpleNamespace(
         operation="browser.read",
         status="completed",

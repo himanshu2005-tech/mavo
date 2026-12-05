@@ -6,27 +6,13 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from mavo.action_registry import READ_ACTIONS as READ_ACTIONS
+from mavo.action_registry import get_action
 from mavo.connectors.catalog import action_grant, provider_for
 from mavo.database import CrewInstance, GoogleAccount, ModelRoute, WorkspaceSetting, utcnow
 from mavo.google_actions import MODELS
 
 PREVIEW_PROTOCOL = 2
-READ_ACTIONS = {
-    "browser.open",
-    "browser.read",
-    "browser.search",
-    "browser.navigate",
-    "browser.scroll",
-    "browser.wait",
-    "browser.close",
-    "windows.list",
-    "notes.find",
-    "notes.read",
-    "files.list",
-    "files.read",
-    "files.find",
-    "project.read",
-}
 # Every registered operation is covered. New effectful tools default to preview,
 # never execution; adding a tool cannot accidentally opt it into the read allowlist.
 PREVIEW_ACTIONS = set(MODELS) - READ_ACTIONS
@@ -219,7 +205,8 @@ def preview_action(engine, session, row):
     except (ValueError, OSError) as exc:
         raise ActionPolicyError(str(exc)) from None
     provider = provider_for(row.operation)
-    if provider != "local":
+    external = provider != "local" and get_action(row.operation).adapter != "runtime"
+    if external:
         if getattr(engine, "connectors", None):
             connected = engine.connectors.capability_available(row.operation)
         else:
@@ -230,10 +217,10 @@ def preview_action(engine, session, row):
             )
         if not connected:
             raise ActionPolicyError("Connect the account and grant access for " + row.operation)
+    from mavo.action_inputs import MAIL_VERBS
+
     existing = row.operation in {
-        "gmail.archive",
-        "gmail.mark_read",
-        "gmail.trash",
+        *(f"gmail.{verb}" for verb in MAIL_VERBS),
         "calendar.update",
         "calendar.delete",
         "tasks.update",
@@ -266,7 +253,7 @@ def preview_action(engine, session, row):
             "arguments",
             "current_access",
             "saved_scope",
-            *(["connected_account"] if provider != "local" else []),
+            *(["connected_account"] if external else []),
             *(["observed_target"] if existing else []),
         ],
         "not_verified": [

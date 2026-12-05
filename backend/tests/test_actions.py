@@ -58,9 +58,16 @@ def action_env(client, auth):
             return httpx.Response(412)
         if path.endswith("/messages/send"):
             return httpx.Response(200, json={"id": "sent-1"})
+        if path.endswith("/drafts"):
+            return httpx.Response(200, json={"id": "draft-1", "message": {"id": "draft-message-1"}})
         if "/messages/" in path:
+            added = (json.loads(request.content) if request.content else {}).get("addLabelIds")
             return httpx.Response(
-                200, json={"id": "mail-1", "labelIds": ["TRASH"] if path.endswith("/trash") else []}
+                200,
+                json={
+                    "id": "mail-1",
+                    "labelIds": ["TRASH"] if path.endswith("/trash") else added or [],
+                },
             )
         data = json.loads(request.content) if request.content else {}
         if request.method == "POST":
@@ -125,6 +132,20 @@ def test_allowed_send_runs_once_without_approval_and_records_actual_sender(actio
         ("gmail.archive", {"message_id": "mail-1"}),
         ("gmail.mark_read", {"message_id": "mail-1"}),
         ("gmail.trash", {"message_id": "mail-1"}),
+        ("gmail.mark_unread", {"message_id": "mail-1"}),
+        ("gmail.star", {"message_id": "mail-1"}),
+        ("gmail.unstar", {"message_id": "mail-1"}),
+        ("gmail.to_inbox", {"message_id": "mail-1"}),
+        (
+            "calendar.invite",
+            {
+                "summary": "Project planning",
+                "start": "2026-11-02T10:00:00+05:30",
+                "end": "2026-11-02T11:00:00+05:30",
+                "attendees": ["rahul@example.com"],
+                "meet": True,
+            },
+        ),
         (
             "calendar.create",
             {
@@ -171,6 +192,15 @@ def test_supported_actions_apply_and_verify(action_env, operation, arguments):
     assert len(state["writes"]) == 1
     if "etag" in arguments:
         assert state["writes"][0].headers["If-Match"] == arguments["etag"]
+    if operation == "calendar.invite":
+        sent = state["writes"][0]
+        assert sent.url.params["sendUpdates"] == "all"
+        assert sent.url.params["conferenceDataVersion"] == "1"
+        body = json.loads(sent.content)
+        assert body["attendees"] == [{"email": "rahul@example.com"}]
+        assert body["conferenceData"]["createRequest"]["conferenceSolutionKey"]["type"]
+    if operation == "gmail.star":
+        assert json.loads(state["writes"][0].content)["addLabelIds"] == ["STARRED"]
     if operation == "tasks.update" and "notes" not in arguments:
         assert "notes" not in json.loads(state["writes"][0].content)
 
@@ -298,3 +328,87 @@ def test_expired_execution_is_unknown_and_not_replayed(action_env):
     assert client.get("/api/v1/actions", headers=auth).json()[0]["status"] == "unknown"
     assert client.portal.call(engine.maybe_execute, queued["id"])["status"] == "unknown"
     assert not state["writes"]
+
+
+def test_an_email_carries_only_saved_files_and_says_what_it_attached(action_env, tmp_path):
+    """Attachments come from the person's saved files (Knowledge, Files), by name; anything
+    else refuses the send, so nothing goes out with a file missing."""
+    import mavo.knowledge_files as knowledge_files
+
+    client, auth, _, state = action_env
+    monkeypatch_active = knowledge_files.ACTIVE
+    knowledge_files.ACTIVE = tmp_path
+    try:
+        _attachments_case(action_env, client, auth, state, knowledge_files, tmp_path)
+    finally:
+        knowledge_files.ACTIVE = monkeypatch_active
+
+
+def _attachments_case(action_env, client, auth, state, knowledge_files, tmp_path):
+    knowledge_files.add(tmp_path, "Resume.pdf", b"%PDF-1.4 my resume")
+    sent = propose(
+        action_env,
+        "gmail.send",
+        {
+            "to": "recipient@example.com",
+            "subject": "My resume",
+            "body": "Attached.",
+            "attachments": ["Resume.pdf"],
+        },
+    )
+    rows = {a["id"]: a for a in client.get("/api/v1/actions", headers=auth).json()}
+    assert rows[sent]["status"] == "completed", rows[sent]
+    assert "attached: Resume.pdf" in rows[sent]["target_summary"]
+    raw = json.loads(state["writes"][-1].content)["raw"]
+    message = message_from_bytes(base64.urlsafe_b64decode(raw))
+    files = [
+        (p.get_filename(), p.get_payload(decode=True)) for p in message.walk() if p.get_filename()
+    ]
+    assert files == [("Resume.pdf", b"%PDF-1.4 my resume")]
+
+    writes = len(state["writes"])
+    missing = propose(
+        action_env,
+        "gmail.send",
+        {
+            "to": "recipient@example.com",
+            "subject": "Cover letter",
+            "body": "Attached.",
+            "attachments": ["Cover letter.pdf"],
+        },
+    )
+    rows = {a["id"]: a for a in client.get("/api/v1/actions", headers=auth).json()}
+    assert rows[missing]["status"] == "failed"
+    assert "not one of your saved files" in rows[missing]["error"]
+    assert len(state["writes"]) == writes  # nothing was sent
+
+    import mavo.google_actions as google_actions
+
+    google_actions.MAIL_LIMIT, limit = 10, google_actions.MAIL_LIMIT
+    try:
+        big = propose(
+            action_env,
+            "gmail.send",
+            {
+                "to": "recipient@example.com",
+                "subject": "Too big",
+                "body": "x",
+                "attachments": ["Resume.pdf"],
+            },
+        )
+        rows = {a["id"]: a for a in client.get("/api/v1/actions", headers=auth).json()}
+        assert rows[big]["status"] == "failed" and "25 MB" in rows[big]["error"]
+    finally:
+        google_actions.MAIL_LIMIT = limit
+
+
+def test_an_email_the_person_writes_has_no_assistant_note(action_env):
+    client, auth, engine, state = action_env
+    propose(
+        action_env,
+        "gmail.send",
+        {"to": "recipient@example.com", "subject": "Hi", "body": "Written by me."},
+    )
+    raw = json.loads(state["writes"][-1].content)["raw"]
+    body = message_from_bytes(base64.urlsafe_b64decode(raw)).get_payload(decode=True).decode()
+    assert "Written by me." in body and "personal assistant" not in body

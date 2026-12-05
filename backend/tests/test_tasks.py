@@ -270,7 +270,12 @@ def test_steps_that_do_not_need_each_other_run_together(client, auth):
     )
     assert wait(client, auth, run_id)["status"] == "done"
     assert seen["peak"] == 3  # the three independent helpers overlapped; the join waited for them
-    assert "[a]" in seen["helper_prompts"][-1][1] and "[c]" in seen["helper_prompts"][-1][1]
+    prompt = seen["helper_prompts"][-1][1]
+    if prompt.startswith('{"protocol": "mavo.agent-turn"'):
+        prompt = json.loads(prompt)["text"]
+    context_start = prompt.index('{"protocol":"mavo.agent-context"')
+    packet, _ = json.JSONDecoder().raw_decode(prompt[context_start:])
+    assert {item["source"] for item in packet["items"]} == {"a", "b", "c"}
 
 
 def test_a_task_never_spends_more_than_the_ceiling(client, auth, monkeypatch):
@@ -417,6 +422,7 @@ def test_an_agent_that_runs_out_of_steps_has_not_finished_and_its_last_words_are
     result ("Reading the page again") told the person a task was done when nothing was."""
     monkeypatch.setattr("mavo.tasks.RUN_MAX", 2)  # Mavo's run ceiling, small for the test
     monkeypatch.setattr("mavo.limits.RUN_MAX", 2)
+    monkeypatch.setattr("mavo.limits.RUN_HARD", 2)  # progress earns no more than this
     runtime = setup(client, auth)
     allow_browser(client, auth)
     fake_site(runtime)
@@ -445,42 +451,23 @@ def test_an_agent_that_builds_things_is_told_to_chain_actions_and_one_that_reads
     assert building.rstrip().endswith("in question.") and len(building) <= 3900
 
 
-def test_an_agent_cannot_have_more_than_the_person_turned_on_and_is_told_what_to_turn_on(
+def test_a_one_time_task_has_what_its_steps_need_without_touching_the_persons_defaults(
     client, auth
 ):
+    """ "Do this and send it to Priya": a one-time task is the person asking right now, so it may
+    use every action its steps need, for that task alone. Nothing is on in their defaults, and
+    nothing is turned on there by it."""
     runtime = setup(client, auth)
     fake_site(runtime)
-    scripted(runtime)
-    # Nothing is on in the defaults.
+    scripted(runtime, crew=[OPEN_READ, ANSWER])
     done = wait(client, auth, start(client, auth, plan(step("make", "agent"))))
-    assert done["status"] == "needs_you" and done["steps"][0]["status"] == "blocked"
-    assert "Turn on in Actions (Defaults): Open page, Read page" in done["steps"][0]["question"]
-    assert "minimum required scope" in done["steps"][0]["question"]
-    assert alerts(client, auth)[0]["message"].startswith("Needs you.")
+    assert done["status"] == "done", (
+        done.get("error"),
+        [(s.get("status"), s.get("question"), s.get("error")) for s in done["steps"]],
+    )
     with runtime.factory() as session:
-        assert (
-            session.query(CrewInstance).filter(CrewInstance.name != "Mavo tasks").count() == 0
-        )  # none was ever made
-    # On, but only for other sites.
-    allow_browser(client, auth, mode="restricted", domains=["elsewhere.example.org"])
-    blocked = wait(client, auth, start(client, auth, plan(step("make", "agent"))))
-    assert (
-        blocked["status"] == "needs_you"
-        and "Allow these sites for Browser: forms.example.com" in blocked["steps"][0]["question"]
-    )
-    # Allowed, with the sign-in hosts of Microsoft added by Mavo itself.
-    allow_browser(client, auth, mode="restricted", domains=["forms.office.com"])
-    scripted(runtime, crew=[ANSWER])
-    ok = wait(
-        client,
-        auth,
-        start(
-            client,
-            auth,
-            plan(step("make", "agent", sites=["forms.office.com", "login.microsoftonline.com"])),
-        ),
-    )
-    assert ok["status"] == "done"
+        for op in ("browser.open", "browser.read"):
+            assert not runtime.actions.rules.read(session, op)["enabled"]  # defaults: still off
 
 
 def test_an_agent_that_needs_the_person_stops_the_task_and_says_why(client, auth):
@@ -916,7 +903,10 @@ def test_agent_steps_that_use_the_browser_take_turns(client, auth):
             plan(step("read", "agent"), step("verify", "agent"), final="verify", model_calls=10),
         ),
     )
-    assert done["status"] == "done", done
+    assert done["status"] == "done", (
+        done.get("error"),
+        [(s.get("status"), s.get("question"), s.get("error")) for s in done["steps"]],
+    )
     assert [s["status"] for s in done["steps"]] == ["done", "done"]
 
 
@@ -1152,15 +1142,22 @@ def test_a_task_stopped_by_a_sign_in_says_how_to_sign_in(client, auth):
 
 
 def test_try_again_runs_the_same_plan_after_the_person_has_put_things_right(client, auth):
+    from mavo.database import WorkspaceSetting
+
     runtime = setup(client, auth)
     fake_site(runtime)
     scripted(runtime)
-    # Stopped because nothing is on yet: no sign-in address, and the message says what to press.
+    # Stopped because actions are paused: the message says what to press.
+    with runtime.factory() as session:
+        session.add(WorkspaceSetting(key="actions-paused", value={"paused": True}))
+        session.commit()
     blocked = wait(client, auth, start(client, auth, plan(step("make", "agent"))))
     assert blocked["status"] == "needs_you" and blocked["sign_in_url"] is None
     assert "press Try again" in blocked["error"]
-    # The person turns the actions on, signs in (the window is still open), and presses Try again.
-    allow_browser(client, auth)
+    # The person resumes actions, signs in (the window is still open), and presses Try again.
+    with runtime.factory() as session:
+        session.get(WorkspaceSetting, "actions-paused").value = {"paused": False}
+        session.commit()
     scripted(runtime, crew=[OPEN_READ, ANSWER])
     desktop = runtime.actions.desktop
     closed = []
@@ -1286,3 +1283,130 @@ def test_a_task_stopped_while_it_waits_for_an_answer_stops(client, auth):
     assert not runtime.task_runner.asking
     late = client.post(f"/api/v1/tasks/{run_id}/answer", headers=auth, json={"answer": "x"})
     assert late.status_code == 409
+
+
+def test_a_one_time_send_uses_the_tasks_own_access_and_goes_with_the_task(client, auth):
+    """A one-time task's "send it to Priya" is sent with access given to that task alone, even
+    with nothing on in the person's defaults; removing the task removes that access."""
+    from mavo.database import CrewInstance
+
+    runtime = setup(client, auth)
+    proposed = []
+
+    def propose(draft, crew_id=None, generation=None, event_key=""):
+        with runtime.factory() as session:
+            proposed.append(
+                (
+                    draft.operation,
+                    crew_id,
+                    runtime.actions.rules.read(session, draft.operation, crew_id),
+                )
+            )
+        return {"id": f"a{len(proposed)}", "status": "pending"}
+
+    async def maybe_execute(action_id):
+        return {"id": action_id, "status": "completed", "target_summary": "To Priya"}
+
+    runtime.actions.propose = propose
+    runtime.actions.maybe_execute = maybe_execute
+    send = {
+        "id": "send",
+        "kind": "act",
+        "title": "Send it",
+        "instructions": "Send",
+        "operation": "gmail.send",
+        "args": {"to": "priya@example.com", "subject": "Notes", "body": "Here they are."},
+    }
+    made = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "plan": plan(send, final="send"),
+            "request": "Write up my notes and send them to priya@example.com",
+        },
+    )
+    assert made.status_code == 201, made.text
+    done = wait(client, auth, made.json()["id"])
+    assert done["status"] == "done", done.get("error")
+    [(operation, crew_id, rule)] = proposed
+    assert operation == "gmail.send" and rule["enabled"]  # the task's own access
+    with runtime.factory() as session:
+        access = session.get(CrewInstance, crew_id)
+        assert access.hidden and access.configuration_plan["task_run_id"] == done["id"]
+        assert not runtime.actions.rules.read(session, "gmail.send")["enabled"]  # defaults off
+    assert client.delete(f"/api/v1/tasks/{done['id']}", headers=auth).status_code in {200, 204}
+    with runtime.factory() as session:
+        assert session.get(CrewInstance, crew_id) is None
+
+
+def test_a_run_left_marked_running_is_recovered_within_a_minute_not_at_restart(client, auth):
+    """A portal agent's run was cancelled mid-browse and stayed "running" for two days: every
+    Try again waited behind it. The watchdog recovers it while Mavo runs, keeping what was
+    done; a one-time task's access is not swept away with it."""
+    from datetime import timedelta
+
+    from mavo.database import CrewInstance, utcnow
+
+    runtime = setup(client, auth)
+    runner = runtime.task_runner
+    with runtime.factory() as session:
+        stale = TaskRun(
+            title="Placement Watch",
+            request="check jobs",
+            status="running",
+            plan={
+                "title": "Jobs",
+                "deliver": "Jobs",
+                "steps": [
+                    {
+                        "id": "scout",
+                        "kind": "agent",
+                        "title": "Read jobs",
+                        "instructions": "Read",
+                        "actions": ["browser.open", "browser.click"],
+                        "sites": ["jobs.example.com"],
+                    }
+                ],
+            },
+            steps=[{"id": "scout", "status": "running"}],
+            lease_until=utcnow() - timedelta(minutes=5),
+        )
+        session.add(stale)
+        session.flush()
+        holder = CrewInstance(
+            name=f"One-time access {stale.id}"[:80],
+            template_id="operator",
+            responsibilities="x",
+            provider="ollama",
+            model="none",
+            hidden=True,
+            status="active",
+            permissions=["model:invoke"],
+            configuration_plan={"task_run_id": stale.id, "one_time_access": True},
+        )
+        session.add(holder)
+        session.commit()
+        stale_id, holder_id = stale.id, holder.id
+    runner.recover(stuck_only=True)
+    with runtime.factory() as session:
+        run = session.get(TaskRun, stale_id)
+        assert run.status == "needs_you" and run.lease_until is None
+        assert "Interrupted" in run.error and run.steps[0]["interrupted"]
+    runner.recover()  # a full recovery leaves the task's access for its waiting changes
+    with runtime.factory() as session:
+        assert session.get(CrewInstance, holder_id) is not None
+
+
+def test_an_action_named_among_capabilities_is_moved_to_actions_not_refused():
+    from mavo.crew_composition import AgentSpec
+
+    spec = AgentSpec(
+        key="scout",
+        name="Portal Scout",
+        role="Reads the portal",
+        instructions="Read jobs.",
+        completion_criteria="Jobs listed.",
+        capabilities=["browser.open", "browser.click", "notifications:show"],
+    )
+    assert spec.actions == ["browser.click", "browser.open"]
+    assert "notifications:show" in spec.capabilities and "browser.open" not in spec.capabilities

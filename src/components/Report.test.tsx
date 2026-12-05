@@ -23,6 +23,10 @@ Based on the "Job Posted Date" column, the newest listings are:
 Other listings go back to 29 Sept 2026.`;
 
 describe("Report", () => {
+  it("does not split a booking time at its colon into an oversized statistic", () => {
+    expect(statOf("Booked Tue 17 Nov, 8:30–9:30 AM · Look around time")).toBeNull();
+    expect(renderToStaticMarkup(<Report text="Booked Wed 25 Nov, 5:25–5:40 AM · Train to Chennai" />)).not.toContain('report-stat');
+  });
   it("turns an agent's markdown into a lead, a note, record cards and a closing line", () => {
     const blocks = parseReport(SAMPLE);
     expect(blocks.map(b => b.kind)).toEqual(["paragraph", "callout", "paragraph", "records", "paragraph"]);
@@ -60,7 +64,7 @@ describe("Report", () => {
     expect(blocks.map(b => b.kind)).toEqual(["list", "table"]);
     const html = renderToStaticMarkup(<Report text={"| Name | Role |\n| --- | --- |\n| Asha | Intern |"} />);
     expect(html).toContain("<th>Name</th>");
-    expect(html).toContain("<td>Asha</td>");
+    expect(html).toMatch(/<td[^>]*>Asha<\/td>/);
   });
 
   it("never injects source markup and opens sources only through explicit safe links", () => {

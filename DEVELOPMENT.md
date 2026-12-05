@@ -1,5 +1,21 @@
 # Development
 
+Action registry and result contracts: see [the action SDK](docs/action-sdk.md). Run
+`backend\.venv\Scripts\python.exe -m pytest backend/tests/test_action_registry.py -q`
+for inventory, forged-approval rejection, duplicate assignment, readback and receipt tests.
+With isolated Vite on port 1432, `backend\.venv\Scripts\python.exe scripts/check-action-contracts.py`
+checks the real catalog at three sizes in both themes, with all backend/external I/O blocked.
+On PowerShell installations that block `npm.ps1`, use `npm.cmd run check`; no execution-policy
+change is required. These tests use no saved accounts or model credits.
+
+Chat-first rooms and retention are described in
+`docs/decisions/0047-chat-first-runs-and-retention.md`. With the isolated Vite preview
+running on `127.0.0.1:1432`, run
+`backend\.venv\Scripts\python.exe scripts/check-chat-room.py` for stop-run,
+retention controls, scheduled updates and responsive room QA. The fixture blocks
+account/API calls. Backend regressions are `test_chat_retention.py`,
+`test_fixed_calendar.py` and `test_room_stop.py`; they use temporary workspaces.
+
 ## Core service lifecycle
 
 Use `.\scripts\start-mavo.ps1` (or `-Restart` to reload code and interrupt active work).
@@ -191,7 +207,7 @@ accounts, provider credits, location permissions, or connector grants are used i
 
 If Windows reports `failed to remove ... mavo.exe: Access is denied`, an earlier development instance may still be running. Closing the window hides Mavo; use **Quit** from its tray/desktop button. Alternatively run `.\scripts\dev.ps1 -Restart` to stop only development instances whose executable belongs to this exact project, then rebuild. This interrupts active work but does not delete saved data. Without `-Restart`, the launcher detects the running instance and explains the conflict before starting Vite or Cargo. It never stops unrelated Mavo installations.
 
-Configure required [Firebase Google login](docs/firebase-setup.md) before opening the workspace. Paste the complete public Web config into ignored `backend/firebase.json`; never use service-account keys. Firebase and connector projects may differ, with a one-time external client allowlist in Firebase. Account identity is stored by Firebase; application content stays local. Isolated domain tests explicitly disable the gate, and session tests verify the production default blocks access before login.
+Mavo has no account or sign-in: the local API token held by the desktop host is the only gate. First-use setup asks for a Mavo Core model, an optional separate agents model, and a few questions. With Vite on 1432, `scripts/check-setup-flow.py` runs that setup end to end against the real backend and UI with a temporary workspace and a fake local model server (no keys or credits).
 
 For browser-only UI work, run `npm run dev`. Without Tauri, the interface honestly reports the backend as unavailable. A manually started backend can be connected for development by setting `VITE_MAVO_API_URL` and `VITE_MAVO_API_TOKEN` before starting Vite.
 
@@ -264,6 +280,44 @@ With temporary WebView debugging enabled, `node scripts/check-desktop-ui.mjs` ch
 
 Run the packaged check again with `--require-login` to verify that the production login gate blocks workspace APIs before Firebase sign-in. The ordinary CRUD smoke uses an explicit test-only login override in its isolated workspace. Google action tests use HTTP fixtures; they never send real email or change your calendar/tasks.
 
+## Isolated agent activity layout check
+
+Run `node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 1432 --strictPort`
+in a separate terminal, then `backend\.venv\Scripts\python.exe scripts\check-agent-activity.py`.
+The check uses the real sidebar with synthetic fixtures for all 15 Crew templates at
+three window widths. It checks overflow, stopped states, keyboard expansion and reduced
+motion. API and external requests are blocked; no user data, credentials or model credits
+are used. Screenshots are saved under `.build/agent-activity-*.png`. Close that isolated
+Vite process afterward. This verifies presentation, not live provider integrations.
+
+With the same isolated Vite server, `backend\.venv\Scripts\python.exe scripts\check-privacy-desktop.py`
+blocks the main application module to exercise the real compact status startup/failure screen,
+checks the offline privacy dialog's scrolling/Escape/focus restoration, and checks small desktop
+menus. API and external requests are blocked. Rust status-position/size tests cover fractional
+DPI, small work areas and negative monitor coordinates with `cargo test --manifest-path src-tauri/Cargo.toml --lib`.
+See [privacy release requirements](docs/privacy-release-checklist.md) before distributing the app.
+
+### Tools and AI execution
+
+Actions and each agent's panel expose **Tools & action tags**, backed by the authenticated
+`GET /api/v1/tool-tags` catalog (`crew_id` narrows it to a Crew). This is read-only discovery,
+not a new permission registry. Calendar free-time calculation, workflow conditions, filters,
+source reads and ordinary tool execution do not themselves require AI. Model decisions,
+summaries and some safety reviews still do; cloud calls use the selected provider's credits.
+The calendar helper checks actual busy events and configured working hours, not an invented
+"free day" prediction. Account consent, resource-pool ceilings and Crew grants still apply.
+
+Guarded item execution uses the shared safety ceiling instead of an eight-decision cap.
+Completed tool receipts and unfinished item checkpoints are stored in existing Crew-private
+working memory. A ceiling stop fails the run without marking that item handled or creating
+a question the user cannot answer. Retries retain exact completed-operation receipts but
+discard stale availability checks; action policy is still enforced. Identical repeated calls
+and malformed responses stop early. This does not make cloud inference free or remove the
+run/cycle/day runaway limits. No database migration is needed.
+
+The `backend/tests/test_tool_tags.py` and `backend/tests/test_desk_limits.py` pytest suites
+use fake models/accounts, not live mail or credits.
+
 ## Database migrations
 
 Startup applies all Alembic migrations. Create a migration from `backend/` after changing ORM models:
@@ -276,6 +330,86 @@ Review generated SQL and add a migration test. Never edit an already released re
 
 ## Packaging
 
+Interface motion uses `MotionProvider`, local `mavo-motion-v1` preferences and shared
+`motion.css`. Settings → Motion offers Subtle/Off, speed, typing feedback and reply
+reveal. Windows reduced motion always wins. The passive typing listener only toggles
+a temporary visual attribute; it never reads/stores text or delays input events.
+The chat's existing visual mirror also forms newly inserted graphemes using
+`ComposerText`; the actual textarea still owns text, caret, selection and undo.
+Only small direct insertions animate. Paste, composition, deletion, undo/redo and
+contextual scripts stay native; motion/typing Off removes the effect immediately.
+Completed spans flatten back into ordinary text to restore normal font kerning.
+Run `backend\.venv\Scripts\python.exe scripts/check-interface-motion.py` against
+isolated Vite on port 1432 for typing/undo/redo/IME, focus, user controls, persistence,
+cross-window and reduced-motion regression checks. No backend or inference is used.
+
+Crew avatars are composed from stable individual member glyphs, not generated images.
+See [ADR 0043](docs/decisions/0043-compositional-living-crew-identities.md).
+With isolated Vite on port 1432, run
+`backend\.venv\Scripts\python.exe scripts/check-crew-identities.py` to verify one
+through eight members, both themes, actual small UI sizes, sidebar/map integration,
+working/stopped state and motion controls without touching accounts or model credits.
+Screenshots go into ignored `.build`; no database migration is required.
+
+Desktop smoke-glass styling uses the pinned MIT Glassy UI CSS in
+`src/vendor/glassyui`, with the Mavo adaptation in `src/glass.css` (imported after
+`styles.css`). Theme changes synchronize `data-lg-theme`; Mavo owns the single
+Glass/Solid preference and always honors reduced transparency. There is no second
+theme provider, refraction runtime or new package dependency. See
+[ADR 0044](docs/decisions/0044-smoke-glass-desktop-material.md) and
+[third-party notices](THIRD_PARTY_NOTICES.md). Against isolated Vite on port 1432,
+run `backend\.venv\Scripts\python.exe scripts/check-glass-ui.py` for both themes,
+all workspace screens, onboarding, setup, persistence and compact alert checks.
+This uses read-only fixtures, blocks network API calls, and never changes real data.
+
+The borderless main workspace uses a pointer-inert frosted backing rather than
+applying a filter to its scroll container (which would trap fixed dialogs).
+See [ADR 0050](docs/decisions/0050-borderless-frosted-workspace.md). Run
+`backend\.venv\Scripts\python.exe scripts/check-borderless.py` for borderless
+permissions/menus, destructive-button contrast, full-window modal bounds,
+responsive layout and solid/accessibility fallbacks. Focus and real graph edges
+must remain visible; do not remove them along with decorative borders.
+
+App-wide custom dialogs must use `ModalPortal`, not a fixed backdrop inside a
+frosted drawer or animated pane. Keep inline inspectors local and native reader
+dialogs in the browser top layer. See [ADR 0052](docs/decisions/0052-window-level-modal-layer.md)
+and run `backend\.venv\Scripts\python.exe scripts/check-window-overlays.py` for
+real drawer-based dialogs, compact viewport bounds, nested Escape/focus and
+synthetic failure checks. These fixtures never delete or modify live data.
+
+`GlassBackdrop` is the authored violet ribbon behind the borderless workspace and
+sheets. Keep its SVG IDs unique, pointer events disabled and reading-center mask
+intact. Its one-time entrance is managed by `useSceneEntrance`: one shared window
+clock across startup, onboarding and Home, followed by non-overlapping panel
+fades. Gate remounts continue at the elapsed position rather than replaying the
+line. Settings sheets do not redraw it. Any interaction reveals controls
+immediately; no input value or runtime/agent state is read by the entrance.
+Solid/reduced-transparency/high-contrast modes hide it; graph relationship lines
+and keyboard focus are functional and must not be removed with decorative borders.
+Run `backend\.venv\Scripts\python.exe scripts/check-ribbon-entrance.py` against
+isolated Vite on 1432 for timeline progress, no typing replay, interruption and
+live Off/Solid/reduced-motion checks. It blocks backend and provider requests.
+
+Desktop chat refinement QA: start the app's Vite server on isolated port 1432 with
+`node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 1432 --strictPort`, then run
+`backend\.venv\Scripts\python.exe scripts/check-workspace-refinement.py`.
+It mounts the real Home/Rooms/ChatPage components with isolated API fixtures and blocks
+external/backend requests. Checks cover both themes at five desktop window sizes,
+long input, keyboard mentions, history, collapse, loading/errors and a 100-agent list.
+It does not create real agents, connect accounts, or use model credits. Screenshots
+are generated under ignored `.build`. The existing download website is unaffected.
+
+The standalone React download website lives in `website/`. Run
+`npm ci --prefix website` once, then `npm start` for a loopback-only preview on port 1434.
+Inside `website/`, `npm ci` and `npm start` work directly. No PowerShell script is required.
+This does not start the desktop, request model credits or read account configuration. Run
+`npm run check --prefix website` for its tests/build. With its production preview running
+on port 1435, `backend\.venv\Scripts\python.exe scripts/check-download-site.py` checks
+five viewport widths, navigation, example tabs and release availability using installed
+Chrome/Edge. See [website/README.md](website/README.md) for signed release preparation;
+public download links require an actual verified release, not just a frontend build.
+Dependency audit commands and current platform limitations are in [SECURITY.md](SECURITY.md).
+
 `npm run tauri build` runs `scripts/build.ps1`, which packages the managed runtime at `src-tauri/binaries/mavo-backend/`, builds the frontend, and then allows Tauri to create the NSIS package. One-directory packaging lets Tauri own the actual backend process directly. Generated binaries and PyInstaller work directories are ignored.
 
 For public Google connection buttons, configure the publisher's Desktop OAuth client once using `MAVO_GOOGLE_CLIENT_ID` or ignored `backend/publisher.json` before packaging. End users never enter client IDs. Missing publisher configuration disables Google connection honestly. See [docs/google-setup.md](docs/google-setup.md) for setup, test users, scope review, and Google's public verification requirements. No real Google connection is claimed by the automated signed-identity/HTTP-contract tests.
@@ -286,9 +420,72 @@ Google diagnostics: `backend\.venv\Scripts\python.exe scripts\check-google.py` c
 
 ## Logs and local data
 
+Agent clarification QA: `backend\.venv\Scripts\python.exe scripts/check-question-reliability.py`
+uses the isolated Vite preview on port 1432. It checks waiting tasks, offline/retry
+states, reply draft retention, duplicate submission prevention, exact task/step
+routing, stale questions and late-response isolation in both themes at three sizes.
+It blocks real backend/provider I/O. Backend cases are in
+`backend/tests/test_question_reliability.py`; see ADR 0053 for the lifecycle and limits.
+
+Workflow diagram UI: `backend\.venv\Scripts\python.exe scripts/check-workflow-diagram.py`
+checks the real `WorkflowFlow` component with isolated fixtures while Vite runs on
+`127.0.0.1:1432`. It covers narrow/wide layouts, wrapped fan-in/fan-out, connector
+obstacles, expanded reader keyboard focus, details reflow, live/blocked states,
+and reduced motion. All external/API requests are blocked; no saved Crew or model
+credits are used. Screenshots go to ignored `.build/workflow-*.png`.
+The same check verifies a fresh reader/line/step entrance on every expansion,
+including the setup accordion, with Motion Off and OS reduced motion overrides.
+
+`backend\.venv\Scripts\python.exe scripts/check-current-activity.py` uses the same
+isolated Vite preview to check current-only activity blockers, immediate recovery
+and deletion, failed refresh visibility, and delayed-response fencing after a
+Crew deletion or account switch. "Current problems" comes from live Crew runtime
+states; historical failures stay under "Everything" and never create a blocker
+on their own. No historical records are deleted by this UI change.
+
 The backend log and database live under the Windows local application-data directory for `dev.mavo.desktop`. Logs must never contain tokens, prompts, credentials, or message bodies.
 
 ## Publisher-funded normal chat
+
+### Editing instructions inside an agent chat
+
+For a change that also needs new tools or account access, ask in that agent's chat
+(for example, “Add the plan to my calendar and run every day at 9:20 PM”). Review
+**Once** or **Every time**, the proposed specialists, required scopes and action
+policies, then choose **Update Crew**. The update does not run a write to test itself.
+**Run now** starts the saved workflow separately. See
+[ADR 0056](docs/decisions/0056-reviewed-crew-job-updates.md) for scope and access rules.
+The isolated test entry points are `backend/tests/test_crew_updates.py` and
+`scripts/check-crew-updates.py` (the latter uses the QA Vite server on port 1432).
+
+`backend/tests/test_crew_chat_independence.py` exercises one human-style flow through
+the real APIs/runtime: create a Crew, delete its Core creation chat, ask that Crew
+to change wording, review and save it, run it, then queue a one-run variation. The
+test forbids any subsequent Mavo Core planning call. Model responses are simulated.
+Legacy preference-format classifier responses now use the same scope/access review,
+rather than silently saving a separate instruction path or starting a run.
+
+For an explicitly authorized live check, run
+`backend\.venv\Scripts\python.exe scripts/check-agent-chat-live.py --live --route "Your AIRouter route"`.
+It uses only synthetic data in an isolated temporary workspace, seeds the creation
+proposal without a Core model call, and caps all real AIRouter requests at four.
+It reads only the named route and its DPAPI credential; no Google credentials,
+emails, calendar or user memory are copied. It does not change the live workspace.
+This opt-in command spends provider credits; ordinary pytest checks do not.
+
+Open an agent and choose **Instructions**. Edit the prompt, choose **All future
+runs** or **Next run only**, then **Save instructions**. The saved prompt and scope
+remain visible; **Run now** uses the same agent and its existing connection.
+Saving never grants extra access. Review access separately if the new job needs
+mail, calendar, browser or other capabilities. Active work keeps its current setup;
+pending persistent edits apply at the next safe boundary. Fixed reminder times and
+device thresholds still belong in the agent's settings.
+
+Run `backend\.venv\Scripts\python.exe -m pytest backend/tests/test_agent_instructions.py`
+for isolated runtime tests. With the QA Vite server at `127.0.0.1:1432`, run
+`backend\.venv\Scripts\python.exe scripts/check-agent-instructions.py` for real
+editor interactions and narrow/wide layouts with fail-closed fake APIs. See
+[ADR 0055](docs/decisions/0055-agent-chat-instructions.md) for lifecycle details.
 
 For specific failure codes, message retention, request references and safe recovery,
 see [Chat failures and recovery](docs/chat-reliability.md). After changing publisher

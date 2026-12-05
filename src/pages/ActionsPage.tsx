@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { PageHeader } from "../components/PageHeader";
 import { ActionAccessEditor, type ActionRule } from "../components/ActionAccessEditor";
 import { BrowserSignIn } from "../components/BrowserSignIn";
+import { ToolCatalog } from "../components/ToolCatalog";
 import { CrewArt, HUES } from "../components/CrewArt";
 import { Chip, type Tone } from "../components/Studio";
 import { api } from "../lib/api";
@@ -13,7 +14,7 @@ import type { AutomationChoice, AutomationInfo, CrewInstance, ProjectInfo, RunAp
 export type { ActionRule } from "../components/ActionAccessEditor";
 
 type SavedRule = ActionRule & {origin?: string};
-interface Entry {operation:string;group:string;label:string;authorized?:boolean;rule:SavedRule}
+interface Entry {operation:string;group:string;label:string;authorized?:boolean;requires_review?:boolean;rule:SavedRule}
 type Owner = Pick<CrewInstance,"id"|"name"|"status"|"responsibilities">;
 const icons:Record<string,typeof Terminal>={Terminal,Browser:Globe,Windows:AppWindow,Projects:FolderOpen,Mail,Calendar:CalendarDays,Tasks:ListTodo,GitHub:Globe};
 const accessLabel=(rule:ActionRule)=>!rule.enabled?"Off":rule.mode==="restricted"?"With limits":"Without limits";
@@ -35,6 +36,7 @@ export function ActionsPage(){
     <div className="page-content space-y-6">
       <label className="flex items-center gap-3 text-xs text-zinc-500">View<select aria-label="Action access view" className="form-control !mt-0 !w-auto" value={actor} onChange={e=>setActor(e.target.value)}><option value="">Defaults &amp; all Crew</option>{actors.map(c=><option value={c.id} key={c.id}>{c.name}{c.status==="draft"?" · Draft":""}</option>)}</select></label>
       <RunApprovals/>
+      <ToolCatalog key={actor} crewId={actor || undefined}/>
       {done&&<p role="status" className="notice">{done}</p>}
       {data?.paused&&<p className="notice">Paused. Resume, then run the Crew you want.</p>}
       {error&&<p role="alert" className="notice error-notice">{error}</p>}
@@ -163,7 +165,7 @@ function RuleEditor({entry,owner,onSaved}:{entry:Entry;owner?:Owner;onSaved:()=>
   async function save(){setBusy(true);setError(null);try{await api.saveActionPolicy(entry.operation,rule,owner?.id);if(owner){useAppStore.getState().setCrew(await api.crew());useAppStore.getState().setSetupDrafts(await api.crewDrafts());}setSaved(true);onSaved();}catch(e){setError(e instanceof Error?e.message:"Could not save access.");}finally{setBusy(false);}}
   return <fieldset className="min-w-0 space-y-3 rounded-lg border border-line p-4" aria-label={owner?entry.label+" for "+owner.name:"Defaults for "+entry.label}><legend className="px-1 text-xs font-medium text-zinc-200">{owner?owner.name:"Defaults for new Crew"}</legend>
     <p className="text-[11px] text-zinc-500">{owner?(owner.status==="draft"?"Setup draft · not activated":accessLabel(entry.rule)):"Also applies to your manual actions. Changing this does not alter existing Crew."}</p>
-    <ActionAccessEditor key={JSON.stringify(entry.rule)} operation={entry.operation} value={rule} onChange={v=>{setRule(v);setSaved(false);}}/>
+    <ActionAccessEditor key={JSON.stringify(entry.rule)} operation={entry.operation} canAsk={!!entry.requires_review} value={rule} onChange={v=>{setRule(v);setSaved(false);}}/>
     {entry.authorized===false&&!isLocal(entry.operation)&&<p className="notice">This Crew also needs matching account access in its setup.</p>}
     <div className="flex items-center gap-3"><button className="btn-primary" disabled={busy} onClick={()=>void save()}>{busy?<LoaderCircle size={12} className="animate-spin"/>:<Save size={12}/>}Save</button>{saved&&<span role="status" className="text-xs text-zinc-500">Saved</span>}</div>
     {owner&&entry.operation==="browser.open"&&entry.rule.enabled&&<BrowserSignIn crew={owner}/>}

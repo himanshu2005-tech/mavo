@@ -12,7 +12,15 @@ class DailyTrigger(BaseModel):
     time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     message: str = Field(default="", max_length=1000)
     weekdays: list[int] = Field(default_factory=lambda: list(range(7)), min_length=1, max_length=7)
+    # One day only ("remind me on 20 December"): fires on that date, whatever its weekday. As
+    # weekdays alone, a date two weeks away also rang on the two Sundays before it.
+    on_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     enabled: bool = True
+
+    def fires_on(self, day) -> bool:
+        if self.on_date:
+            return day.isoformat() == self.on_date
+        return day.weekday() in self.weekdays
 
     @field_validator("weekdays")
     @classmethod
@@ -24,7 +32,7 @@ class DailyTrigger(BaseModel):
     @model_validator(mode="after")
     def stable_identity(self):
         if self.id is None:
-            raw = self.time + ":" + ",".join(map(str, self.weekdays))
+            raw = self.time + ":" + (self.on_date or ",".join(map(str, self.weekdays)))
             self.id = "daily-" + hashlib.sha256(raw.encode()).hexdigest()[:20]
         return self
 
@@ -55,9 +63,11 @@ def next_occurrence(crew, now):
     for rule in rules_for(crew):
         if not rule.enabled:
             continue
-        for offset in range(8):
-            date = local_now.date() + timedelta(days=offset)
-            if date.weekday() not in rule.weekdays:
+        days = [local_now.date() + timedelta(days=offset) for offset in range(8)]
+        if rule.on_date:
+            days = [datetime.fromisoformat(rule.on_date).date()]
+        for date in days:
+            if not rule.fires_on(date):
                 continue
             hour, minute = map(int, rule.time.split(":"))
             at = datetime.combine(date, time(hour, minute), tzinfo=local_now.tzinfo)

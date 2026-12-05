@@ -339,20 +339,34 @@ def find_slots(requests: list, calendar: list, params: dict, now: datetime | Non
             return {"start": start.isoformat(), "end": end.isoformat()}
 
         chosen, notes = None, []
+        offered_days = []
+        fixed = request.get("kind") == "fixed_event"
         for offer in request.get("offered") or []:
             start = parse_time(offer.get("start") if isinstance(offer, dict) else offer)
             if start is None:
                 continue
             start = start if start.tzinfo else start.replace(tzinfo=zone)
+            offered_days.append(start.astimezone(zone).date())
             end = parse_time(offer.get("end")) if isinstance(offer, dict) else None
-            end = (end if end and end.tzinfo else None) or start + timedelta(minutes=minutes)
-            if end - start < timedelta(minutes=minutes):
+            end = (
+                end
+                if end and end.tzinfo
+                else end.replace(tzinfo=zone)
+                if end
+                else start + timedelta(minutes=minutes)
+            )
+            if not fixed and end - start < timedelta(minutes=minutes):
                 end = start + timedelta(minutes=minutes)
             label = f"{start.astimezone(zone):%a %d %b %H:%M}"
             if start <= now:
                 notes.append(f"{label} has passed")
                 continue
-            outside = inside(start, end, window)
+            if end <= start or end - start > timedelta(days=7):
+                notes.append(f"{label}: invalid event duration")
+                continue
+            # A train departure is fixed, not a meeting to move into working hours.
+            # Conflict checks and downstream action policy still apply.
+            outside = None if fixed else inside(start, end, window)
             if outside:
                 notes.append(f"{label}: {outside}")
                 continue
@@ -363,13 +377,18 @@ def find_slots(requests: list, calendar: list, params: dict, now: datetime | Non
             chosen = event(start, end)
             break
         alternatives = []
-        if chosen is None:
+        if chosen is None and not fixed:
             # From the day they asked about ("from"), when later than today: someone asking for
             # a date next month is offered times then, not this week.
             day = now.astimezone(zone).date()
             asked = parse_time(request.get("from"))
             if asked is not None:
-                day = max(day, (asked if asked.tzinfo else asked.replace(tzinfo=zone)).date())
+                day = max(
+                    day,
+                    (asked if asked.tzinfo else asked.replace(tzinfo=zone)).astimezone(zone).date(),
+                )
+            elif offered_days:
+                day = max(day, min(offered_days))
             cursor = datetime.combine(day, window["start"], tzinfo=zone)
             last = cursor + timedelta(days=window["horizon"])
             step = timedelta(minutes=30)

@@ -7,6 +7,7 @@ import { useAppStore } from "../store/app";
 import type { CrewAsk, CrewInstance, Reminder } from "../types";
 import { agentState, botState } from "./AgentGraph";
 import { AgentBot } from "./AgentBot";
+import { CrewAvatar } from "./CrewAvatar";
 import { agentStyle } from "./CrewFan";
 import { needsReason } from "./CrewQuickList";
 import { CrewReplyBox } from "./CrewReplyBox";
@@ -41,6 +42,8 @@ export function threadOf(updates: Reminder[], asks: Record<string, { name: strin
  *  task's own name, and that it is a task (it cannot be messaged back). */
 export function senderOf(name: string, known: boolean): { label: string; task: boolean; gone?: boolean } {
   if (known) return { label: name, task: false };
+  // Mavo's own updates (its summaries, a task's result) come from Mavo, never a removed agent.
+  if (name.trim().toLowerCase() === "mavo") return { label: "Mavo", task: false };
   // Only a one-time task's own names ("Build: ...", "One-time ab12cd ..."); anything else that is
   // not one of your agents now is an agent that was removed, not a task.
   if (!/^(one-time [0-9a-f]{4,8}\b|build\s*:|task\s*:)/i.test(name)) return { label: name, task: false, gone: true };
@@ -59,7 +62,7 @@ export function dayLabel(value: string, now = new Date()): string {
 
 function Face({ crew, name, task }: { crew?: CrewInstance; name: string; task?: boolean }) {
   if (task) return <span className="map-face sm inbox-task-face" aria-hidden="true"><ListChecks size={12} /></span>;
-  return <span className="map-face sm has-bot" style={crew?agentStyle(crew):undefined} aria-hidden="true"><AgentBot seed={crew?.id ?? name} state={crew ? botState(crew) : "idle"} /></span>;
+  return <span className="map-face sm has-bot" style={crew?agentStyle(crew):undefined} aria-hidden="true">{crew ? <CrewAvatar crew={crew} state={botState(crew)} /> : <AgentBot seed={name} state="idle" />}</span>;
 }
 
 /** The two answers to work held for you, in the words its card uses. */
@@ -163,8 +166,11 @@ export function AgentInbox({ initial }: { initial?: { updates: Reminder[]; asks:
     return () => { active = false; window.clearInterval(timer); };
   }, [crews.length, initial, to]);
 
-  const thread = useMemo(() => threadOf(updates, asks), [updates, asks]);
   const yours = useMemo(() => crews.filter(c => c.status !== "draft"), [crews]);
+  // Updates is your agents talking to you, and Mavo's own notes. A one-time task's result lives
+  // in the chat that asked for it; a deleted agent's go with it. Both showed here as "Removed".
+  const shownUpdates = useMemo(() => updates.filter(u => yours.some(c => c.id === u.crew_id) || u.crew_name.trim().toLowerCase() === "mavo"), [updates, yours]);
+  const thread = useMemo(() => threadOf(shownUpdates, asks), [shownUpdates, asks]);
   const waiting = yours.filter(c => c.held || c.question);
   const lastAgent = [...thread].reverse().find(t => t.from === "agent" && yours.some(c => c.id === t.agentId));
   const target = yours.find(c => c.id === (to ?? lastAgent?.agentId)) ?? yours[0];

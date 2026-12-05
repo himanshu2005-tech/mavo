@@ -2,6 +2,7 @@ import { Check } from "lucide-react";
 import type { CrewInstance, Thought } from "../types";
 import { TaskAnswer } from "./TaskAnswer";
 import { ago } from "./DesktopUpdateCard";
+import { BrowserLive } from "./BrowserLive";
 import { ThoughtCard, isCard } from "./ThoughtCard";
 import { WorkflowFlow, crewActions, liveNodes, type FlowStep } from "./WorkflowFlow";
 
@@ -22,6 +23,7 @@ export function LiveCycle({ crew }: { crew: CrewInstance }) {
   return <section className="live-cycle" data-asking={asking} aria-label="What it is doing now">
     <p className="live-line"><b>{asking ? "Needs your answer" : "Working now"}</b><span>started {ago(cycle.started_at)} ago</span></p>
     <div className="cycle-bar wide" aria-hidden="true"><i style={{ width: `${Math.round(cycle.done / Math.max(1, cycle.total) * 100)}%` }} /></div>
+    {!asking && <BrowserLive crewId={crew.id} />}
     {/* A run of several steps lists them; the guarded agent's own path folds away below. */}
     {!desk && cycle.steps.length > 1 && <ol className="live-steps">{cycle.steps.map((step, i) =>
       <li key={i} data-status={step.status}>

@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowRight, Check, Crown, Users, FileText, LoaderCircle, Minus, Plus, Send, ShieldCheck, UserCheck, X } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api";
-import { AgentBot } from "./AgentBot";
+import { CrewAvatar } from "./CrewAvatar";
 import { botState } from "./AgentGraph";
 import { useAppStore } from "../store/app";
 import type { CrewInstance } from "../types";
@@ -17,7 +17,7 @@ export function lineOf(crew: CrewInstance, all: CrewInstance[]) {
 function Face({ crew, onClick, onRemove }: { crew: CrewInstance; onClick: () => void; onRemove?: () => void }) {
   return <span className="line-chip">
     <button className="line-chip-main" onClick={onClick} title={`Open ${crew.name}`}>
-      <span className="map-face sm has-bot" style={agentStyle(crew)}><AgentBot seed={crew.id} state={botState(crew)} /></span>{crew.name}
+      <span className="map-face sm has-bot" style={agentStyle(crew)}><CrewAvatar crew={crew} state={botState(crew)} /></span>{crew.name}
     </button>
     {onRemove && <button className="line-chip-x" aria-label={`Stop taking work from ${crew.name}`} onClick={onRemove}><X size={12} /></button>}
   </span>;
@@ -65,7 +65,7 @@ export function LineSettings({ crew, crews }: { crew: CrewInstance; crews?: Crew
           {ups.map(u => <Face key={u.id} crew={u} onClick={() => open(u.id)} onRemove={() => void save({ upstream: ups.filter(x => x.id !== u.id).map(x => x.id) })} />)}
           {!ups.length && !adding && <span className="line-none">Nobody: it starts on its own schedule</span>}
           {adding
-            ? <select className="line-pick" autoFocus defaultValue="" onBlur={() => setAdding(false)} onChange={e => { const id = e.target.value; setAdding(false); if (id) void save({ upstream: [...ups.map(u => u.id), id] }); }}>
+            ? <select className="line-pick" aria-label="Choose an upstream Crew" autoFocus defaultValue="" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAdding(false); }} onChange={e => { const id = e.target.value; setAdding(false); if (id) void save({ upstream: [...ups.map(u => u.id), id] }); }}>
                 <option value="" disabled>Choose an agent…</option>
                 {candidates.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>

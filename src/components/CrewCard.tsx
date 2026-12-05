@@ -34,7 +34,16 @@ export function dayWords(days: number[]): string {
 export function triggerLine(crew: CrewInstance): string {
   switch (crew.trigger_type) {
     case "daily": {
-      const times = crew.daily_triggers?.length ? crew.daily_triggers.filter(t => t.enabled).map(t => t.time) : crew.schedule_time ? [crew.schedule_time] : [];
+      const on = crew.daily_triggers?.filter(t => t.enabled) ?? [];
+      const times = on.length ? on.map(t => t.time) : crew.schedule_time ? [crew.schedule_time] : [];
+      // A one-day reminder says its date, and a reminder on some days says which: "Daily at 6 PM"
+      // for one that only goes off on Sundays (or once, on 20 December) was wrong.
+      const dates = [...new Set(on.map(t => t.on_date).filter(Boolean))] as string[];
+      if (on.length && dates.length && on.every(t => t.on_date))
+        return "On " + dates.map(d => new Date(d + "T00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" })).join(", ") + " at " + [...new Set(times)].map(clock).join(", ");
+      const days = on[0]?.weekdays;
+      if (days && days.length < 7 && on.every(t => !t.on_date && t.weekdays.join() === days.join()))
+        return dayWords(days) + " at " + [...new Set(times)].map(clock).join(", ");
       return times.length ? "Daily at " + times.map(clock).join(", ") : "Daily";
     }
     case "interval": {

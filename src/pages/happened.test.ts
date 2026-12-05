@@ -1,8 +1,16 @@
-import { expect, it } from "vitest";
-import type { ActionRequest, CrewRun, Reminder } from "../types";
-import { happenings, troubles } from "./EmptyPages";
+import { afterEach, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import type { ActionRequest, CrewInstance, CrewRun, Reminder } from "../types";
+import { ActivityView, currentProblems, happenings, troubles, type Happening } from "./EmptyPages";
+import { useAppStore } from "../store/app";
 
-const NOW = Date.parse("2026-11-06T15:00:00Z");
+const crew = (over: Partial<CrewInstance> = {}): CrewInstance => ({
+  id: "jobs", name: "Placements Job Watch", status: "active", is_running: true,
+  runtime_state: "waiting", last_runtime_error: null, question: null,
+  last_run_at: "2026-11-06T12:00:00Z", updated_at: "2026-11-06T12:01:00Z", ...over,
+} as CrewInstance);
+afterEach(() => useAppStore.setState({crew: []}));
 const action = (over: Partial<ActionRequest>): ActionRequest => ({
   id: Math.random().toString(36).slice(2), crew_id: "jobs", crew_name: "Placements Job Watch", source: "crew", operation: "browser.read",
   arguments: {}, status: "completed", result: null, error: null, created_at: "2026-11-06T10:00:00", finished_at: null, ...over,
@@ -13,21 +21,45 @@ it("says what each agent did in plain words, with what it was about", () => {
   expect(list[0]).toMatchObject({ agent: "Placements Job Watch", what: "Opened a page", target: "example.com", outcome: "done" });
 });
 
-it("puts what went wrong lately first: one line per agent, how often, and the latest reason", () => {
-  const list = happenings([
-    action({ status: "failed", error: "Open a page in Mavo's browser first", created_at: "2026-11-06T03:56:00" }),
-    action({ status: "failed", error: "Open a page in Mavo's browser first", operation: "browser.click", created_at: "2026-11-06T03:55:00" }),
-    action({ crew_id: "credits", crew_name: "Credit Watch", status: "failed", error: "Old problem", created_at: "2026-10-20T10:00:00" }),
-  ], [], []);
-  expect(troubles(list, NOW)).toEqual([{ agentId: "jobs", agent: "Placements Job Watch", count: 2, reason: "Open a page in Mavo's browser first", at: "2026-11-06T03:56:00", fixed: false }]);
+it("lists only authoritative current blockers, even without recent failure logs", () => {
+  expect(troubles([crew({runtime_state: "error", last_runtime_error: "Reconnect this source.\nDiagnostic detail"})]))
+    .toEqual([{agentId: "jobs", agent: "Placements Job Watch", reason: "Reconnect this source.", at: "2026-11-06T12:00:00Z"}]);
+  expect(troubles([crew({runtime_state: "needs_input", question: "Which calendar?", last_runtime_error: "An earlier error"})])[0].reason).toBe("Which calendar?");
 });
 
-it("an agent that worked again since is fine now, and is not listed", () => {
+it("keeps old failures in history without showing resolved, paused, deleted or cancelled work as current", () => {
   const list = happenings([
     action({ status: "completed", created_at: "2026-11-06T12:00:00" }),
     action({ status: "failed", error: "Timed out", created_at: "2026-11-06T09:00:00" }),
   ], [], []);
-  expect(troubles(list, NOW)).toEqual([]);
+  expect(troubles([crew(), crew({id: "stopped", is_running: false, runtime_state: "error", last_runtime_error: "Google was disconnected"}),
+    crew({id: "paused", status: "paused", runtime_state: "error"}), crew({id: "draft", status: "draft", runtime_state: "needs_input"})])).toEqual([]);
+  useAppStore.setState({crew: [crew()]});
+  const html = renderToStaticMarkup(createElement<{initial?: Happening[]}>(ActivityView, {initial: list}));
+  expect(html).not.toContain('aria-label="Needs attention"');
+  expect(html).toContain("Failed"); // the audit record was not deleted
+  expect(html).not.toContain("tries failed");
+});
+
+it("does not let unrelated successful tool operations hide a still-blocked Crew", () => {
+  const current = crew({name: "New name", runtime_state: "error", last_runtime_error: "Sending is blocked"});
+  const list = happenings([action({status: "completed", operation: "browser.read"})], [], []);
+  expect(list[0].outcome).toBe("done");
+  expect(troubles([current])[0]).toMatchObject({agent: "New name", reason: "Sending is blocked"});
+});
+
+it("projects current problems once per Crew instead of replaying historic attempts", () => {
+  const blocked = crew({runtime_state: "needs_input", question: "Sign in to continue"});
+  expect(currentProblems([blocked, crew({id: "fine"})])).toEqual([{id: "current:jobs", agentId: "jobs", agent: "Placements Job Watch",
+    what: "Sign in to continue", outcome: "failed", reason: "Sign in to continue", at: "2026-11-06T12:00:00Z"}]);
+  expect(currentProblems([{...blocked, runtime_state: "working", question: null}])).toEqual([]);
+});
+
+it("does not surface stale error text during an automatic retry, a normal wait, or a daily budget pause", () => {
+  for (const runtime_state of ["working", "waiting", "waiting_event", "waiting_browser", "budget_paused", "stopped"]) {
+    expect(troubles([crew({runtime_state, last_runtime_error: "Old error"})])).toEqual([]);
+  }
+  expect(troubles([crew({runtime_state: "error", last_run_at: null})])[0]).toMatchObject({reason: "The current run needs attention", at: "2026-11-06T12:01:00Z"});
 });
 
 it("sessions and updates join the same timeline, newest first", () => {

@@ -1,0 +1,52 @@
+/* The Rooms view (agents on the left, a chat or an agent's room beside them), set to match the
+   map: flat, square, hairline rules, and each agent's state in the same colours (green running,
+   blue working, amber needs you, grey stopped). Loaded after the Swiss look. */
+:root .rooms {
+  --room-ok: #1fa971; --room-busy: #2f80ed; --room-needs: #e8a23a; --room-off: rgb(var(--ink-rgb) / .38);
+  --room-hair: rgb(var(--ink-rgb) / .13);
+}
+
+/* The rail */
+:root .rooms .rooms-rail { background: color-mix(in srgb, var(--text) 2.5%, var(--background)); }
+:root .rooms .rooms-heading span { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+:root .rooms .rooms-label { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+:root .rooms .room-new { border: 1px dashed rgb(var(--ink-rgb) / .3) !important; border-radius: 4px; color: var(--muted); justify-content: flex-start; transition: color .15s ease, border-color .15s ease, background .15s ease; }
+:root .rooms .room-new:hover { color: var(--text); border-color: var(--text) !important; background: var(--fill); }
+
+:root .rooms .room-row { --room-state: var(--room-ok); border-radius: 3px; transition: background .15s ease; }
+:root .rooms .room-row[data-state=working] { --room-state: var(--room-busy); }
+:root .rooms .room-row[data-state=needs] { --room-state: var(--room-needs); }
+:root .rooms .room-row:is([data-state=stopped],[data-state=draft],[data-state=done]) { --room-state: var(--room-off); }
+:root .rooms .room-row:hover { background: var(--fill); }
+:root .rooms .room-row[aria-current] { background: var(--fill); }
+:root[data-style] .rooms .room-active { box-shadow: none !important; }
+:root .rooms .room-row-text b { font-weight: 650; letter-spacing: -.01em; }
+:root .rooms .room-row-text > span { display: inline-flex; align-items: center; gap: 6px; }
+:root .rooms .room-row-text > span::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--room-state); }
+:root .rooms .room-row[data-state=working] .room-row-text > span::before { animation: rooms-pulse 1.4s ease-in-out infinite; }
+:root .rooms .room-row[data-state=needs] .room-row-text > span { color: var(--room-needs); }
+:root .rooms .room-number { font-variant-numeric: tabular-nums; color: var(--faint); }
+
+:root .rooms .room-overview { border: 1px solid var(--room-hair) !important; border-radius: 4px; transition: border-color .15s ease, background .15s ease; }
+:root .rooms .room-overview:hover { border-color: rgb(var(--ink-rgb) / .35) !important; background: var(--fill); }
+
+/* An agent's room */
+:root .rooms .room-head { border-bottom: 1px solid var(--room-hair) !important; }
+:root .rooms .room-head h2 { font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
+:root .rooms .room-sub .map-state { --room-state: var(--room-ok); display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 7px; border-radius: 999px !important; font-weight: 600;
+  color: var(--text); background: color-mix(in srgb, var(--room-state) 14%, transparent); }
+:root .rooms .room-sub .map-state[data-state=working] { --room-state: var(--room-busy); }
+:root .rooms .room-sub .map-state[data-state=needs] { --room-state: var(--room-needs); }
+:root .rooms .room-sub .map-state:is([data-state=stopped],[data-state=draft],[data-state=done]) { --room-state: var(--room-off); }
+:root .rooms .room-sub .map-state i { background: var(--room-state) !important; }
+
+:root .rooms .room-update { border: 1px solid var(--room-hair) !important; border-radius: 4px; }
+:root .rooms .room-update > header { color: var(--muted); }
+:root .rooms .room-ask, :root .rooms .room-needs { border: 1px solid var(--room-hair) !important; border-radius: 4px; }
+:root .rooms .ask-box { border: 1px solid var(--room-hair) !important; border-radius: 4px; transition: border-color .15s ease; }
+:root .rooms .ask-box:focus-within { border-color: rgb(var(--ink-rgb) / .45) !important; }
+
+:root .rooms .room-map.agent-activity { border: 1px solid var(--room-hair) !important; border-radius: 4px; }
+
+@keyframes rooms-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { :root .rooms .room-row .room-row-text > span::before { animation: none; } }

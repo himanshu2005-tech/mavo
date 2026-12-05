@@ -1,13 +1,16 @@
 import { TypedText } from "./TypedText";
-import { ArrowUpRight, Bell, Check, Clock, Globe, Keyboard, LoaderCircle, Send } from "lucide-react";
+import { actionName, plainText } from "../lib/plainWords";
+import { ArrowUpRight, Bell, Check, ChevronDown, Clock, Globe, Keyboard, LoaderCircle, Send } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
-import { CrewMembers } from './CrewMembers';
-import { firstRunLabel, firstRunLine, firstRunResult, setupBlockers } from '../lib/firstRun';
+import { CrewMembers, crewComposition } from './CrewMembers';
+import { firstRunLine, firstRunResult, levelName, setupBlockers, type FirstRunResult } from '../lib/firstRun';
 import {CrewChangePreview} from './CrewChangePreview';
 import { Understood } from './Understood';
 import { Report } from './Report';
-import { WorkflowFlow, type FlowStep } from './WorkflowFlow';
+import { WorkflowFlow, runPath, type FlowStep } from './WorkflowFlow';
 import { AgentBot } from './AgentBot';
+import { CrewAvatar } from './CrewAvatar';
 import { agentStyle } from './CrewFan';
 import { DeskSettingsLine, type DeskParams } from './DeskSettingsLine';
 import {FirstRunReads} from './FirstRunReads';
@@ -17,7 +20,7 @@ import { api, ApiError } from "../lib/api";
 import { useGoogleConnection } from "../lib/useGoogleConnection";
 import { RUN_TOOLS } from "../lib/actionRuleInput";
 import { useAppStore } from "../store/app";
-import { ActionAccessEditor, emptyRule, type ActionRule } from "./ActionAccessEditor";
+import { ActionAccessEditor, AskFirst, emptyRule, type ActionRule } from "./ActionAccessEditor";
 import { PermissionPicker, permissionLabels } from "./PermissionPicker";
 import { titles as actionTitles } from "./GoogleActionsPanel";
 import { DeleteCrewDialog } from "./DeleteCrewDialog";
@@ -26,6 +29,10 @@ import { ConnectorPermissions } from "./ConnectorAccounts";
 import { SaveLoginForm } from "./SaveLogin";
 import { SignInLink } from "./SiteLine";
 import { endLine, triggerLine } from "./CrewCard";
+import { groupedAccess, plainAccess, plainAccessText } from '../lib/plainAccess';
+import { plainError } from '../lib/shownText';
+import { RepeatLine, TestProgress } from './TestProgress';
+import { AgentFlow } from './AgentFlow';
 
 // Reading and finding things is allowed with one switch; doing things (click, type) is its own switch.
 const SAFE_OPERATIONS = ["browser.open", "browser.read", "browser.search", "browser.navigate", "browser.scroll", "browser.wait"];
@@ -35,7 +42,7 @@ const ACTING_OPERATIONS = ["browser.click", "browser.double_click", "browser.dra
 const PROJECT_OPERATIONS = ["project.create", "project.write", "project.read", "project.run"];
 const ACTION_FIELDS = ["domains", "folders", "apps", "recipients", "repositories"] as const;
 
-type Requested = { operation: string; domains?: string[]; folders?: string[]; apps?: string[]; recipients?: string[]; repositories?: string[] };
+type Requested = { operation: string; domains?: string[]; folders?: string[]; apps?: string[]; recipients?: string[]; repositories?: string[]; ask?: boolean | null };
 
 const unique = (values: string[]) => [...new Set(values)];
 // Running a script with limits needs its tools named; when the chat did not, offer the two that exist.
@@ -59,6 +66,16 @@ function describeSafe(actions: Requested[]): string {
   return (searches ? "Search the web" : "Open and read") + (sites.length ? " " + sites.join(", ") : "");
 }
 
+/** What "Tell me on my desktop" will actually do, said plainly: alerts at once, gathered into
+ *  Mavo's summary, or none. "New results show on the Mavo icon" hid that a routine report could
+ *  wait half an hour, and a News Pulse run showed no alert when it finished. */
+export function alertHint(on: boolean, delivery: "now" | "summary"): string {
+  if (!on) return "Off: its results stay in Mavo and nothing pops up.";
+  return delivery === "now"
+    ? "Each new result pops up on your desktop as soon as it is ready."
+    : "Its results wait for Mavo's summary, which gathers routine updates (every 30 minutes by default). Questions and problems still come at once.";
+}
+
 export function Switch({ on, onChange, disabled }: { on: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
   return <button type="button" role="switch" aria-checked={on} disabled={disabled} className="resource-switch" onClick={() => onChange(!on)}><span /></button>;
 }
@@ -78,7 +95,7 @@ const CELEBRATE_MS = 6500;
 
 /** The moment it works: a tick drawn in a ring, a soft burst of dots once, its bot hopping, and
  *  one line saying it is on. Plays once; still for reduced motion. */
-export function Celebration({ seed, name, passed }: { seed: string; name: string; passed: boolean }) {
+export function Celebration({ seed, name, passed, crew }: { seed: string; name: string; passed: boolean; crew?: CrewInstance }) {
   return <div className="celebrate" role="status">
     <div className="celebrate-art" aria-hidden="true">
       {Array.from({ length: 10 }, (_, i) => <i key={i} className="celebrate-dot" style={{ ["--a" as string]: `${i * 36}deg`, ["--d" as string]: `${(i % 3) * 60}ms` }} />)}
@@ -86,7 +103,7 @@ export function Celebration({ seed, name, passed }: { seed: string; name: string
         <circle className="celebrate-ring" cx="22" cy="22" r="19" />
         <path className="celebrate-tick" d="M13.5 22.5l6 6 11-12" />
       </svg>
-      <span className="celebrate-bot"><AgentBot seed={seed} state="ready" /></span>
+      <span className="celebrate-bot">{crew ? <CrewAvatar crew={crew} state="ready" /> : <AgentBot seed={seed} state="ready" />}</span>
     </div>
     <div className="celebrate-words">
       <b>{passed ? "It works" : "It's on"}</b>
@@ -111,13 +128,6 @@ function FoldIf({ fold, label, children }: { fold: boolean; label: string; child
 }
 
 type TestLevel = 'quick' | 'standard' | 'thorough';
-const TEST_LEVELS: [TestLevel, string][] = [['quick', 'Quick'], ['standard', 'Standard'], ['thorough', 'Thorough']];
-const TEST_HINTS: Record<TestLevel, string> = {
-  quick: '4 test emails, 1 fix round. Fastest and cheapest.',
-  standard: '8 test emails, up to 2 fix rounds.',
-  thorough: 'Every test email, up to 3 fix rounds. Most confidence, most cost.',
-};
-
 const SERVICE_NAMES: Record<string, string> = { gmail: "Gmail", calendar: "Calendar", tasks: "Tasks", drive: "Drive", contacts: "Contacts", youtube: "YouTube" };
 
 /** The Google reads a draft asks for (its capabilities, and each resource's read). */
@@ -135,7 +145,44 @@ function limitsOf(a: { domains?: string[]; folders?: string[]; recipients?: stri
  *  needs. Switched off below, an item shows as off. */
 /** While it is tested: what Mavo is doing, and why an agent is tested at all. Lines arrive one
  *  after another, typed, over a quiet moving scan. */
-export function TestingNote({ sample }: { sample: boolean }) {
+/** What Mavo's critic checked before this design was shown: each thing asked for, done, and
+ *  what it could not put right (it already had the design fixed once when it could). */
+export function CritiqueNote({ critique, crewId }: { critique: { verdict: "pass" | "fix"; covered: string[]; issues: string[]; revised: boolean }; crewId?: string }) {
+  // One quiet line; the details open on a tap, sliding down.
+  const [open, setOpen] = useState(false);
+  // "Fix it": the critic's own notes go back to Mavo for this design, as if the person typed
+  // them, so they never have to put a problem they did not find into words.
+  const [asked, setAsked] = useState(false);
+  const fix = () => {
+    const store = useAppStore.getState();
+    const chat = store.conversations.find(c => c.id === store.activeConversationId) ?? null;
+    if (!chat || !crewId || asked) return;
+    setAsked(true);
+    const message = "Please fix this: " + critique.issues.join("; ") + ".";
+    void import("../lib/chatController").then(m => m.sendCoreMessage(chat, message, crewId));
+  };
+  const canFix = critique.verdict === "fix" && critique.issues.length > 0 && !!crewId;
+  const head = critique.verdict === "pass"
+    ? critique.revised ? "Checked and improved by a critic" : "Checked by a critic"
+    : "Not quite right yet";
+  return <div className="critique" data-verdict={critique.verdict}>
+    <button type="button" className="critique-head" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+      <span className="critique-mark" aria-hidden="true">{critique.verdict === "pass" ? <Check size={12} strokeWidth={3} /> : "!"}</span>
+      <b>{head}</b>
+      <ChevronDown size={15} className="critique-chevron" aria-hidden="true" />
+    </button>
+    {canFix && <button type="button" className="btn-primary critique-fix" disabled={asked} onClick={fix}>{asked ? "Fixing…" : "Fix it"}</button>}
+    <AnimatePresence initial={false}>{open && <motion.div key="body" className="critique-body"
+      initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+      transition={{ duration: .3, ease: [.16, 1, .3, 1] }} style={{ overflow: "hidden" }}>
+      {critique.verdict === "pass" && critique.covered.length > 0 && <ul className="critique-ok">{critique.covered.map((c, i) => <li key={i} style={{ ["--i" as string]: i } as CSSProperties}><Check size={12} aria-hidden="true" />{c}</li>)}</ul>}
+      {critique.issues.length > 0 && <ul className="critique-bad">{critique.issues.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+      {critique.issues.length > 0 && !canFix && <p className="critique-hint">Tell Mavo in the chat what to change.</p>}
+    </motion.div>}</AnimatePresence>
+  </div>;
+}
+
+export function TestingNote({ sample, run }: { sample: boolean; run?: FirstRunResult }) {
   const lines = [
     sample
       ? "Mavo wrote a few made-up emails for this, so nothing real is read, sent or changed."
@@ -150,15 +197,21 @@ export function TestingNote({ sample }: { sample: boolean }) {
     return () => window.clearTimeout(t);
   }, [shown, lines.length]);
   return <div className="testing-note" role="status" aria-live="polite">
-    <div className="testing-head"><span className="testing-scan" aria-hidden="true"><i /></span><b>Testing how it behaves</b></div>
+    <div className="testing-head"><span className="testing-scan" aria-hidden="true"><i /></span><b>Testing how it behaves</b>{levelName(run) && <span className="test-mode" title="The test you chose">{levelName(run)}</span>}</div>
+    {run && run.kind !== 'workflow' && <TestProgress run={run} />}
     {lines.slice(0, shown).map((line, n) => <p key={n}><TypedText text={line} animate /></p>)}
   </div>;
 }
 
-export function NeedsList({ items }: { items: { key: string; text: string; on: boolean }[] }) {
+/** What an agent asks to do, one line each; a switch on each turns it on or off before it is
+ *  added (a line without a switch follows another, as Telegram follows desktop alerts). */
+export function NeedsList({ items, required = false }: { items: { key: string; text: string; on: boolean; sub?: boolean; onChange?: (on: boolean) => void }[]; required?: boolean }) {
   if (!items.length) return null;
-  return <div className="needs-list"><p className="needs-list-head">It will be allowed to</p>
-    <ul>{items.map((i, n) => <li key={i.key} data-off={!i.on || undefined} style={{ ["--i" as string]: n } as CSSProperties}><Check size={13} aria-hidden="true" /><span>{i.text}</span>{!i.on && <em>off</em>}</li>)}</ul></div>;
+  return <div className="needs-list"><p className="needs-list-head">{required ? "What it needs" : "Access for this agent"}</p><p className="instruction-hint">{required ? "Switch each one on to allow it. It can be turned on once its actions and reads are allowed." : "Allow only what it needs. This grants access, not permission to ignore confirmation settings."}</p>
+    <ul>{items.map((i, n) => <li key={i.key} data-off={!i.on || undefined} data-sub={i.sub || undefined} style={{ ["--i" as string]: n } as CSSProperties}>
+      <span>{i.text}</span>
+      {i.onChange ? <Switch on={i.on} onChange={i.onChange} /> : <em>{i.on ? "with alerts" : "off"}</em>}
+    </li>)}</ul></div>;
 }
 
 /** "Send to Telegram": this agent's alerts on the person's phone too. Saved at once. Needs its
@@ -203,13 +256,15 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
   const awaitingAnswers = !!plan?.questions?.length || plan?.phase === "needs_input";
   const routes = useAppStore(s => s.routes);
   const draftMode = crew.status === "draft";
+  const composition = crewComposition(crew);
+  const adaptive = crew.trigger_type !== 'daily' && crew.template_id !== 'computer' && !!composition?.agents.length &&
+    (draftMode || composition.agents.some(agent => agent.planning_mode === 'adaptive'));
 
-  // Mavo decided what a new agent needs: all of it starts on, shown in full, for the person to
-  // allow with one press (an inbox agent was added without its Gmail access, because those boxes
-  // started empty under "Change what it can do", and sat at "needs setup").
+  // Mavo decided what a new agent needs: all of it is listed first on the card ("What it needs"),
+  // off until the person switches it on, and the agent cannot be turned on until each is.
   const grantedReads = crew.permissions.filter(p => p.startsWith("google:")).map(p => p.slice(7)) as GoogleCapability[];
   const askedReads = draftMode && plan ? draftReads(plan.draft) : [];
-  const [caps, setCaps] = useState<GoogleCapability[]>(() => unique([...grantedReads, ...askedReads]) as GoogleCapability[]);
+  const [caps, setCaps] = useState<GoogleCapability[]>(() => grantedReads);
   const [connectorCaps, setConnectorCaps] = useState<string[]>(() => draftMode && plan?.draft.requested_connector_capabilities?.length
     ? unique([...crew.permissions.filter(p => p.startsWith("github:") || p.startsWith("feeds:")), ...plan.draft.requested_connector_capabilities])
     : crew.permissions.filter(p => p.startsWith("github:") || p.startsWith("feeds:")));
@@ -217,6 +272,15 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
   const [savedOperations, setSavedOperations] = useState<string[]>([]);
   // What the draft asks for is what the person asked for in chat, so it starts on.
   const [notifications, setNotifications] = useState(draftMode ? !!plan?.draft.requested_notifications : crew.permissions.includes("notifications:show"));
+  // When its desktop alerts come: as soon as a result is ready, or gathered into Mavo's summary.
+  // A Crew without its own choice follows Mavo's rule, shown here as what it does: reports from
+  // one that repeats on a timer wait for the summary; anything else comes at once. A new Crew
+  // starts on "right away": turning alerts on means wanting to hear when it runs.
+  const savedDelivery = (crew.configuration_plan as { delivery?: string } | null | undefined)?.delivery;
+  const [delivery, setDelivery] = useState<"now" | "summary">(
+    savedDelivery === "now" || savedDelivery === "summary" ? savedDelivery
+      : draftMode ? "now"
+      : crew.trigger_type === "interval" && !crew.schedule_time ? "summary" : "now");
   const [device, setDevice] = useState(draftMode ? !!plan?.draft.requested_device_metrics : crew.permissions.includes("device:read"));
   const [weather, setWeather] = useState(draftMode ? !!plan?.draft.requested_weather : crew.permissions.includes("weather:read"));
   // Freeing space deletes files: its own switch, saying exactly what goes. On for a draft, since
@@ -228,9 +292,13 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
   const touched = useRef(false);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [editing, setEditing] = useState(plan?.phase !== "ready");
+  // A complete draft still needs its access and test/add controls visible. "Ready" is
+  // configuration state, not proof that the user has activated this Crew.
+  const [editing, setEditing] = useState(draftMode || plan?.phase !== "ready");
   const [loading, setLoading] = useState(!!plan?.draft.requested_actions.length);
   const [policyError,setPolicyError]=useState(false);
+  const [confirmable,setConfirmable]=useState<string[]>([]);
+  const [mandatory,setMandatory]=useState<string[]>([]);
   const [policyRetry,setPolicyRetry]=useState(0);
   const [error, setError] = useState<string | null>(null);
   const google = useGoogleConnection(!awaitingAnswers);
@@ -253,11 +321,19 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
     void api.actionPolicies(crew.id, true).then(v => {
       if (!active) return;
       const relevant = v.actions.filter(a => plan.draft.requested_actions.some(r => r.operation === a.operation));
-      setSavedOperations(relevant.filter(a => a.rule.enabled).map(a => a.operation));
+      setConfirmable(relevant.filter(a=>a.read_only===false&&a.confirmation!=='mandatory').map(a=>a.operation));
+      setMandatory(relevant.filter(a=>a.confirmation==='mandatory').map(a=>a.operation));
+      // A draft's actions start off, even one copied from Mavo Core's own settings (Send email
+      // on for Core turned it on for every new agent): the person switches each one on.
+      const fresh = crew.status === "draft";
+      setSavedOperations(fresh ? [] : relevant.filter(a => a.rule.enabled).map(a => a.operation));
       setActions(Object.fromEntries(relevant.map(a => {
         const requested = plan.draft.requested_actions.find(r => r.operation === a.operation)!;
-        const rule = { ...a.rule };
-        if (!rule.enabled) for (const field of ACTION_FIELDS) if (!rule[field]?.length) rule[field] = requested[field] ?? [];
+        const rule = { ...a.rule, ...(fresh ? { enabled: false } : {}) };
+        if (!rule.enabled) { for (const field of ACTION_FIELDS) if (!rule[field]?.length) rule[field] = requested[field] ?? []; rule.ask = requested.ask ?? false; }
+        // Still a draft: Mavo Core's latest choice ("go out automatically") wins over a rule saved
+        // for an earlier version of it; the person's switch decides from here.
+        else if (crew.status === "draft" && requested.ask != null) rule.ask = requested.ask;
         return [a.operation, rule];
       })));
       setLoading(false);
@@ -266,38 +342,17 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
     return () => { active = false; };
   }, [crew.id, awaitingAnswers,policyRetry]);
 
-  // A draft refined in chat may now ask to read more: still untouched, it follows.
-  const askedKey = askedReads.join("|");
-  useEffect(() => {
-    if (!draftMode || touched.current || !askedKey) return;
-    setCaps(prev => unique([...prev, ...askedKey.split("|")]) as GoogleCapability[]);
-  }, [askedKey, draftMode]);
 
-  // Every action Mavo decided a new draft needs starts allowed, within the limits it asked for
-  // (its sites, folders, recipients); each is listed on the card, and can be switched off.
-  useEffect(() => {
-    if (loading || !plan || !draftMode) return;
-    setActions(prev => {
-      const next = { ...prev };
-      let changed = false;
-      for (const a of plan.draft.requested_actions) {
-        if (!next[a.operation]?.enabled && !savedOperations.includes(a.operation) && !touched.current) {
-          const limited = [a.domains, a.folders, appsOf(a), a.recipients].some(v => v?.length);
-          next[a.operation] = { ...emptyRule(), enabled: true, mode: limited ? "restricted" : "unrestricted", domains: a.domains ?? [], folders: a.folders ?? [], apps: appsOf(a), recipients: a.recipients ?? [] };
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [loading]);
+  // What a new draft needs starts off: the person switches on each thing it asked for, and
+  // it cannot be turned on until they have (missingNeeds).
 
   // A draft that sends, books or writes gets its whole path written as soon as it is shown:
   // the person sees every case it handles before testing it.
   const paths = (plan ?? {}) as { recipe?: { steps?: FlowStep[]; final?: string }; workflow_draft?: { steps?: FlowStep[]; final?: string }; workflow_writing?: string; workflow_problem?: string; changes_things?: boolean };
-  const wantsPath = draftMode && !!plan && !plan.questions?.length && !!paths.changes_things && !paths.recipe && !paths.workflow_draft && !paths.workflow_writing && !paths.workflow_problem;
+  const wantsPath = !adaptive && draftMode && !!plan && !plan.questions?.length && !!paths.changes_things && !paths.recipe && !paths.workflow_draft && !paths.workflow_writing && !paths.workflow_problem;
   const asked = useRef<string | null>(null);
   // How thoroughly its path is tested: the person's choice of time and cost against confidence.
-  const [level, setLevel] = useState<TestLevel>(((plan as { test_level?: TestLevel } | undefined)?.test_level) ?? 'standard');
+  const [level] = useState<TestLevel>(((plan as { test_level?: TestLevel } | undefined)?.test_level) ?? 'standard');
   useEffect(() => {
     if (!wantsPath || asked.current === crew.id) return;
     asked.current = crew.id;
@@ -321,6 +376,7 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
   const missing = granted.filter(c => !google.status?.capabilities?.includes(c));
   const usesBrowser = requestedActions.some(a => a.operation.startsWith("browser."));
   const directActions=requestedActions.filter(a=>![...safeOps,...actingOps,...projectOps].includes(a.operation));
+  const needed = draftMode ? missingNeeds(requestedActions, actions, readsAsked, caps) : [];
   const blockers=setupBlockers(plan.missing).filter(item=>!granted.some(cap=>item===`Allow ${cap}`)&&!connectorCaps.some(cap=>item===`Allow ${cap}`)&&!requestedActions.some(action=>item===`Allow ${action.operation}`&&actions[action.operation]?.enabled)&&!(item==='Allow desktop updates'&&notifications));
   const samePermissions=!touched.current&&notifications===crew.permissions.includes('notifications:show')&&device===crew.permissions.includes('device:read')&&weather===crew.permissions.includes('weather:read')&&clean===crew.permissions.includes('device:clean_temp')&&[...connectorCaps].sort().join('|')===crew.permissions.filter(p=>p.startsWith('github:')||p.startsWith('feeds:')).sort().join('|');
   // The test can be skipped. One that changes things then asks before its first few changes.
@@ -332,38 +388,44 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
   // What turning it on grants, in one line: the details fold away (granting is one step).
   const services = unique(requested.map(c => String(c).split(':')[0]));
   const READ_NAMES: Record<string, string> = { gmail: 'your Gmail', calendar: 'your Calendar', tasks: 'your Tasks', drive: 'your Drive', contacts: 'your contacts' };
-  const doing = unique(requestedActions.map(a => (actionTitles[a.operation] ?? a.operation.replace('.', ' ')).toLowerCase()));
+  const doing = unique(requestedActions.map(a => actionName(a.operation).toLowerCase()));
   const grantLine = `It will ${services.length ? `read ${services.map(s => READ_NAMES[s] ?? s).join(' and ')}` : 'work'}${doing.length ? `, and ${doing.join(', ')}` : ''}.`;
-  const direct = draftMode && !!paths.changes_things && !awaitingAnswers && (!!paths.workflow_draft || !!paths.workflow_writing || !!paths.recipe);
+  const direct = !adaptive && draftMode && !!paths.changes_things && !awaitingAnswers && (!!paths.workflow_draft || !!paths.workflow_writing || !!paths.recipe);
   const grant = draftMode && !!paths.changes_things && !awaitingAnswers && (services.length > 0 || doing.length > 0);
   // The path its tests passed, drawn: once there is one, it is what the crew runs.
   // Or the path written for this draft (Mavo drops one written for an earlier version of it).
-  const flow = paths.recipe ?? paths.workflow_draft;
-  const shownFlow = flow?.steps?.length ? flow : null;
+  // What it really runs: a team as its team, never a path written for it that would not run.
+  const flow = runPath(plan) as typeof paths.recipe;
+  const shownFlow = !adaptive && flow?.steps?.length ? flow : null;
+  // Its members' models, chosen on the one member map the card shows.
+  const chooseModel = draftMode ? (key: string, routeId: string | null) => { setError(null); api.setAgentModel(crew.id, key, routeId).then(item => useAppStore.getState().upsertCrew(item)).catch(e => setError(e instanceof Error ? e.message : 'Could not change the model.')); } : undefined;
   // The guarded agent: no program is written for it, so there is nothing of its own to test.
   const deskStep = shownFlow?.steps?.find(s => s.automation === 'agent.desk');
   const desk = !!deskStep;
   // Its hours, shown only where they mean something: a crew that reads a calendar.
   const deskParams = deskStep && shownFlow?.steps?.some(s => s.source === 'calendar') ? (deskStep.params ?? {}) as DeskParams : null;
-  const canSkip = draftMode && !plan.questions?.length && firstRun?.status !== 'passed' && firstRun?.status !== 'running';
   const askFirst = plan.ask_first && firstRun?.status === 'skipped' ? ` It asks you before its first ${plan.ask_first.count} changes.` : '';
 
   function setGroup(ops: string[], enabled: boolean) {
     touched.current = true;
     setActions(prev => ({
       ...prev,
-      ...Object.fromEntries(requestedActions.filter(a => ops.includes(a.operation)).map(a => [a.operation, { ...(prev[a.operation] ?? emptyRule()), enabled, mode: "restricted" as const, domains: a.domains ?? [], folders: a.folders ?? [], apps: appsOf(a), recipients: a.recipients ?? [] }])),
+      ...Object.fromEntries(requestedActions.filter(a => ops.includes(a.operation)).map(a => [a.operation, { ...(prev[a.operation] ?? emptyRule()), enabled, mode: "restricted" as const, domains: a.domains ?? [], folders: a.folders ?? [], apps: appsOf(a), recipients: a.recipients ?? [], ask: prev[a.operation]?.ask ?? a.ask ?? false }])),
     }));
   }
   const groupOn = (ops: string[]) => ops.length > 0 && ops.every(op => actions[op]?.enabled);
 
   async function save(skipTest = false) {
-    const confirming=!skipTest&&firstRun?.status==='passed'&&firstRun.kind==='action_preview'&&!firstRun.confirmed&&samePermissions&&!!firstRun.adapter_id&&firstRun.generation!=null;
+    const confirming=(!adaptive||composition?.agents.every(agent=>agent.planning_mode==='adaptive'))&&!skipTest&&firstRun?.status==='passed'&&firstRun.kind==='action_preview'&&!firstRun.confirmed&&samePermissions&&!!firstRun.adapter_id&&firstRun.generation!=null;
     setBusy(true); setError(null);
     try {
       const item = confirming
         ? await api.activateCrewPreview(crew.id,firstRun!.adapter_id!,firstRun!.generation!)
-        : await api.setCrewAccess(crew.id, { capabilities: granted, connector_capabilities: connectorCaps, actions, notifications, device_metrics: device, temp_cleanup: !!cleanup && clean, weather, route_id: route || null, skip_test: skipTest, test_level: level });
+        : await api.setCrewAccess(crew.id, { capabilities: granted, connector_capabilities: connectorCaps, actions, notifications, device_metrics: device, temp_cleanup: !!cleanup && clean, weather, route_id: route || null, skip_test: skipTest, test_level: level, ...(adaptive && draftMode ? { planning_mode: 'adaptive' as const } : {}) });
+      if (notifications && delivery !== savedDelivery) {
+        await api.setDelivery(item.id, delivery);
+        if (item.configuration_plan) item.configuration_plan = { ...item.configuration_plan, delivery };
+      }
       touched.current=false;
       if (draftMode && item.status !== "draft") celebrated.add(item.id);
       useAppStore.getState().upsertCrew(item);
@@ -385,9 +447,9 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
       crew.hotkey ? { icon: <Keyboard size={12} />, text: crew.hotkey, tone: "" } : null,
     ].filter(Boolean) as { icon: ReactNode; text: string; tone: string }[];
     return <section className={"surface setup added-card" + (entering ? " setup-enter" : "")} aria-label={`${crew.name} is added`}>
-      {(fresh || celebrating) && <Celebration seed={crew.id} name={crew.name} passed={celebrating} />}
+      {(fresh || celebrating) && <Celebration seed={crew.id} name={crew.name} passed={celebrating} crew={crew} />}
       <div className="added-top">
-        <span className="map-face lg has-bot" style={agentStyle(crew)}><AgentBot seed={crew.id} state={crew.is_running ? "ready" : "stopped"} /></span>
+        <span className="map-face lg has-bot" style={agentStyle(crew)}><CrewAvatar crew={crew} state={crew.is_running ? "ready" : "stopped"} /></span>
         <div className="min-w-0 flex-1">
           <h3>{crew.name}</h3>
           <p className="added-job">{crew.responsibilities}</p>
@@ -405,18 +467,41 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
     </section>;
   }
   return <section className={"surface setup birth" + (fresh ? " birth-added" : "") + (entering ? " setup-enter" : "")} aria-label="Crew setup">
-    {(fresh || celebrating) && <Celebration seed={crew.id} name={crew.name} passed={celebrating} />}
+    {(fresh || celebrating) && <Celebration seed={crew.id} name={crew.name} passed={celebrating} crew={crew} />}
     <div className="flex items-start justify-between gap-3">
       <div className="flex min-w-0 items-start gap-3">
-        <span className={"map-face lg has-bot" + (entering ? " orb-forming" : "")} style={agentStyle(crew)}><AgentBot seed={crew.id} state={testing ? "working" : "ready"} /></span>
+        <span className={"map-face lg has-bot" + (entering ? " orb-forming" : "")} style={agentStyle(crew)}><CrewAvatar crew={crew} state={testing ? "working" : "ready"} /></span>
         <div className="min-w-0"><h3 className="text-[15px] font-semibold text-zinc-50"><TypedText text={crew.name} animate={entering} /><span className="setup-state">{draftMode ? "Draft" : "Added"}</span></h3>{!awaitingAnswers && <p className="mt-0.5 text-[13px] text-zinc-500">{summary}</p>}</div>
       </div>
       {!draftMode && <button className="btn-quiet !p-1.5" aria-label={"Open " + crew.name} onClick={() => useAppStore.getState().openAgent(crew.id)}><ArrowUpRight size={14} /></button>}
     </div>
     {draftMode && !awaitingAnswers && <Understood text={draft.responsibilities} onChange={onRefine ? () => onRefine(crew.id) : undefined} />}
-    {testing && <TestingNote sample={firstRun?.tested_with === "sample"} />}
-    {!shownFlow && paths.workflow_writing && draftMode && <p className="mt-3 text-[13px] text-zinc-400" role="status">Writing its full path, every case it handles…</p>}
-    {!shownFlow && paths.workflow_problem && draftMode && <p className="mt-3 text-[13px] text-zinc-500">Its path could not be written: {paths.workflow_problem} <button type="button" className="btn-quiet !px-0" onClick={() => { asked.current = null; api.draftWorkflow(crew.id).then(item => useAppStore.getState().upsertCrew(item)).catch(() => undefined); }}>Try again</button></p>}
+    {/* First, what it needs the person's OK for: everything it may read, change or send. */}
+    {draftMode && !awaitingAnswers && <NeedsList required items={[
+        ...readsAsked.map(c => ({ key: c, text: `${SERVICE_NAMES[c.split(":")[0]] ?? plainAccess(c)}: ${permissionLabels[c] ?? plainAccess(c)}`, on: caps.includes(c),
+          onChange: (v: boolean) => { touched.current = true; setCaps(prev => (v ? unique([...prev, c]) : prev.filter(x => x !== c)) as GoogleCapability[]); } })),
+        ...requestedActions.map(a => ({ key: a.operation, text: actionName(a.operation) + limitsOf(a), on: !!actions[a.operation]?.enabled,
+          onChange: (v: boolean) => setGroup([a.operation], v) })),
+        ...(draft.requested_notifications ? [{ key: "alerts", text: "Show desktop alerts", on: notifications, onChange: (v: boolean) => { touched.current = true; setNotifications(v); } }] : []),
+        ...(draft.requested_telegram ? [{ key: "telegram", text: "Send its alerts to your Telegram", on: notifications }] : []),
+        ...(draft.requested_device_metrics ? [{ key: "device", text: "Read device metrics", on: device, onChange: (v: boolean) => { touched.current = true; setDevice(v); } }] : []),
+        ...(cleanup ? [{ key: "cleanup", text: `Delete Windows temp files older than ${cleanup.clean_temp_days} day(s)${cleanup.empty_recycle_bin ? ' and permanently empty the Recycle Bin' : ' (not the Recycle Bin)'}`, on: clean, onChange: (v: boolean) => { touched.current = true; setClean(v); } }] : []),
+        ...(draft.requested_weather ? [{ key: "weather", text: "Read weather forecasts", on: weather, onChange: (v: boolean) => { touched.current = true; setWeather(v); } }] : []),
+        ...groupedAccess(draft.requested_connector_capabilities ?? []).map(c => ({ key: c, text: plainAccess(c), on: c.startsWith("feeds:") ? connectorCaps.some(x => x.startsWith("feeds:")) : connectorCaps.includes(c),
+          onChange: (v: boolean) => { touched.current = true; setConnectorCaps(prev => v ? unique([...prev, ...(c.startsWith("feeds:") ? (draft.requested_connector_capabilities ?? []).filter(x => x.startsWith("feeds:")) : [c])]) : prev.filter(x => c.startsWith("feeds:") ? !x.startsWith("feeds:") : x !== c)); } })),
+      ]} />}
+    {draftMode && !awaitingAnswers && !loading && (confirmable.length>0||mandatory.length>0) && <section className="setup-confirmation">
+      <h4 className="group-title">When should it ask?</h4><p className="instruction-hint">These settings are separate from access. Turning one on asks before every matching action.</p>
+      {confirmable.filter(op=>actions[op]?.enabled).map(op=><AskFirst key={op} label={`Ask before ${actionTitles[op]??op}`} on={!!actions[op]?.ask} onChange={ask=>{touched.current=true;setActions(prev=>({...prev,[op]:{...prev[op],ask}}));}}/>)}
+      {mandatory.map(op=><p className="instruction-hint" key={op}>{actionTitles[op]??op}: confirmation is always required.</p>)}
+    </section>}
+    {testing && <TestingNote sample={firstRun?.tested_with === "sample"} run={firstRun?.status === "running" ? firstRun : undefined} />}
+    {draftMode && draft.critique && <CritiqueNote critique={draft.critique} crewId={crew.id} />}
+    {!adaptive && !shownFlow && paths.workflow_writing && draftMode && <p className="mt-3 text-[13px] text-zinc-400" role="status">Writing its full path, every case it handles…</p>}
+    {!adaptive && !shownFlow && paths.workflow_problem && draftMode && <p className="mt-3 text-[13px] text-zinc-500">Its path could not be written: {paths.workflow_problem} <button type="button" className="btn-quiet !px-0" onClick={() => { asked.current = null; api.draftWorkflow(crew.id).then(item => useAppStore.getState().upsertCrew(item)).catch(() => undefined); }}>Try again</button></p>}
+    {(plan as { pipeline?: string }).pipeline === 'three_stage' && !awaitingAnswers
+      ? <details className="setup-how"><summary>How it works</summary><AgentFlow crew={crew} /></details>
+      : adaptive && !awaitingAnswers && <details className="setup-how"><summary>How it works</summary><p className="mt-3 text-[13px] text-zinc-400">Each agent plans this run from its goal and allowed tools, then adjusts from actual results. Your saved access and schedule stay unchanged.</p><CrewMembers crew={crew} expanded onModel={chooseModel} /></details>}
     {desk && deskParams && <DeskSettingsLine crewId={crew.id} params={deskParams} />}
     {/* How it works, step by step: there when wanted, folded otherwise. */}
     {shownFlow && <details className="setup-how"><summary>How it works</summary><WorkflowFlow steps={shownFlow.steps!} final={shownFlow.final} actions={requestedActions.map(a => a.operation)}/></details>}
@@ -428,7 +513,7 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
     {weak.length > 0 && (firstRun?.status === 'partial' || firstRun?.status === 'failed') && <div className="mt-2 text-[13px] text-zinc-400">
       <p>It may not handle these well:</p>
       <ul className="mt-1 list-inside list-disc text-zinc-500">{weak.slice(0, 5).map(name => <li key={name}>{name}</li>)}</ul>
-      {firstRun?.status === 'partial' && draftMode && <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => { setBusy(true); setError(null); api.acceptWorkflow(crew.id).then(item => useAppStore.getState().upsertCrew(item)).catch(e => setError(e instanceof Error ? e.message : 'Could not turn it on.')).finally(() => setBusy(false)); }}>Turn it on anyway</button>}
+      {firstRun?.status === 'partial' && draftMode && <button type="button" className="btn-secondary mt-2" disabled={busy || needed.length > 0} onClick={() => { setBusy(true); setError(null); api.acceptWorkflow(crew.id).then(item => useAppStore.getState().upsertCrew(item)).catch(e => setError(e instanceof Error ? e.message : 'Could not turn it on.')).finally(() => setBusy(false)); }}>Turn it on anyway</button>}
     </div>}
     <FirstRunReads result={firstRun}/>
     {!!firstRun?.tests?.length && firstRun.status !== 'running' && <details className="mt-2 text-[13px] text-zinc-400"><summary>Tests</summary>
@@ -443,7 +528,9 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
       </li>)}</ul>
     </details>}
     {firstRun?.preview && firstRun.kind!=='action_preview' && firstRun.tested_with!=='sample' && <div className="mt-3"><Report compact text={firstRun.preview} /></div>}
-    {!editing && !plan.questions?.length && !!plan.missing?.length && <div className="notice mt-4">{plan.missing[0]}</div>}
+    {firstRun?.status === 'passed' && firstRun.repeat && <RepeatLine repeat={firstRun.repeat} />}
+    {firstRun?.status === 'passed' && !!firstRun.routine?.length && <p className="setup-routine"><span>Its routine</span>{firstRun.routine.join(' → ')}</p>}
+    {!editing && !plan.questions?.length && !!plan.missing?.length && <div className="notice mt-4">{plainAccessText(plan.missing[0])}</div>}
 
     {editing && !awaitingAnswers && <div className="mt-5 space-y-4">
       {!routes.length && <div className="notice"><p>Add a model first: this agent needs one to think with.</p><button type="button" className="btn-secondary mt-2" onClick={() => useAppStore.getState().setPage("settings")}>Add a model</button></div>}
@@ -451,16 +538,8 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
 
       {loading && <p role="status" className="flex items-center gap-2 text-[13px] text-zinc-500"><LoaderCircle size={13} className="animate-spin" />Loading…</p>}
       {missing.length > 0 && <div className="notice"><p>Connect Google to continue.</p><button className="btn-secondary mt-2" disabled={google.pending || google.busy} onClick={() => void google.connect({ capabilities: granted })}>{google.pending ? "Connecting…" : "Connect Google"}</button></div>}
-      {draftMode && <NeedsList items={[
-        ...readsAsked.map(c => ({ key: c, text: `${SERVICE_NAMES[c.split(":")[0]] ?? c}: ${permissionLabels[c]}`, on: caps.includes(c) })),
-        ...requestedActions.map(a => ({ key: a.operation, text: (actionTitles[a.operation] ?? a.operation.replace(".", " ")) + limitsOf(a), on: loading || !!actions[a.operation]?.enabled })),
-        ...(draft.requested_notifications ? [{ key: "alerts", text: "Show desktop alerts", on: notifications }] : []),
-        ...(draft.requested_telegram ? [{ key: "telegram", text: "Send its alerts to your Telegram", on: notifications }] : []),
-        ...(draft.requested_device_metrics ? [{ key: "device", text: "Read device metrics", on: device }] : []),
-        ...(draft.requested_weather ? [{ key: "weather", text: "Read weather forecasts", on: weather }] : []),
-        ...(draft.requested_connector_capabilities ?? []).map(c => ({ key: c, text: c, on: connectorCaps.includes(c) })),
-      ]} />}
-      <FoldIf fold={grant} label="Change what it can do">
+
+      <FoldIf fold={grant} label="More options">
       {readsAsked.length > 0 && <div><h4 className="group-title">What it can read</h4><PermissionPicker value={caps.filter(c => !WRITES.test(c))} suggested={readsAsked} allowed={readsAsked} disabled={busy} onChange={value=>{touched.current=true;setCaps(value);}} /></div>}
       {!!draft.requested_connector_capabilities?.length && <div><h4 className="group-title">Accounts</h4><ConnectorPermissions value={connectorCaps} onChange={setConnectorCaps} allowed={draft.requested_connector_capabilities} /><button className="btn-quiet mt-2" onClick={() => useAppStore.getState().setPage("resources")}>Connect in Resources</button></div>}
 
@@ -474,35 +553,28 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
         {draft.requested_weather && <Row title="Read weather forecasts"><Switch on={weather} onChange={setWeather} /></Row>}
       </div>}
 
-      {!!directActions.length&&!loading&&<div><h4 className="group-title">What it can change</h4><div className="space-y-3">{directActions.map(action=><div key={action.operation} className="rounded-xl border border-line p-4"><p className="mb-2 text-sm">{actionTitles[action.operation] ?? action.operation.replace('.', ' · ')}</p><ActionAccessEditor operation={action.operation} value={actions[action.operation]??emptyRule()} onChange={value=>{touched.current=true;setActions(previous=>({...previous,[action.operation]:value}));}}/></div>)}</div></div>}
+      {!!directActions.length&&!loading&&<div><h4 className="group-title">What it can change</h4><div className="space-y-3">{directActions.map(action=><div key={action.operation} className="rounded-xl border border-line p-4"><p className="mb-2 text-sm">{actionName(action.operation)}</p><ActionAccessEditor operation={action.operation} canAsk={!draftMode&&confirmable.includes(action.operation)} value={actions[action.operation]??emptyRule()} onChange={value=>{touched.current=true;setActions(previous=>({...previous,[action.operation]:value}));}}/></div>)}</div></div>}
       </FoldIf>
-      {blockers.length>0&&<div className="notice" role={'setup_confirmed' in plan&&plan.setup_confirmed?'alert':'status'}><p>To test it, first:</p><ul className="mt-2 list-inside list-disc">{blockers.map(item=><li key={item}>{readableBlocker(item)}</li>)}</ul></div>}
-      {firstRun?.status==='failed'&&firstRun.kind!=='workflow'&&<p role="alert" className="notice error-notice">The test didn’t work: {firstRun.message}</p>}
+      {!direct&&blocked&&blockers.length>0&&<div className="notice" role={'setup_confirmed' in plan&&plan.setup_confirmed?'alert':'status'}><p>To turn it on, first:</p><ul className="mt-2 list-inside list-disc">{blockers.map(item=><li key={item}>{readableBlocker(item)}</li>)}</ul></div>}
+      {firstRun?.status==='failed'&&firstRun.kind!=='workflow'&&<p role="alert" className="notice error-notice">Trying it on a sample didn’t work: {plainAccessText(plainError(firstRun.message))} You can still turn it on: it learns from its own runs.</p>}
       <CrewChangePreview result={firstRun}/>
+      {needed.length > 0 && !loading && <p className="notice needs-first" role="status">Allow what it needs to turn it on: {needed.join(", ")}.</p>}
 
       {direct ? <>
         {/* A crew that sends or books: on at once with its checked plan, asking before its first
             changes. Testing is there for whoever wants it, never in the way. */}
         <div className="flex flex-wrap items-center gap-3">
-          <button className="btn-primary" disabled={busy || loading || policyError || testing || !shownFlow} onClick={() => void save(true)}>
+          <button className="btn-primary" disabled={busy || loading || policyError || testing || !shownFlow || needed.length > 0} onClick={() => void save(true)}>
             {(busy || loading) && <LoaderCircle size={13} className="animate-spin" />}{shownFlow ? 'Turn it on' : 'Writing its plan…'}
           </button>
         </div>
-        {!desk && <details className="text-[13px] text-zinc-400" open={testing || undefined}><summary>Test it first</summary>
-          <div className="mt-2 space-y-2">
-            <div className="segmented" role="radiogroup" aria-label="How thoroughly to test">
-              {TEST_LEVELS.map(([key, label]) => <button key={key} type="button" role="radio" aria-checked={level === key} aria-pressed={level === key} disabled={busy || testing} onClick={() => setLevel(key)}>{label}</button>)}
-            </div>
-            <p className="text-[12px] text-zinc-500">{TEST_HINTS[level]}</p>
-            <button type="button" className="btn-secondary" disabled={busy || loading || policyError || testing || !shownFlow} onClick={() => void save()}>{testing ? 'Testing…' : firstRun?.kind === 'workflow' ? 'Test again' : 'Start the test'}</button>
-          </div>
-        </details>}
       </> : <div className="flex flex-wrap items-center gap-3">
-        <button className="btn-primary" disabled={busy || loading || policyError || blocked || (draftMode && !!plan.questions?.length)} onClick={() => void save()}>
-          {(busy || loading || testing) && <LoaderCircle size={13} className="animate-spin" />}{draftMode ? busy ? 'Testing…' : firstRun?.kind==='action_preview'&&!samePermissions?'Test again':firstRunLabel(firstRun) : "Save"}
+        {/* No test needed: it is turned on, learns from its own runs, and one that changes
+            things asks first. Trying it on a sample is there for whoever wants it. */}
+        {draftMode ? <button className="btn-primary" disabled={busy || loading || policyError || blocked || testing || !!plan.questions?.length || needed.length > 0} onClick={() => void save(firstRun?.status !== 'passed')}>
+          {(busy || loading) && <LoaderCircle size={13} className="animate-spin" />}Turn it on
         </button>
-        {canSkip && <button type="button" className="btn-quiet" disabled={busy || loading || policyError} onClick={() => void save(true)}>Skip test</button>}
-        {canSkip && plan.changes_things && <span className="text-[12px] text-zinc-500">If you skip it, it asks you before its first 3 changes.</span>}
+        : <button className="btn-primary" disabled={busy || loading || policyError || blocked} onClick={() => void save()}>{(busy || loading) && <LoaderCircle size={13} className="animate-spin" />}Save</button>}
         {policyError&&<button type="button" className="btn-secondary" onClick={()=>{setLoading(true);setError(null);setPolicyRetry(value=>value+1);}}>Retry loading actions</button>}
         {/* Signing in ahead is optional: the agent says at run time if the site needs it. */}
         {sites[0] && <SignInLink host={sites[0]} />}
@@ -510,15 +582,22 @@ export function CrewSetupCard({ crew, onRefine }: { crew: CrewInstance; onRefine
 
       <details className="setup-more"><summary>More</summary>
         <div className="mt-4 space-y-4">
-          {!shownFlow && <CrewMembers crew={crew} onModel={draftMode?(key,routeId)=>{setError(null);api.setAgentModel(crew.id,key,routeId).then(item=>useAppStore.getState().upsertCrew(item)).catch(e=>setError(e instanceof Error?e.message:'Could not change the model.'));}:undefined}/>}
+          {/* Shown once: under How it works for agents that plan their own steps. */}
+          {!shownFlow && !adaptive && <CrewMembers crew={crew} onModel={chooseModel}/>}
           {!loading && (safeOps.length > 0 || crew.template_id !== "schedule") && <div className="list-card">
             {safeOps.length > 0 && <Row title={describeSafe(requestedActions.filter(a => safeOps.includes(a.operation)))}><Switch on={groupOn(safeOps)} onChange={v => setGroup(safeOps, v)} /></Row>}
-            {crew.template_id !== "schedule" && <Row title="Tell me on my desktop" hint="New results show on the Mavo icon."><Switch on={notifications} onChange={setNotifications} /></Row>}
+            {crew.template_id !== "schedule" && <Row title="Tell me on my desktop" hint={alertHint(notifications, delivery)}><Switch on={notifications} onChange={setNotifications} /></Row>}
+            {crew.template_id !== "schedule" && notifications && <Row title="When">
+              <div className="segmented" role="group" aria-label="When its desktop alerts come">
+                {([["now", "Right away"], ["summary", "In Mavo's summary"]] as const).map(([id, label]) =>
+                  <button key={id} type="button" aria-pressed={delivery === id} onClick={() => { touched.current = true; setDelivery(id); }}>{label}</button>)}
+              </div>
+            </Row>}
             {crew.template_id !== "schedule" && <TelegramRow crew={crew} alerts={notifications} />}
           </div>}
           <details className="setup-more"><summary>Advanced</summary><div className="mt-4 space-y-4">
           <p className="whitespace-pre-wrap text-[13px] leading-6 text-zinc-400">{crew.responsibilities}</p>
-          {requestedActions.length > directActions.length && <div className="space-y-3">{requestedActions.filter(a=>!directActions.includes(a)).map(a => <div key={a.operation} className="rounded-xl border border-line p-4"><p className="mb-3 text-xs font-medium">{a.operation.replace(".", " · ")}{savedOperations.includes(a.operation) && <span className="ml-2 badge">Already allowed</span>}</p><ActionAccessEditor operation={a.operation} value={actions[a.operation] ?? { ...emptyRule(), folders: a.folders ?? [], domains: a.domains ?? [], apps: a.apps ?? [], recipients: a.recipients ?? [] }} onChange={v => { touched.current = true; setActions({ ...actions, [a.operation]: v }); }} /></div>)}</div>}
+          {requestedActions.length > directActions.length && <div className="space-y-3">{requestedActions.filter(a=>!directActions.includes(a)).map(a => <div key={a.operation} className="rounded-xl border border-line p-4"><p className="mb-3 text-xs font-medium">{actionName(a.operation)}{savedOperations.includes(a.operation) && <span className="ml-2 badge">Already allowed</span>}</p><ActionAccessEditor operation={a.operation} canAsk={!draftMode&&confirmable.includes(a.operation)} value={actions[a.operation] ?? { ...emptyRule(), folders: a.folders ?? [], domains: a.domains ?? [], apps: a.apps ?? [], recipients: a.recipients ?? [] }} onChange={v => { touched.current = true; setActions({ ...actions, [a.operation]: v }); }} /></div>)}</div>}
           {usesBrowser && <div><h4 className="group-title">Site uses a password?</h4><SaveLoginForm compact defaultSite={siteGuess(crew.responsibilities, requestedActions)} /></div>}
           </div></details>
           {draftMode && <button type="button" className="btn-quiet" onClick={() => setDeleting(true)}>Discard this draft</button>}
@@ -550,11 +629,23 @@ function SetupChoices({ crewId, choices }: { crewId: string; choices: string[] }
   </div>;
 }
 
+/** What a new agent still needs the person to allow before it can be turned on: each action it
+ *  asked for and each thing it asked to read, by name. */
+export function missingNeeds(requested: { operation: string }[], actions: Record<string, { enabled?: boolean } | undefined>, reads: string[], caps: string[]): string[] {
+  return [
+    ...requested.filter(a => !actions[a.operation]?.enabled).map(a => actionName(a.operation)),
+    ...reads.filter(c => !caps.includes(c)).map(c => `${SERVICE_NAMES[c.split(":")[0]] ?? plainAccess(c)}: ${permissionLabels[c as keyof typeof permissionLabels] ?? plainAccess(c)}`),
+  ];
+}
+
 /** "Allow gmail:read" as a person reads it: "Allow it to read inbox headers". */
 function readableBlocker(item: string): string {
   const grant = /^Allow ([a-z]+:[a-z]+)$/.exec(item)?.[1] as keyof typeof permissionLabels | undefined;
   if (grant && permissionLabels[grant]) return "Allow it to " + permissionLabels[grant].charAt(0).toLowerCase() + permissionLabels[grant].slice(1);
   const op = /^Allow (\w+\.\w+)$/.exec(item)?.[1];
-  if (op) return "Allow it to " + (actionTitles[op] ?? op.replace(".", " ")).toLowerCase();
-  return item;
+  if (op) return "Allow it to " + actionName(op).charAt(0).toLowerCase() + actionName(op).slice(1);
+  // "Review github.create_issue repositories limits": which places it may do that, in words.
+  const limits = /^Review (\w+\.\w+) (\w+) limits$/.exec(item);
+  if (limits) return `Check where it may ${actionName(limits[1]).charAt(0).toLowerCase() + actionName(limits[1]).slice(1)} (${limits[2]})`;
+  return plainText(item);
 }

@@ -1,19 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowUpRight, BellDot, BellOff, Bot, ChevronLeft, ChevronRight, CircleAlert, Power } from "lucide-react";
+import { ArrowUpRight, BellDot, BellOff, Bot, ChevronLeft, ChevronRight, CircleAlert, Plus, Power } from "lucide-react";
+import { QuickCreate } from "../components/QuickCreate";
 import { CrewQuickList } from "../components/CrewQuickList";
-import { OPEN_CREW, OPEN_PAGE } from "../lib/openCrew";
+import { OPEN_ASK, OPEN_CREW, OPEN_PAGE } from "../lib/openCrew";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { MUTE_CHOICES, countdown, useMute } from "../lib/mute";
 import { ReminderWatcher } from "../components/ReminderWatcher";
-import { DesktopUpdateCard, ago } from "../components/DesktopUpdateCard";
+import { DesktopUpdateCard, ago, isGlance, needsYou } from "../components/DesktopUpdateCard";
+import { DriveBot, type Driving } from "../components/DriveBot";
 import type { Reminder } from "../types";
-import { speak } from "./ReminderOverlay";
-
+import { speakText, stopSpeaking } from "../lib/voice";
+/** The desktop icon's mark: always this thin "M" on its dark tile. The person asked for it to
+ *  stay this way; the brand logo elsewhere does not replace it. */
 function MavoMark() {
-  return <svg className="orb-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 19V6.2c0-.5.6-.7.9-.3L12 14.4l6.6-8.5c.3-.4.9-.2.9.3V19" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+  return <svg className="orb-mark" data-desktop-mark="thin-m" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 19V6.2c0-.5.6-.7.9-.3L12 14.4l6.6-8.5c.3-.4.9-.2.9.3V19" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 }
 
 type Status = { paused: boolean; running: number; pending: number; needs?: { id: string; name: string; reason: string }[]; working?: string[] };
@@ -58,6 +61,21 @@ export function StatusOverlay() {
   return <><ReminderWatcher onMissed={setMissed} onError={setDeliveryError} /><StatusOverlayContent missed={missed} setMissed={setMissed} deliveryError={deliveryError} /></>;
 }
 
+const MORPH_OUT_MS = 110;
+const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Which corner of the screen the icon is in ("bottom-right"…): the card grows out of it. */
+function corner(): string {
+  if (typeof window === "undefined" || !window.screen) return "bottom-right";
+  const x = window.screenX + window.outerWidth / 2, y = window.screenY + window.outerHeight / 2;
+  const s = window.screen as Screen & { availLeft?: number; availTop?: number };
+  const right = x >= (s.availLeft ?? 0) + s.availWidth / 2, bottom = y >= (s.availTop ?? 0) + s.availHeight / 2;
+  return `${bottom ? "bottom" : "top"}-${right ? "right" : "left"}`;
+}
+
+/** How long a routine update stays out, and again after the pointer leaves it. */
+export const FOLD_MS = 8000;
+const FOLD_AGAIN_MS = 4000;
+
 function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   missed: Reminder[]; setMissed: React.Dispatch<React.SetStateAction<Reminder[]>>; deliveryError: string | null;
 }) {
@@ -73,9 +91,12 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   const [peek, setPeek] = useState(false);
   const [reader, setReader] = useState(false);
   const [resizing, setResizing] = useState(false);
+  const [morph, setMorph] = useState<"out" | "grow" | "shrink" | null>(null);
+  const morphTimer = useRef<number | undefined>(undefined);
   // Updates that came while the laptop was closed: kept here, not popped up one after another.
   const [showMissed, setShowMissed] = useState(false);
   const [showCrew, setShowCrew] = useState(false); // the agents, as a list in the menu
+  const [showCreate, setShowCreate] = useState(false); // New agent: a short chat, then its setup
   const opening = useRef(false); // a missed update opened from the list: straight to the card
   const peekTimer = useRef<number | undefined>(undefined);
   const overPill = useRef(false);
@@ -83,6 +104,26 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   const pointer = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
   const leaveTimer = useRef<number | undefined>(undefined);
+  // A routine update folds back into the icon after a while (still unread there, one click
+  // away); one that needs the person stays until they act. The pointer on it holds it open.
+  const foldTimer = useRef<number | undefined>(undefined);
+  const overToast = useRef(false);
+  const fading = useRef(false);
+  const current = useRef<Reminder | null>(null);
+  current.current = reminder;
+  const fold = useRef(() => {});
+  fold.current = () => {
+    const holding = overToast.current || reader || !!document.activeElement?.closest?.(".toast-stage");
+    if (!fading.current || !current.current) return;
+    if (holding) { foldTimer.current = window.setTimeout(() => fold.current(), FOLD_AGAIN_MS); return; }
+    fading.current = false;
+    void expand(false);
+  };
+  function armFold(ms: number) {
+    window.clearTimeout(foldTimer.current);
+    if (fading.current) foldTimer.current = window.setTimeout(() => fold.current(), ms);
+  }
+  useEffect(() => () => window.clearTimeout(foldTimer.current), []);
 
   async function refresh() {
     try {
@@ -91,6 +132,31 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     } catch (e) { setError(e instanceof Error ? e.message : "Mavo is reconnecting."); }
   }
   useEffect(() => { void refresh(); const timer = window.setInterval(() => void refresh(), 5000); return () => window.clearInterval(timer); }, []);
+  // Let me drive: while the person is showing an agent a page, the bot floats here with Read.
+  // Once they press Read it stays (reading, then "got it") until it finishes on its own.
+  const [driving, setDriving] = useState<Driving | null>(null);
+  const holding = useRef(false);
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const look = () => void api.driving().then(d => {
+      if (!live || holding.current) return;
+      const next = d.driving;
+      // The bot is a card of one size; anything else resizing the window (the menu, an update)
+      // left it squeezed into the wrong shape, so its size is checked on every look.
+      const wrong = Math.abs(window.innerWidth - 380) > 12 || Math.abs(window.innerHeight - 236) > 12;
+      if (next && (shown.current !== next.crew_id || wrong)) {
+        shown.current = next.crew_id;
+        void invoke("status_expanded", { expanded: true, peek: false, glance: true }).catch(() => undefined);
+      }
+      if (!next && shown.current) { shown.current = null; void expand(false); }
+      setDriving(next);
+    }).catch(() => undefined);
+    look();
+    const timer = window.setInterval(look, 1500);
+    return () => { live = false; window.clearInterval(timer); };
+  }, []);
+  function stopDriving() { holding.current = false; shown.current = null; setDriving(null); void expand(false); }
 
   useEffect(() => {
     let active = true;
@@ -104,29 +170,41 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
         void invoke("status_expanded", { expanded: true, peek: false }).catch(e => setError(String(e)));
         return;
       }
+      window.clearTimeout(foldTimer.current);
+      fading.current = !!value && !value.preview && !needsYou(value);
       if (value) {
-        // New work is readable immediately, including while the main app is open.
-        // Never silently tuck an unread report back into the orb after nine seconds.
+        // New work is readable immediately, including while the main app is open. A routine
+        // one folds back into the icon after FOLD_MS, still unread there; never one that needs
+        // the person.
         setExpanded(true); setPeek(false); setError(null);
-        void invoke("status_expanded", { expanded: true, peek: false }).catch(e => setError(String(e)));
+        void invoke("status_expanded", { expanded: true, peek: false, glance: isGlance(value) }).catch(e => setError(String(e)));
+        armFold(FOLD_MS);
         window.clearTimeout(peekTimer.current);
-        if (value.kind !== "crew_update") speak(value.message, setVoice);
+        // A reminder is read aloud as before; any other alert when the person chose "Read new
+        // alerts aloud". In their chosen voice.
+        void api.voice().catch(() => null).then(v => {
+          if (active && (value.kind !== "crew_update" || v?.auto)) void speakText(value.message, s => setVoice(s === "unavailable" ? "unavailable" : s === "speaking" ? "speaking" : "ready"), v ?? undefined);
+        });
       }
     }
     const registered = listen<Reminder>("reminder-updated", e => show(e.payload));
-    const cleared = listen("reminder-cleared", () => { if (active) { setReminder(null); window.speechSynthesis?.cancel(); void expand(false); } });
+    const cleared = listen("reminder-cleared", () => { if (active) { setReminder(null); stopSpeaking(); void expand(false); } });
     void registered.then(() => invoke<Reminder | null>("pending_reminder")).then(show).catch(e => { if (active) setError(String(e)); });
-    return () => { active = false; void registered.then(f => f()); void cleared.then(f => f()); window.speechSynthesis?.cancel(); };
+    return () => { active = false; void registered.then(f => f()); void cleared.then(f => f()); stopSpeaking(); };
   }, []);
 
   /** Opens the menu (or, with `list`, the Missed list or the agents) or folds it into the icon.
    *  The lists take a taller window; nothing ever covers the screen. */
-  async function expand(value: boolean, list: boolean | "list" = false) {
+  async function expand(value: boolean, list: boolean | "list" | "create" = false) {
     window.clearTimeout(peekTimer.current);
     try {
-      await invoke("status_expanded", { expanded: value, peek: false, missed: value && !!list, fan: false });
+      const compose = value && list === "create";
+      const glance = value && !list && !!current.current && isGlance(current.current);
+      await invoke("status_expanded", { expanded: value, peek: false, missed: value && !!list && !compose, fan: false, glance, compose });
       setReader(false);
-      setPeek(false); setExpanded(value); setShowMissed(value && list === true); setShowCrew(value && list === "list");
+      setPeek(false); setExpanded(value); setShowMissed(value && list === true); setShowCrew(value && list === "list"); setShowCreate(compose);
+      // Typing an agent's job holds the panel open: moving the pointer away must not fold it.
+      if (compose) setPinned(true);
       if (!value) { setPinned(false); setConfirmQuit(false); }
     }
     catch (e) { setError(String(e)); }
@@ -134,12 +212,22 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   async function setReading(value: boolean) {
     if (resizing) return;
     window.clearTimeout(peekTimer.current);
+    if (value) { fading.current = false; window.clearTimeout(foldTimer.current); }
     setResizing(true);
+    // The window cannot grow smoothly, so the card does: it fades as the window jumps, then
+    // grows in from the icon's corner (or settles back into the small card).
+    setMorph("out");
+    await new Promise(done => window.setTimeout(done, reducedMotion() ? 0 : MORPH_OUT_MS));
     try {
-      await invoke("status_expanded", { expanded: true, peek: false, reader: value });
+      await invoke("status_expanded", { expanded: true, peek: false, reader: value, glance: !value && !!current.current && isGlance(current.current) });
       setReader(value); setPeek(false); setExpanded(true);
     } catch (e) { setError(String(e)); }
-    finally { setResizing(false); }
+    finally {
+      setResizing(false);
+      setMorph(value ? "grow" : "shrink");
+      window.clearTimeout(morphTimer.current);
+      morphTimer.current = window.setTimeout(() => setMorph(null), 700);
+    }
   }
   useEffect(() => {
     if (!reader) return;
@@ -183,6 +271,10 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   }
   async function openPage(page: string) {
     try { localStorage.setItem(OPEN_PAGE, JSON.stringify({ page, at: Date.now() })); } catch { /* Mavo still opens */ }
+    try { await invoke("show_main", { activity: false }); } catch (e) { setError(String(e)); }
+  }
+  async function askMavo(text: string) {
+    try { localStorage.setItem(OPEN_ASK, JSON.stringify({ text, at: Date.now() })); } catch { /* Mavo still opens */ }
     try { await invoke("show_main", { activity: false }); } catch (e) { setError(String(e)); }
   }
   async function openCrew() {
@@ -257,6 +349,10 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
       : missed.length > 0 && !reminder ? <span className="orb-badge orb-missed" aria-hidden="true">{missed.length > 9 ? "9+" : missed.length}</span> : null}
   </button>;
 
+  if (expanded && showCreate && !reminder) return <div className="orb-menu-stage qc-stage" onPointerEnter={enter} onPointerLeave={leave}>
+    <QuickCreate onBack={() => void expand(true)} onOpen={id => { void openCrewById(id); void expand(false); }} />
+    <div className="orb-foot"><span /><div className="orb-slot">{orb}</div></div>
+  </div>;
   if (expanded && showCrew && !reminder) return <div className="orb-menu-stage" onPointerEnter={enter} onPointerLeave={leave}>
     <CrewQuickList onBack={() => void expand(true)} onOpen={crew => void openCrewById(crew.id)} />
     <div className="orb-foot"><span /><div className="orb-slot">{orb}</div></div>
@@ -266,6 +362,9 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     <MissedList items={missed} busy={busy} error={error} onBack={() => void expand(true)} onClear={() => void clearMissed()} onOpen={item => void openMissed(item)} />
     <div className="orb-foot"><span /><div className="orb-slot">{orb}</div></div>
   </div>;
+
+  if (driving && !reminder) return <div className="drive-stage"><DriveBot key={driving.crew_id} driving={driving} onHold={() => { holding.current = true; }} onDone={stopDriving}
+    onGrow={() => void invoke("status_expanded", { expanded: true, peek: false, glance: true }).catch(() => undefined)} /></div>;
 
   if (!expanded) return <div className="orb-stage" onPointerEnter={enter} onPointerLeave={leave}>{orb}</div>;
 
@@ -280,8 +379,10 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     </button>
   </div>;
 
-  if (reminder) return <div className="toast-stage" data-reader={reader}><section className="toast-shell">
-    <DesktopUpdateCard key={reminder.id} reminder={reminder} busy={busy} onDismiss={() => void dismiss()} onClose={() => void expand(false)} onOpen={() => void openCrew()} onSetupTelegram={() => void openPage("resources")} onSpeak={() => speak(reminder.message, setVoice)}
+  if (reminder) return <div className="toast-stage" data-reader={reader} data-morph={morph ?? undefined} data-corner={corner()}
+    onPointerEnter={() => { overToast.current = true; window.clearTimeout(foldTimer.current); }}
+    onPointerLeave={() => { overToast.current = false; armFold(FOLD_AGAIN_MS); }}><section className="toast-shell">
+    <DesktopUpdateCard key={reminder.id} reminder={reminder} busy={busy} onDismiss={() => void dismiss()} onClose={() => void expand(false)} onOpen={() => void openCrew()} onSetupTelegram={() => void openPage("resources")} onAskMavo={text => void askMavo(text)}
       fullScreen={reader} resizing={resizing} onToggleFullScreen={() => void setReading(!reader)} />
     {(voice === "unavailable" || error) && <p role="alert" className="toast-error">{error ?? "Voice unavailable. Check Windows voices."}</p>}
   </section></div>;
@@ -294,6 +395,7 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
       needs={status?.needs} muted={muted} confirmQuit={confirmQuit}
       onOpen={() => { void invoke("show_main", { activity: false }); void expand(false); }}
       onAgents={() => void expand(true, "list")}
+      onNew={() => void expand(true, "create")}
       onMissed={() => void expand(true, true)}
       onAttention={() => void expand(true, "list")}
       onNeed={id => { void openCrewById(id); void expand(false); }}
@@ -307,11 +409,13 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
 
 /** The desktop menu: where things stand, then one row per thing to do. Quiet rows, not buttons;
  *  only quitting asks twice. */
-export function OrbMenu({ headline, tone, running, missed, pending, needs = [], muted, confirmQuit, onOpen, onAgents, onMissed, onAttention, onNeed, onMute, onUnmute, onAskQuit, onQuit }: {
+export function OrbMenu({ headline, tone, running, missed, pending, needs = [], muted, confirmQuit, onOpen, onNew, onAgents, onMissed, onAttention, onNeed, onMute, onUnmute, onAskQuit, onQuit }: {
   headline: string; tone: "good" | "busy" | "warn" | "off"; running: number; missed: number; pending: number; muted: boolean; confirmQuit: boolean;
   /** The agents waiting for the person, with why. */
   needs?: { id: string; name: string; reason: string }[];
   onOpen: () => void; onAgents: () => void; onMissed: () => void;
+  /** Make an agent here, without opening Mavo. */
+  onNew?: () => void;
   /** Several agents need you: show them (the agents list puts them first, with why). */
   onAttention: () => void;
   /** Open this agent in Mavo. */
@@ -324,6 +428,7 @@ export function OrbMenu({ headline, tone, running, missed, pending, needs = [], 
       <span role="status" className="dmenu-status" data-tone={tone} title={headline}><i /><span className="dmenu-status-text">{headline}</span></span>
     </header>
     <div className="dmenu-rows">
+      {onNew && <button className="dmenu-row" onClick={onNew}><Plus size={15} aria-hidden="true" /><span>New agent</span></button>}
       <button className="dmenu-row" onClick={onOpen}><ArrowUpRight size={15} aria-hidden="true" /><span>Open Mavo</span></button>
       <button className="dmenu-row" onClick={onAgents}><Bot size={15} aria-hidden="true" /><span>Agents</span>{running > 0 && <em>{running}</em>}<ChevronRight size={14} className="dmenu-chev" aria-hidden="true" /></button>
       {missed > 0 && <button className="dmenu-row" onClick={onMissed}><BellDot size={15} aria-hidden="true" /><span>Missed</span><em>{missed}</em><ChevronRight size={14} className="dmenu-chev" aria-hidden="true" /></button>}

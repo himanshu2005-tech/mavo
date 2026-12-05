@@ -9,6 +9,10 @@
 :root[data-theme=light] .orb-menu.dmenu { box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .08), 0 12px 32px rgb(20 33 61 / .14); }
 @keyframes dmenu-in { from { opacity: 0; transform: translateY(6px) scale(.96); } }
 .orb-menu-stage { gap: 8px; }
+/* Native sizing can shrink a popover on a small/high-DPI work area. The list,
+   not the transparent window, scrolls; the icon footer always remains reachable. */
+.overlay-root .orb-menu-stage { width: 100%; min-width: 0; overflow: hidden; }
+.overlay-root .orb-menu-stage > .orb-menu { flex: 0 1 auto; min-width: 0; max-height: calc(100% - 52px); overflow-y: auto; }
 
 .dmenu-head { display: flex; align-items: center; gap: 12px; height: 30px; padding: 0 6px 0 8px; margin-bottom: 2px; }
 .dmenu-title { flex: 1 0 auto; font-size: 13px; font-weight: 600; letter-spacing: -.01em; color: var(--text); }
@@ -173,4 +177,39 @@
 
 @media (prefers-reduced-motion: reduce) {
   .orb-menu.dmenu, .toast-shell, .dmenu-status i, .dlist-dot, .status-orb::before, .status-orb .orb-dot { animation: none !important; }
+}
+
+/* A routine update's glance: its line, the top item, and how much more is inside. */
+.report-glance .glance-lead { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.report-glance .glance-top { display: flex; gap: 8px; margin: 8px 0 0; font-size: 13px; font-weight: 560; line-height: 1.4; color: var(--text); }
+.report-glance .glance-top > span:first-child { color: var(--faint); font-weight: 400; }
+.report-glance .glance-top > span:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.report-glance .glance-count { margin: 8px 0 0; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.toast[data-glance] .toast-body { overflow: hidden; }
+.toast-chip.toast-read { color: var(--text); }
+
+/* An alert that waits for the person: a red edge, so it is never mistaken for routine news. */
+.toast-shell:has(> .toast[data-needs=you]) { box-shadow: inset 3px 0 0 var(--accent), 0 18px 50px rgb(0 0 0 / .34), inset 0 0 0 1px var(--border); }
+.toast[data-needs=you] .toast-dot { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+
+/* Opening an alert to read in full: the card fades while the window jumps, then grows in from
+   the icon's corner, and the report's stories arrive one after another. Closing settles back. */
+.toast-stage[data-corner=bottom-right] .toast-shell { transform-origin: bottom right; }
+.toast-stage[data-corner=bottom-left] .toast-shell { transform-origin: bottom left; }
+.toast-stage[data-corner=top-right] .toast-shell { transform-origin: top right; }
+.toast-stage[data-corner=top-left] .toast-shell { transform-origin: top left; }
+.toast-stage[data-morph=out] .toast-shell { opacity: 0; transform: scale(.97); transition: opacity 110ms ease-in, transform 110ms ease-in; animation: none !important; }
+.toast-stage[data-morph=grow] .toast-shell { animation: alert-grow 520ms cubic-bezier(.16, 1, .3, 1) both !important; }
+.toast-stage[data-morph=shrink] .toast-shell { animation: alert-settle 380ms cubic-bezier(.16, 1, .3, 1) both !important; }
+.toast-stage[data-morph=grow] :is(.report-story, .report-record, .report-list > li, .report-h, .report-table tr) { animation: alert-item 420ms cubic-bezier(.16, 1, .3, 1) both; }
+.toast-stage[data-morph=grow] :is(.report-story, .report-record, .report-list > li):nth-child(1) { animation-delay: 120ms; }
+.toast-stage[data-morph=grow] :is(.report-story, .report-record, .report-list > li):nth-child(2) { animation-delay: 160ms; }
+.toast-stage[data-morph=grow] :is(.report-story, .report-record, .report-list > li):nth-child(3) { animation-delay: 200ms; }
+.toast-stage[data-morph=grow] :is(.report-story, .report-record, .report-list > li):nth-child(4) { animation-delay: 240ms; }
+.toast-stage[data-morph=grow] :is(.report-story, .report-record, .report-list > li):nth-child(n+5) { animation-delay: 280ms; }
+@keyframes alert-grow { from { opacity: 0; transform: scale(.9); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes alert-settle { from { opacity: 0; transform: scale(1.04); } to { opacity: 1; transform: none; } }
+@keyframes alert-item { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .toast-stage[data-morph] .toast-shell, .toast-stage[data-morph] :is(.report-story, .report-record, .report-list > li, .report-h, .report-table tr) { animation: none !important; transition: none !important; opacity: 1; transform: none; }
 }

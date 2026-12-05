@@ -61,8 +61,12 @@ async def perform(hub, action, guard):
     if action.operation == "github.create_issue":
         payload["title"] = args["title"]
     result = (await request("POST", path, json=payload)).json()
-    if not result.get("id"):
+    if not isinstance(result, dict) or type(result.get("id")) is not int or result["id"] <= 0:
         raise ConnectorError("GitHub returned no outcome identifier")
+    if action.operation == "github.create_issue" and (
+        type(result.get("number")) is not int or result["number"] <= 0
+    ):
+        raise ConnectorError("GitHub returned no issue number")
     observed = (
         await request(
             "GET",
@@ -75,7 +79,11 @@ async def perform(hub, action, guard):
             ),
         )
     ).json()
-    if any(observed.get(k) != v for k, v in payload.items()):
+    if (
+        not isinstance(observed, dict)
+        or observed.get("id") != result["id"]
+        or any(observed.get(k) != v for k, v in payload.items())
+    ):
         raise ConnectorError("GitHub outcome did not match the request")
     hub.cache.clear()
     return {"id": result["id"], "url": result.get("html_url"), "verification": "read_back_verified"}

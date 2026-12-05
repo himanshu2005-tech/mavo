@@ -18,14 +18,14 @@ def event(start, end, summary="Busy", **extra):
         "id": extra.pop("id", summary),
         "summary": summary,
         "status": "confirmed",
-        "start": {"dateTime": f"2026-11-17T{start}:00{IST}"},
-        "end": {"dateTime": f"2026-11-17T{end}:00{IST}"},
+        "start": {"dateTime": f"2037-11-17T{start}:00{IST}"},
+        "end": {"dateTime": f"2037-11-17T{end}:00{IST}"},
         **extra,
     }
 
 
 def at(hhmm):
-    return f"2026-11-17T{hhmm}:00{IST}"
+    return f"2037-11-17T{hhmm}:00{IST}"
 
 
 # ---- the rule itself ---------------------------------------------------------------------------
@@ -52,11 +52,11 @@ def test_4_back_to_back_is_not_a_clash():
 def test_5_holidays_and_all_day_notes_do_not_block():
     holiday = {
         "summary": "Guru Nanak Jayanti",
-        "start": {"date": "2026-11-17"},
-        "end": {"date": "2026-11-18"},
+        "start": {"date": "2037-11-17"},
+        "end": {"date": "2037-11-18"},
         "read_only": True,
     }
-    own_all_day = {"summary": "Mom's birthday", "start": {"date": "2026-11-17"}}
+    own_all_day = {"summary": "Mom's birthday", "start": {"date": "2037-11-17"}}
     assert clash([holiday, own_all_day], at("11:00"), at("11:30")) is None
 
 
@@ -76,8 +76,8 @@ def test_7_the_reason_says_what_is_there_and_what_to_do():
 # ---- through a whole task ------------------------------------------------------------------------
 
 OFFER = (
-    "Our available interview slots are: Tuesday, November 17, 2026 — 11:00–11:30 AM IST; "
-    "Tuesday, November 17, 2026 — 2:00–2:30 PM IST; Wednesday, November 18, 2026 — "
+    "Our available interview slots are: Tuesday, November 17, 2037 — 11:00–11:30 AM IST; "
+    "Tuesday, November 17, 2037 — 2:00–2:30 PM IST; Wednesday, November 18, 2037 — "
     "10:00–10:30 AM IST. Please select the earliest available slot."
 )
 
@@ -167,7 +167,7 @@ def test_8_a_busy_choice_is_refused_and_chosen_again_from_the_free_times(client,
     )
     assert [
         m["start"].isoformat() if hasattr(m["start"], "isoformat") else m["start"] for m in made
-    ] == ["2026-11-17T14:00:00+05:30"]
+    ] == ["2037-11-17T14:00:00+05:30"]
     assert seen["fixer"] == 1 and "That time is busy" in seen["fixer_prompt"]
     assert "Change ONLY what was refused" in seen["fixer_prompt"]
     assert done["status"] == "done"
@@ -400,26 +400,29 @@ async def test_16_a_reply_without_its_thread_still_goes_into_the_conversation():
                 "messages": [
                     {
                         "payload": {
-                            "headers": [{"name": "Message-ID", "value": "<invite@mail.gmail.com>"}]
+                            "headers": [
+                                {"name": "Message-ID", "value": "<invite@mail.gmail.com>"},
+                                {"name": "Subject", "value": "Technical Interview Invitation"},
+                            ]
                         }
                     }
                 ]
             }
         )
 
-    me = SimpleNamespace(request=request)
-    me.thread_answered = lambda args, action: GoogleActions.thread_answered(me, args, action)
+    me = SimpleNamespace(request=request, own_address=lambda: "")
+    me.find_thread = lambda args, action, h: GoogleActions.find_thread(me, args, action, h)
     args = {
         "to": "Ananya <hr@example.com>",
         "subject": "Re: Technical Interview Invitation – AI Engineer Intern",
     }
-    thread, in_reply_to, _ = await GoogleActions.reply_headers(me, args, None)
+    thread, in_reply_to, *_ = await GoogleActions.reply_headers(me, args, None)
     assert (thread, in_reply_to) == ("t-novatech", "<invite@mail.gmail.com>")
     assert 'from:hr@example.com subject:"Technical Interview Invitation' in asked[0]
 
     asked.clear()
     new = {"to": "hr@example.com", "subject": "Hello"}  # not a reply: stays a new email
-    assert await GoogleActions.reply_headers(me, new, None) == (None, None, None)
+    assert await GoogleActions.reply_headers(me, new, None) == (None, None, None, None)
     assert asked == []
 
 

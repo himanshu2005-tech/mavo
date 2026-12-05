@@ -4,6 +4,7 @@ and allowed, every action goes through the person's permissions, and a recipe th
 failing is planned again."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -20,10 +21,12 @@ from mavo.task_plan import TaskPlan, TaskStep
 from mavo.tasks import condition_met, fill, is_empty
 from tests.test_tasks import scripted, setup, start, wait
 
+# Always ahead of now: a fixed date became "has already passed" on that day and failed.
+DAY = (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=30)).date()
 EVENT = {
     "summary": "Team sync",
-    "start": "2026-11-20T10:00:00+05:30",
-    "end": "2026-11-20T10:30:00+05:30",
+    "start": f"{DAY.isoformat()}T10:00:00+05:30",
+    "end": f"{DAY.isoformat()}T10:30:00+05:30",
 }
 
 

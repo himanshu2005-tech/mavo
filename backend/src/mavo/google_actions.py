@@ -6,9 +6,8 @@ import hashlib
 import json
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from email.message import EmailMessage
-from email.utils import parseaddr
 from typing import Literal
 from urllib.parse import quote
 
@@ -19,197 +18,51 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationInfo,
-    field_validator,
     model_validator,
 )
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
+from mavo.action_inputs import MAIL_LABELS
+from mavo.action_inputs import Arguments as Arguments
+from mavo.action_inputs import EventCreate as EventCreate
+from mavo.action_inputs import EventUpdate as EventUpdate
+from mavo.action_inputs import ExistingItem as ExistingItem
+from mavo.action_inputs import MailId as MailId
+from mavo.action_inputs import RemindUser as RemindUser
+from mavo.action_inputs import SendMail as SendMail
+from mavo.action_inputs import TaskCreate as TaskCreate
+from mavo.action_inputs import TaskUpdate as TaskUpdate
+from mavo.action_registry import ACTION_SPECS, argument_models, get_action, validate_arguments
+from mavo.action_results import receipt_for, validate_result
 from mavo.action_rules import LOCAL_SERVICES, TRUST_PREFIX, project_trusted
 from mavo.automation_spec import AutomationSave
-from mavo.connectors.actions import MODELS as CONNECTOR_MODELS
 from mavo.connectors.catalog import action_grant, provider_for
 from mavo.connectors.hub import ConnectorRejected
 from mavo.database import ActionRequest, CrewInstance, GoogleAccount, WorkspaceSetting, utcnow
-from mavo.desktop_actions import DESKTOP_MODELS
 from mavo.google_auth import GoogleConnectionError
-from mavo.helpers import HelperAsk
-from mavo.local_files import FILE_MODELS
-from mavo.pc_controls import PC_MODELS
-from mavo.projects import MARKER, NEEDS_APPROVAL, PROJECT_MODELS, slug_of
+from mavo.projects import MARKER, NEEDS_APPROVAL, slug_of
 
-Operation = Literal[
-    "gmail.send",
-    "gmail.draft",
-    "github.create_issue",
-    "github.comment",
-    "gmail.archive",
-    "gmail.mark_read",
-    "gmail.trash",
-    "calendar.create",
-    "calendar.update",
-    "calendar.delete",
-    "tasks.create",
-    "tasks.update",
-    "tasks.complete",
-    "tasks.delete",
-    "terminal.run",
-    "browser.open",
-    "browser.search",
-    "browser.navigate",
-    "browser.read",
-    "browser.click",
-    "browser.double_click",
-    "browser.hover",
-    "browser.drag",
-    "browser.fill",
-    "browser.upload",
-    "browser.select",
-    "browser.press",
-    "browser.scroll",
-    "browser.wait",
-    "browser.close",
-    "windows.list",
-    "windows.focus",
-    "windows.minimize",
-    "windows.type",
-    "windows.key",
-    "windows.sleep",
-    "windows.shutdown",
-    "windows.lock",
-    "windows.volume",
-    "windows.media",
-    "windows.speak",
-    "notes.find",
-    "notes.read",
-    "notes.write",
-    "files.list",
-    "files.move",
-    "files.backup",
-    "files.read",
-    "files.find",
-    "files.copy",
-    "files.write",
-    "files.delete",
-    "project.create",
-    "project.write",
-    "project.read",
-    "project.run",
-    "helper.ask",
-    "user.remind",
-]
+Operation = Literal[tuple(ACTION_SPECS)]
+MODELS = argument_models()  # Compatibility view; the registry owns the supported names.
 
 
-class Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-
-class RemindUser(Arguments):
-    """Tell the person something: Mavo sends it to their desktop and/or Telegram, as they
-    chose for this agent."""
-
-    message: str = Field(min_length=1, max_length=4000)
-
-
-class SendMail(Arguments):
-    to: str = Field(min_length=3, max_length=254)
-    subject: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=16000)
-    thread_id: str | None = Field(default=None, max_length=255)
-    in_reply_to: str | None = Field(default=None, max_length=512)
-
-    @field_validator("to", "subject", "in_reply_to")
-    @classmethod
-    def no_header_injection(cls, value):
-        if value is None:
-            return value
-        if any(c in value for c in ("\r", "\n", "\x00")):
-            raise ValueError("Email headers must be a single line")
-        return value
-
-    @field_validator("to")
-    @classmethod
-    def one_mailbox(cls, value):
-        _, address = parseaddr(value)
-        if address != value or "@" not in address or any(c in value for c in " ,;<>"):
-            raise ValueError("Enter one email address")
-        return value
-
-
-class MailId(Arguments):
-    message_id: str = Field(min_length=1, max_length=255)
-
-
-class EventCreate(Arguments):
-    """Puts an event on the person's own calendar. It invites no one and sends no email: never
-    say an attendee was invited (a reply said "you are invited as an attendee" when nobody
-    was)."""
-
-    summary: str = Field(min_length=1, max_length=500)
-    start: datetime
-    end: datetime
-    description: str = Field(default="", max_length=8000)
-
-    @model_validator(mode="after")
-    def bounded_time(self):
-        if not self.start.tzinfo or not self.end.tzinfo or self.end <= self.start:
-            raise ValueError("Use timezone-aware start/end times with end after start")
-        return self
-
-
-class ExistingItem(Arguments):
-    item_id: str = Field(min_length=1, max_length=1024)
-    etag: str = Field(min_length=1, max_length=255)
-
-    @field_validator("etag")
-    @classmethod
-    def safe_etag(cls, value):
-        if any(c in value for c in "\r\n"):
-            raise ValueError("Invalid version")
-        return value
-
-
-class EventUpdate(EventCreate, ExistingItem):
-    pass
-
-
-class TaskCreate(Arguments):
-    title: str = Field(min_length=1, max_length=500)
-    notes: str = Field(default="", max_length=8000)
-    due: date | None = None
-
-
-class TaskUpdate(TaskCreate, ExistingItem):
-    pass
-
-
-MODELS = {
-    **DESKTOP_MODELS,
-    **PC_MODELS,
-    **FILE_MODELS,
-    **PROJECT_MODELS,
-    "helper.ask": HelperAsk,
-    "user.remind": RemindUser,
-    **CONNECTOR_MODELS,
-    "gmail.send": SendMail,
-    "gmail.draft": SendMail,
-    **{f"gmail.{v}": MailId for v in ("archive", "mark_read", "trash")},
-    "calendar.create": EventCreate,
-    "calendar.update": EventUpdate,
-    "calendar.delete": ExistingItem,
-    "tasks.create": TaskCreate,
-    "tasks.update": TaskUpdate,
-    "tasks.complete": ExistingItem,
-    "tasks.delete": ExistingItem,
-}
+def gone(response) -> bool:
+    """Whether Google still answers for an item it has deleted: Calendar keeps a deleted event
+    readable as "cancelled", Tasks keeps a deleted task as "deleted": true. Only a 404 counted,
+    so every delete that worked was reported "Outcome uncertain"."""
+    if response.status_code != 200:
+        return False
+    try:
+        item = response.json()
+    except ValueError:
+        return False
+    return isinstance(item, dict) and (item.get("status") == "cancelled" or item.get("deleted") is True)
 
 
 def required_capability(operation):
-    if provider_for(operation) not in {"google", "local"}:
-        return action_grant(operation).split(":", 1)[1]
-    service, verb = operation.split(".")
-    if service in LOCAL_SERVICES:
-        return "action:" + operation
-    return f"{service}:{'send' if verb == 'send' else 'modify' if service == 'gmail' else 'write'}"
+    spec = get_action(operation)
+    return spec.grant if spec.provider == "local" else spec.grant.split(":", 1)[1]
 
 
 class ActionDraft(BaseModel):
@@ -226,11 +79,7 @@ class ActionDraft(BaseModel):
             # Refused by permission, never run: its details are not worth failing the reply over.
             return self
         # The context carries files a reply gave beside its JSON (see ProjectWrite).
-        self.arguments = (
-            MODELS[self.operation]
-            .model_validate(self.arguments, context=info.context)
-            .model_dump(mode="json", exclude_unset=True)
-        )
+        self.arguments = validate_arguments(self.operation, self.arguments, context=info.context)
         return self
 
 
@@ -244,13 +93,110 @@ class ActionRejected(ActionPolicyError):
     pass
 
 
+MAIL_LIMIT = 25 * 1024 * 1024  # Gmail's limit for one message's attachments
+ASSISTANT_NOTE = "This conversation is managed by {}'s personal assistant."
+
+
+def person_name(session) -> str | None:
+    """The name the person gave in setup ("My name is …"), if any."""
+    from mavo.shared_memory import facts
+
+    for fact in reversed(facts(session)):
+        text = str(fact.get("text") or "")
+        if text.lower().startswith("my name is "):
+            return text[11:].strip().rstrip(".") or None
+    return None
+
+
+def with_assistant_note(body: str, name: str | None) -> str:
+    """An agent's email says it was written by the person's assistant, so whoever reads it
+    knows they are not talking to the person directly (safety). Once, at the end."""
+    note = ASSISTANT_NOTE.format(name or "the sender")
+    if note in body:
+        return body
+    return body.rstrip() + "\n\n—\n" + note
+
+
+def in_workplace(workplace, name: str):
+    """A file or folder inside the person's workplace, by its path there (or a full path that
+    is inside it); None for anything outside it, however it is written (.., links)."""
+    from pathlib import Path
+
+    if workplace is None:
+        return None
+    root = Path(workplace).resolve()
+    given = Path(name.replace("\\", "/"))
+    try:
+        path = (given if given.is_absolute() else root / given).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return path if path != root and path.is_relative_to(root) else None
+
+
+def zipped(folder) -> bytes:
+    """A folder as a zip, its own files only: links that lead elsewhere are left out, and it
+    stops at Gmail's limit rather than reading a huge folder whole."""
+    import io
+    import zipfile
+
+    out, read = io.BytesIO(), 0
+    root = folder.resolve()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(folder.rglob("*")):
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+                continue
+            read += path.stat().st_size
+            if read > 8 * MAIL_LIMIT:
+                raise ActionRejected(
+                    f'The folder "{folder.name}" is too big to send by email. Nothing was sent.'
+                )
+            archive.write(path, path.relative_to(folder).as_posix())
+    return out.getvalue()
+
+
+def attach_saved_files(message, names: list[str], workplace=None) -> None:
+    """The files named, added to the email: the person's saved files (Knowledge) by name, or a
+    file or folder in their workplace by its path there; a folder goes as one zip. Anything
+    else, or more than Gmail allows, refuses the send: nothing is sent with a file missing."""
+    if not names:
+        return
+    import mimetypes
+
+    import mavo.knowledge_files as knowledge_files
+
+    folder = knowledge_files.ACTIVE
+    total = 0
+    for name in names:
+        found = knowledge_files.find(folder, name) if folder else None
+        if found is not None:
+            item, path = found
+            filename, data = item["name"], path.read_bytes()
+        elif (place := in_workplace(workplace, name)) is not None:
+            # A file in the workplace goes as it is; a folder goes as one zip.
+            if place.is_dir():
+                filename, data = place.name + ".zip", zipped(place)
+            else:
+                filename, data = place.name, place.read_bytes()
+        else:
+            raise ActionRejected(
+                f'"{name}" is not one of your saved files. Add it in Knowledge, Files, then '
+                "ask again."
+            )
+        total += len(data)
+        if total > MAIL_LIMIT:
+            raise ActionRejected("The attachments are over Gmail's 25 MB limit. Nothing was sent.")
+        kind, _ = mimetypes.guess_type(filename)
+        main, sub = (kind or "application/octet-stream").split("/", 1)
+        message.add_attachment(data, maintype=main, subtype=sub, filename=filename)
+
+
 class ActionSlip(ActionPolicyError):
     """The agent asked for something that cannot work as written (a script that is not in the
     project, say). Not the person's to fix: it is told plainly and tries again."""
 
 
 def view(action):
-    return {
+    result = {
         key: getattr(action, key)
         for key in (
             "id",
@@ -268,6 +214,8 @@ def view(action):
             "approved_by",
         )
     }
+    result["receipt"] = receipt_for(action)
+    return result
 
 
 class GoogleActions:
@@ -398,6 +346,10 @@ class GoogleActions:
                 )
 
     def propose(self, draft: ActionDraft, crew_id=None, generation=None, event_key=""):
+        try:
+            validate_arguments(draft.operation, draft.arguments)
+        except ValueError:
+            raise ActionPolicyError("Action arguments do not match the registered schema") from None
         with self.factory() as session:
             account = session.get(GoogleAccount, "google")
             local = draft.operation.split(".")[0] in LOCAL_SERVICES
@@ -494,9 +446,54 @@ class GoogleActions:
                 or target_id
                 or ""
             )[:500]
+            if draft.arguments.get("attachments"):
+                files = ", ".join(draft.arguments["attachments"])
+                row.target_summary = f"{row.target_summary} · attached: {files}"[:500]
             self.check_actor(session, row)
             session.add(row)
-            session.commit()
+            try:
+                if draft.operation.startswith("browser.") and draft.arguments.get("ref"):
+                    name = getattr(self.desktop, "snapshot_targets", {}).get(draft.arguments["ref"])
+                    if name:
+                        # What it does, where: a bare "2" (a page number) told the person nothing.
+                        from urllib.parse import urlsplit
+
+                        from mavo.action_rules import CATALOG
+
+                        verb = CATALOG.get(draft.operation, ("", ""))[1].split(" ")[0] or "Use"
+                        site = urlsplit(getattr(self.desktop, "snapshot_url", "") or "").hostname
+                        row.target_summary = (
+                            f'{verb} "{str(name)[:300]}"' + (f" ({site})" if site else "")
+                        )[:500]
+                from mavo.action_registry import READ_ACTIONS
+
+                if (
+                    draft.operation.startswith("browser.")
+                    and draft.operation not in READ_ACTIONS
+                    and getattr(self.desktop, "snapshot_token", None)
+                ):
+                    session.flush()
+                    session.add(
+                        WorkspaceSetting(
+                            key=f"browser-context:{row.id}",
+                            value={
+                                "token": self.desktop.snapshot_token,
+                                "url": self.desktop.snapshot_url,
+                                "owner": self.desktop.browser_owner,
+                            },
+                        )
+                    )
+                session.commit()
+            except IntegrityError:
+                # Two deliveries of one assignment may race between lookup and insert.
+                # The database's unique fingerprint is authoritative, not the lookup.
+                session.rollback()
+                existing = session.scalar(
+                    select(ActionRequest).where(ActionRequest.fingerprint == fingerprint)
+                )
+                if existing is None:
+                    raise
+                return view(existing)
             if binding:
                 session.add(WorkspaceSetting(key=f"run:{row.id}", value={"sha256": binding}))
                 session.commit()
@@ -580,71 +577,204 @@ class GoogleActions:
             )
         return response
 
-    async def thread_answered(self, args, action) -> str | None:
-        """The conversation a "Re: ..." email answers, when the agent left out its thread: the
-        latest email from that address with that subject. A reply to an interview invitation
-        went out as a separate new email, because no agent had given its thread id."""
-        subject = str(args.get("subject") or "")
-        found = re.match(r"\s*(?:re\s*:\s*)+(.+)", subject, re.I)
+    async def find_thread(self, args, action, header: str | None) -> str | None:
+        """The conversation a reply answers when the agent gave no usable id: the email with
+        that Message-ID header, or else the latest from that address with that subject (a
+        reply to an interview invitation went out as a separate new email for want of this)."""
+        queries = [f"rfc822msgid:{header[1:-1]}"] if header else []
         address = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", str(args.get("to") or ""))
-        if not found or not address:
-            return None
-        original = found.group(1).strip().replace('"', "")
-        query = f'from:{address.group(0)} subject:"{original}"'
-        try:
-            response = await self.request(
-                "gmail",
-                "read",
-                "GET",
-                "/users/me/messages?maxResults=1&q=" + quote(query, safe=""),
-                action=action,
-            )
-        except GoogleConnectionError:
-            return None
-        if response.is_error:
-            return None
-        messages = response.json().get("messages") or []
-        return messages[0].get("threadId") if messages else None
+        found = re.match(
+            r"\s*(?:(?:re|aw|sv|fwd?)\s*:\s*)+(.+)", str(args.get("subject") or ""), re.I
+        )
+        if address and found:
+            original = found.group(1).strip().replace('"', "")
+            queries.append(f'from:{address.group(0)} subject:"{original}"')
+            # A subject the agent reworded or misspelt: that person's latest email to them.
+            queries.append(f"from:{address.group(0)} -in:sent newer_than:30d")
+        for query in queries:
+            try:
+                response = await self.request(
+                    "gmail",
+                    "read",
+                    "GET",
+                    "/users/me/messages?maxResults=1&q=" + quote(query, safe=""),
+                    action=action,
+                )
+            except GoogleConnectionError:
+                return None
+            if response.is_error:
+                continue
+            messages = response.json().get("messages") or []
+            if messages and messages[0].get("threadId"):
+                return messages[0]["threadId"]
+        return None
 
-    async def reply_headers(self, args, action) -> tuple[str | None, str | None, str | None]:
-        """(thread id, In-Reply-To, References) for a reply, as Gmail threads it. Mavo reads the
-        thread's last message for its Message-ID: a draft carried the Gmail thread id as its
-        In-Reply-To and landed outside the conversation it answered. A thread Gmail does not
-        know gives a plain new draft, never a failed one."""
-        given = args.get("in_reply_to") or None
-        if given and not (given.startswith("<") and "@" in given and given.endswith(">")):
-            given = None  # not a Message-ID (a thread or message id from Gmail's API)
-        thread = args.get("thread_id") or await self.thread_answered(args, action)
-        if not thread:
-            return None, given, None
-        try:
-            found = await self.request(
-                "gmail",
-                "read",
-                "GET",
-                "/users/me/threads/"
-                + quote(thread, safe="")
-                + "?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References",
-                action=action,
+    async def thread_answered(self, args, action) -> str | None:
+        """Kept for callers of the older name: the thread a "Re: ..." email answers."""
+        return await self.find_thread(args, action, None)
+
+    def own_address(self) -> str:
+        with self.factory() as session:
+            account = session.get(GoogleAccount, "google")
+            return str(account.email or "").casefold() if account else ""
+
+    async def reply_headers(self, args, action):
+        """Resolve a reply before constructing MIME, so it lands in the conversation it answers.
+        Never degrade it to a new email: when the email answered cannot be found, nothing is sent.
+
+        The agent may name that email in any of the ways it sees one: Gmail's message id, the
+        "<...@mail.gmail.com>" Message-ID header (with or without its brackets), the thread id,
+        or only the "Re:" subject and the address. Each is resolved against Gmail itself; the
+        reply then carries the thread, the In-Reply-To and References headers and the original's
+        subject, which is what keeps it in one conversation for the person and the recipient.
+        """
+        rfc = re.compile(r"<[^<>\s@]+@[^<>\s@]+>")
+
+        def as_header(value) -> str | None:
+            value = str(value or "").strip()
+            if not value:
+                return None
+            boxed = value if value.startswith("<") else f"<{value}>"
+            return boxed if rfc.fullmatch(boxed) else None
+
+        given = as_header(args.get("in_reply_to"))
+        message_id = str(args.get("reply_to_message_id") or "").strip() or None
+        thread = str(args.get("thread_id") or "").strip() or None
+        if thread and "@" in thread:  # a header given as the thread
+            given, thread = given or as_header(thread), None
+        if message_id and "@" in message_id:
+            # A Message-ID header is never Gmail's id (those are letters and digits): looked up
+            # as one it was not found and a reply was refused. It names the email answered.
+            header = as_header(message_id)
+            if given and header and given != header:
+                raise ActionRejected(
+                    "The reply header does not match the original email. Nothing was sent."
+                )
+            given, message_id = given or header, None
+        replying = (
+            message_id
+            or thread
+            or given
+            or re.match(r"\s*(?:re|aw|sv)\s*:", str(args.get("subject") or ""), re.I)
+        )
+        if not replying:
+            return None, None, None, None
+        fields = (
+            "?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References"
+            "&metadataHeaders=Subject&metadataHeaders=From"
+        )
+
+        async def read(path):
+            return await self.request(
+                "gmail", "read", "GET", "/users/me/" + path + fields, action=action
             )
-        except GoogleConnectionError:
-            return thread, given, None
-        if found.status_code == 404:
-            return None, given, None
-        if found.is_error:
-            return thread, given, None
-        messages = found.json().get("messages") or []
-        last = messages[-1] if messages else {}
-        names = {
-            str(h.get("name", "")).casefold(): str(h.get("value", ""))
-            for h in (last.get("payload") or {}).get("headers") or []
-        }
-        message_id = names.get("message-id") or given
-        if not message_id or any(c in message_id for c in "\r\n"):
-            return thread, None, None
-        earlier = " ".join(names.get("references", "").split())
-        references = f"{earlier} {message_id}".strip()[:2000]
-        return thread, message_id, references
+
+        def headers_of(message) -> dict:
+            return {
+                str(h.get("name", "")).casefold(): str(h.get("value", "")).strip()
+                for h in (message.get("payload") or {}).get("headers") or []
+            }
+
+        try:
+            last = None
+            if message_id:
+                found = await read("messages/" + quote(message_id, safe=""))
+                if not found.is_error:
+                    data = found.json()
+                    if not data.get("threadId") or (thread and data["threadId"] != thread):
+                        raise ActionRejected(
+                            "The original message and reply thread do not agree. Nothing was sent."
+                        )
+                    thread, last = data["threadId"], data
+                elif found.status_code in {400, 404}:
+                    # Not a message id: often the thread's id, which the agent also saw.
+                    thread = thread or message_id
+                else:
+                    raise ActionRejected(
+                        "The original email could not be verified. "
+                        "Nothing was sent; retry the lookup."
+                    )
+            if last is None:
+                if not thread:
+                    thread = await self.find_thread(args, action, given)
+                if not thread:
+                    raise ActionRejected(
+                        "The email being answered could not be identified. Nothing was sent."
+                    )
+                found = await read("threads/" + quote(thread, safe=""))
+                if found.is_error and given:
+                    # A wrong thread id with a right header: the header finds its conversation.
+                    again = await self.find_thread(args, action, given)
+                    if again and again != thread:
+                        thread, found = again, await read("threads/" + quote(again, safe=""))
+                if found.is_error:
+                    raise ActionRejected(
+                        "The original email could not be verified. "
+                        "Nothing was sent; retry the lookup."
+                    )
+                messages = [
+                    m
+                    for m in found.json().get("messages") or []
+                    if rfc.fullmatch(headers_of(m).get("message-id", ""))
+                ]
+                if given:
+                    # The email it names, and only that one: a header from elsewhere is refused.
+                    last = next(
+                        (m for m in reversed(messages) if headers_of(m)["message-id"] == given),
+                        None,
+                    )
+                    if last is None:
+                        raise ActionRejected(
+                            "The reply header does not match the original email. Nothing was sent."
+                        )
+                else:
+                    # The latest email someone else wrote: never an answer to the person's own
+                    # last message in that conversation.
+                    me = getattr(self, "own_address", lambda: "")()
+                    others = [
+                        m
+                        for m in messages
+                        if not me or me not in headers_of(m).get("from", "").casefold()
+                    ]
+                    last = (others or messages or [None])[-1]
+                    if last is None:
+                        raise ActionRejected(
+                            "The original email has no valid reply Message-ID. Nothing was sent."
+                        )
+        except GoogleConnectionError as exc:
+            raise ActionRejected(
+                "Read access to the original email is needed to send a verified reply. "
+                "Nothing was sent."
+            ) from exc
+        names = headers_of(last)
+        reference = names.get("message-id")
+        if not reference or not rfc.fullmatch(reference):
+            raise ActionRejected(
+                "The original email has no valid reply Message-ID. Nothing was sent."
+            )
+        if given and given != reference:
+            raise ActionRejected(
+                "The reply header does not match the original email. Nothing was sent."
+            )
+        subject = names.get("subject", "")
+        if any(c in subject for c in "\r\n\x00"):
+            raise ActionRejected(
+                "The original email subject could not be verified. Nothing was sent."
+            )
+        if not subject:
+            # An email with no subject: the reply keeps the one the agent wrote (or none).
+            written = re.sub(r"[\r\n\x00]", " ", str(args.get("subject") or "")).strip()
+            subject = re.sub(r"^\s*(?:(?:re|aw|sv)\s*:\s*)+", "", written, flags=re.I)
+        references = list(dict.fromkeys(rfc.findall(names.get("references", "")) + [reference]))[
+            -20:
+        ]
+        while len(" ".join(references)) > 2000 and len(references) > 1:
+            references.pop(0)
+        if subject:
+            subject = subject if re.match(r"\s*re\s*:", subject, re.I) else "Re: " + subject
+        # No subject on the original or from the agent: none, not a bare "Re:" (the email went
+        # out titled just "Re:").
+        return thread, reference, " ".join(references), subject or None
 
     async def perform(self, action):
         from mavo.verification_preview import READ_ACTIONS, verification_parent
@@ -682,6 +812,27 @@ class GoogleActions:
             def guard():
                 with self.factory() as session:
                     self.check_actor(session, action)
+                    if (
+                        action.approved_by == "user"
+                        and action.operation.startswith("browser.")
+                        and action.operation not in READ_ACTIONS
+                    ):
+                        bound = session.get(WorkspaceSetting, f"browser-context:{action.id}")
+                        if not bound:
+                            raise ActionRejected(
+                                "This browser approval has no verified page context. Read the page and confirm a fresh action; nothing was clicked."
+                            )
+                        if bound and (
+                            getattr(self.desktop, "snapshot_token", None) != bound.value["token"]
+                            or getattr(self.desktop, "snapshot_url", None) != bound.value["url"]
+                            or getattr(self.desktop, "browser_owner", None) != bound.value["owner"]
+                            or not getattr(self.desktop, "page", None)
+                            or self.desktop.page.is_closed()
+                            or self.desktop.page.url != bound.value["url"]
+                        ):
+                            raise ActionRejected(
+                                "The browser page changed or closed while waiting for your OK. Nothing was clicked. Read the page again and confirm a fresh action."
+                            )
 
             if action.operation in NEEDS_APPROVAL:
                 with self.factory() as session:
@@ -710,19 +861,31 @@ class GoogleActions:
         if service == "gmail":
             if verb in {"send", "draft"}:
                 with self.factory() as session:
-                    sender = session.get(GoogleAccount, "google").email
+                    from mavo.workplace import current as workplace_folder
+
+                    account = session.get(GoogleAccount, "google")
+                    sender = account.email
+                    owner = person_name(session) or (account.name or "").strip()
+                    workplace = workplace_folder(session)
+                thread_id, replying_to, references, reply_subject = await self.reply_headers(
+                    args, action
+                )
                 message = EmailMessage()
                 message["From"], message["To"], message["Subject"] = (
                     sender,
                     args["to"],
-                    args["subject"],
+                    reply_subject or args["subject"],
                 )
                 message["Message-ID"] = f"<mavo-{action.id}@local.mavo>"
-                thread_id, replying_to, references = await self.reply_headers(args, action)
                 if replying_to:
                     message["In-Reply-To"] = replying_to
                     message["References"] = references or replying_to
-                message.set_content(args["body"])
+                message.set_content(
+                    with_assistant_note(args["body"], owner)
+                    if action.source != "user"
+                    else args["body"]
+                )
+                attach_saved_files(message, args.get("attachments") or [], workplace)
                 data = {"raw": base64.urlsafe_b64encode(message.as_bytes()).decode()}
                 if thread_id:
                     data["threadId"] = thread_id
@@ -732,24 +895,34 @@ class GoogleActions:
             else:
                 suffix = "trash" if verb == "trash" else "modify"
                 path = "/users/me/messages/" + quote(args["message_id"], safe="") + "/" + suffix
-                data = (
-                    {}
-                    if verb == "trash"
-                    else {"removeLabelIds": ["INBOX" if verb == "archive" else "UNREAD"]}
-                )
+                add, remove = MAIL_LABELS.get(verb, ([], []))
+                data = {} if verb == "trash" else {"addLabelIds": add, "removeLabelIds": remove}
             response = await self.request(service, capability, "POST", path, data, action=action)
         else:
             base = "/calendars/primary/events" if service == "calendar" else "/lists/@default/tasks"
             path = base + ("/" + quote(args["item_id"], safe="") if args.get("item_id") else "")
-            method = "DELETE" if verb == "delete" else "POST" if verb == "create" else "PATCH"
+            method = {"delete": "DELETE", "create": "POST", "invite": "POST"}.get(verb, "PATCH")
+            if verb == "invite":
+                # Google emails each guest; a Meet link only when asked for.
+                meet = "&conferenceDataVersion=1" if args.get("meet") else ""
+                path += "?sendUpdates=all" + meet
             if service == "calendar":
                 data = {
                     "summary": args.get("summary"),
                     "start": {"dateTime": args.get("start")},
                     "end": {"dateTime": args.get("end")},
                 }
-                if verb == "create":
+                if verb in {"create", "invite"}:
                     data["id"] = action.id.replace("-", "")
+                if verb == "invite":
+                    data["attendees"] = [{"email": a} for a in args["attendees"]]
+                    if args.get("meet"):
+                        data["conferenceData"] = {
+                            "createRequest": {
+                                "requestId": action.id,
+                                "conferenceSolutionKey": {"type": "hangoutsMeet"},
+                            }
+                        }
                 if "description" in args:
                     data["description"] = args["description"]
             else:
@@ -781,25 +954,30 @@ class GoogleActions:
             )
         if verb == "delete":
             verified = await self.request(service, capability, "GET", path, action=action)
-            if verified.status_code not in {404, 410}:
+            if verified.status_code not in {404, 410} and not gone(verified):
                 raise RuntimeError("Deletion could not be verified")
             return {"verification": "deletion_verified", "id": args["item_id"]}
         item = response.json()
-        if not item.get("id"):
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
             raise RuntimeError("Google returned no outcome identifier")
         if service == "gmail" and verb == "draft":
-            if not item.get("message", {}).get("id"):
+            message = item.get("message")
+            if (
+                not isinstance(message, dict)
+                or not isinstance(message.get("id"), str)
+                or not message["id"]
+            ):
                 raise RuntimeError("Google returned no draft message")
-            return {"id": item["id"], "verification": "draft_created_not_sent"}
+            return {
+                "id": item["id"],
+                "message_id": item["message"]["id"],
+                "verification": "draft_created_not_sent",
+            }
         if service == "gmail" and verb != "send":
             labels = item.get("labelIds")
+            add, remove = MAIL_LABELS.get(verb, (["TRASH"], []))
             if not isinstance(labels, list) or (
-                verb == "archive"
-                and "INBOX" in labels
-                or verb == "mark_read"
-                and "UNREAD" in labels
-                or verb == "trash"
-                and "TRASH" not in labels
+                any(x not in labels for x in add) or any(x in labels for x in remove)
             ):
                 raise RuntimeError("The mailbox state could not be verified")
             return {"id": item["id"], "verification": "provider_state_verified"}
@@ -813,6 +991,8 @@ class GoogleActions:
             )
             verified.raise_for_status()
             observed = verified.json()
+            if not isinstance(observed, dict) or observed.get("id") != item["id"]:
+                raise RuntimeError("The read-back result identifies a different item")
             expected = (
                 {"summary": args.get("summary")}
                 if service == "calendar"
@@ -822,11 +1002,36 @@ class GoogleActions:
             )
             if any(observed.get(k) != v for k, v in expected.items()):
                 raise RuntimeError("The observed result did not match the approved action")
+            if verb == "invite":
+                guests = {
+                    str(a.get("email", "")).casefold()
+                    for a in observed.get("attendees") or []
+                    if isinstance(a, dict)
+                }
+                if not {a.casefold() for a in args["attendees"]} <= guests:
+                    raise RuntimeError("The event's guests did not match the approved action")
+            optional = {"calendar": ("description",), "tasks": ("notes",)}[service]
+            if any(k in args and observed.get(k, "") != args[k] for k in optional):
+                raise RuntimeError("The observed details did not match the approved action")
+            if service == "tasks" and "due" in args:
+                actual_due = observed.get("due")
+                if actual_due is not None and not isinstance(actual_due, str):
+                    raise RuntimeError("The task returned a malformed due date")
+                due = (
+                    datetime.fromisoformat(actual_due.replace("Z", "+00:00")).date()
+                    if actual_due
+                    else None
+                )
+                if (due.isoformat() if due else None) != args["due"]:
+                    raise RuntimeError("The task due date differs from the approved action")
             if service == "calendar":
                 for key in ("start", "end"):
-                    actual = datetime.fromisoformat(
-                        observed[key]["dateTime"].replace("Z", "+00:00")
-                    )
+                    boundary = observed.get(key)
+                    if not isinstance(boundary, dict) or not isinstance(
+                        boundary.get("dateTime"), str
+                    ):
+                        raise RuntimeError("The event returned a malformed time")
+                    actual = datetime.fromisoformat(boundary["dateTime"].replace("Z", "+00:00"))
                     if actual != datetime.fromisoformat(args[key].replace("Z", "+00:00")):
                         raise RuntimeError("Event time differs from the approved action")
         return {
@@ -883,7 +1088,7 @@ class GoogleActions:
         if row.operation not in {"calendar.create", "calendar.update"}:
             return None
         from mavo.calendar_conflicts import busy_reason, clash
-        from mavo.database import CrewInstance
+        from mavo.database import CrewInstance, GoogleAccount
         from mavo.first_run import sample_for
         from mavo.verification_preview import verification_parent
 
@@ -894,9 +1099,17 @@ class GoogleActions:
                 testing = bool(verification_parent(session, row.crew_id))
             except ValueError:
                 testing = True
+            account = session.get(GoogleAccount, "google")
+            seen = (
+                ((account.cursors or {}).get("calendar") or {}).get("snapshot") if account else None
+            )
         items = sample.get("calendar") if "calendar" in sample else None
         if items is None and testing:
-            return None  # a setup test asks Google for nothing; its own sample decides
+            # A setup test asks Google for nothing: it checks against the calendar its agent
+            # last read, kept by Mavo. Skipped, a test passed with a hold on a busy hour.
+            items = seen
+            if items is None:
+                return None
         if items is None:
             try:
                 items = (await self.pool.read("calendar")).get("items") or []
@@ -978,6 +1191,12 @@ class GoogleActions:
                 return preview
             if not self.rules or not self.rules.automatic(session, row):
                 raise ActionPolicyError("This action is not allowed by its access settings")
+            try:
+                validate_arguments(row.operation, row.arguments)
+            except ValueError:
+                raise ActionPolicyError(
+                    "Action arguments do not match the registered schema"
+                ) from None
             local = row.operation.split(".")[0] in LOCAL_SERVICES
             if not local:
                 service, capability = required_capability(row.operation).split(":")
@@ -1005,8 +1224,17 @@ class GoogleActions:
             if claimed.rowcount != 1:
                 raise ActionPolicyError("This action is already being processed")
             session.commit()
+            # SQL expressions (notably approved_by=coalesce(...)) expire selected
+            # attributes even with expire_on_commit=False. Load the execution snapshot
+            # before leaving the session; guards must never inspect detached lazy state.
+            session.refresh(row)
         try:
             result = await self.perform(row)
+            try:
+                validate_result(row.operation, row.arguments, result)
+            except ValueError:
+                # Invalid evidence is not permission to replay a possibly completed write.
+                raise RuntimeError("The adapter result could not be verified") from None
             status, error = "completed", None
             self.pool.clear()
         except asyncio.CancelledError:
@@ -1041,6 +1269,11 @@ def settle_alerts(session, action_id: str) -> None:
     back after they had dealt with it."""
     from mavo.database import ReminderEvent
 
+    run_id = session.scalar(
+        select(ReminderEvent.task_run_id).where(
+            ReminderEvent.deduplication_key == f"approval:{action_id}"
+        )
+    )
     session.execute(
         update(ReminderEvent)
         .where(
@@ -1049,6 +1282,101 @@ def settle_alerts(session, action_id: str) -> None:
         )
         .values(status="dismissed", dismissed_at=utcnow())
     )
+    still_waiting = run_id and session.scalar(
+        select(ReminderEvent.id).where(
+            ReminderEvent.task_run_id == run_id,
+            ReminderEvent.kind == "approval",
+            ReminderEvent.status == "pending",
+        )
+    )
+    if run_id and not still_waiting:
+        # The task's own "Needs your OK" line goes with it, wherever the person answered (the
+        # app, the alert, Telegram): it stayed on the desktop after an OK given on the phone.
+        session.execute(
+            update(ReminderEvent)
+            .where(
+                ReminderEvent.task_run_id == run_id,
+                ReminderEvent.kind == "crew_update",
+                ReminderEvent.status == "pending",
+                ReminderEvent.message.startswith("Needs your OK"),
+            )
+            .values(status="dismissed", dismissed_at=utcnow())
+        )
+
+
+def approve_waiting(actions, action_id: str) -> str:
+    """The person's OK, from Telegram, to a change an agent held for it (its ask-first period):
+    the same checks as the app's Approve. A command or a script is approved in the app, where
+    its exact text is shown. Returns what to tell the person."""
+
+    with actions.factory() as session:
+        row = session.get(ActionRequest, action_id)
+        if row is None or row.status != "pending":
+            return "This change is no longer waiting."
+        if row.operation == "terminal.run" or row.operation in NEEDS_APPROVAL:
+            return "Commands and scripts are approved in the Mavo app, where you can read them."
+        if row.approved_by == "user":
+            return "This change was already approved."
+        try:
+            actions.check_actor(session, row)
+        except ActionPolicyError as exc:
+            return f"It can't go ahead: {exc}"
+        row.approved_by = "user"
+        settle_alerts(session, action_id)
+        session.commit()
+    actions.start(actions.run_approved(action_id))
+    return "Approved. Mavo is doing it now."
+
+
+def keep_choices(crew, action_id: str, choices: list[dict]) -> None:
+    """The answers the agent's planner expects for a change waiting on the person (the last 40)."""
+    held = dict((crew.observation or {}).get("choices") or {})
+    held[action_id] = choices
+    crew.observation = {**(crew.observation or {}), "choices": dict(list(held.items())[-40:])}
+
+
+def choices_for(session, row) -> list[dict]:
+    crew = session.get(CrewInstance, row.crew_id) if row is not None and row.crew_id else None
+    return list(((crew.observation or {}).get("choices") or {}).get(row.id) or []) if crew else []
+
+
+def answer_waiting(actions, action_id: str, number: int) -> str:
+    """One of the planner's answers, picked: a yes approves the change as written; any other
+    answer declines it and is told to the agent, which plans again with it."""
+    with actions.factory() as session:
+        options = choices_for(session, session.get(ActionRequest, action_id))
+    if not 0 <= number < len(options):
+        return "This change is no longer waiting."
+    picked = options[number]
+    if picked["go"]:
+        return approve_waiting(actions, action_id)
+    said = deny_waiting(actions, action_id, picked["say"])
+    return f"Told it: {picked['say']}" if said == DENIED else said
+
+
+DENIED = "Denied. Nothing was done."
+
+
+def deny_waiting(actions, action_id: str, note: str | None = None) -> str:
+    """The person's no to a held change: it is not done, the agent learns not to propose it
+    again, and it is woken to find another way."""
+    from mavo.agent_life import turned_down
+
+    with actions.factory() as session:
+        row = session.get(ActionRequest, action_id)
+        changed = session.execute(
+            update(ActionRequest)
+            .where(ActionRequest.id == action_id, ActionRequest.status == "pending")
+            .values(status="rejected", finished_at=utcnow())
+        )
+        if changed.rowcount != 1 or row is None:
+            session.rollback()
+            return "This change is no longer waiting."
+        settle_alerts(session, action_id)
+        turned_down(session, row, note)
+        actions.wake_crew(session, row.crew_id)
+        session.commit()
+    return DENIED
 
 
 def build_actions_api(actions, get_session):
@@ -1067,14 +1395,32 @@ def build_actions_api(actions, get_session):
                     error="The runtime stopped during an action. Check Google before trying again.",
                 )
             )
-            session.commit()
-            return [
-                view(a)
-                for a in session.scalars(
-                    select(ActionRequest).order_by(ActionRequest.created_at.desc()).limit(100)
+            # A change whose agent is gone (deleted, or a one-time helper that finished) has
+            # nobody to carry it on: it is closed, never left waiting. A folder-size command
+            # waited three days for a Run that could only have run for nobody.
+            for orphan in session.scalars(
+                select(ActionRequest).where(ActionRequest.status == "pending")
+            ).all():
+                gone = (
+                    session.get(CrewInstance, orphan.crew_id) is None
+                    if orphan.crew_id
+                    else orphan.source != "user"  # an agent's, its agent deleted
                 )
-                if not private_verification_owner(session, a.crew_id)
-            ]
+                if gone:
+                    orphan.status = "rejected"
+                    orphan.error = "Its agent is gone, so it was not run."
+            session.commit()
+            shown = []
+            for a in session.scalars(
+                select(ActionRequest).order_by(ActionRequest.created_at.desc()).limit(100)
+            ):
+                if private_verification_owner(session, a.crew_id):
+                    continue
+                item = view(a)
+                if a.status == "pending":
+                    item["choices"] = choices_for(session, a)
+                shown.append(item)
+            return shown
 
     @router.post("/actions", status_code=201)
     async def propose(draft: ActionDraft):
@@ -1112,10 +1458,12 @@ def build_actions_api(actions, get_session):
                 # A change held while a new crew asks before its first few (asks_first): the
                 # person's OK is all it needs; their rules and checks still apply as it runs.
                 # Without this, nothing could approve it and the crew waited for good.
-                from mavo.action_rules import asks_first
 
-                if row.approved_by == "user" or not asks_first(session, row):
-                    raise HTTPException(409, "This request is not waiting for your OK")
+                # Held for the person and still pending: their OK is what it waits for, whether
+                # or not the period that held it has since ended (asking that again refused a
+                # real waiting change: "This request is not waiting for your OK").
+                if row.approved_by == "user":
+                    raise HTTPException(409, "This change was already approved")
                 try:
                     actions.check_actor(session, row)
                 except ActionPolicyError as exc:
@@ -1155,21 +1503,12 @@ def build_actions_api(actions, get_session):
         return {"status": "approved"}
 
     @router.post("/actions/{action_id}/reject")
-    def reject(action_id: str):
-        with actions.factory() as session:
-            row = session.get(ActionRequest, action_id)
-            changed = session.execute(
-                update(ActionRequest)
-                .where(ActionRequest.id == action_id, ActionRequest.status == "pending")
-                .values(status="rejected", finished_at=utcnow())
-            )
-            if changed.rowcount == 1 and row:
-                settle_alerts(session, action_id)
-                actions.wake_crew(session, row.crew_id)  # it learns the answer was no
-            session.commit()
-            if changed.rowcount != 1:
-                raise HTTPException(409, "Only pending actions can be rejected")
-            return {"status": "rejected"}
+    def reject(action_id: str, payload: Decline | None = None):
+        """No, with what to do instead when the person said it: the agent learns it and its
+        next run hears it. The same as Deny on Telegram."""
+        if deny_waiting(actions, action_id, payload.note if payload else None) != DENIED:
+            raise HTTPException(409, "Only pending actions can be rejected")
+        return {"status": "rejected"}
 
     @router.get("/projects/approvals")
     def waiting_runs():
@@ -1270,6 +1609,13 @@ def build_actions_api(actions, get_session):
         return {"project": slug_of(name), "trusted": payload.trusted}
 
     return router
+
+
+class Decline(BaseModel):
+    """No to a waiting change, and optionally what to do instead."""
+
+    model_config = ConfigDict(extra="forbid")
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class RunApproval(BaseModel):

@@ -79,3 +79,37 @@
 .report-compact .report-record { padding: 13px 0; }
 .report-compact .report-record h5 { margin-bottom: 6px; }
 .report-compact .report-record dl { row-gap: 4px; column-gap: 14px; }
+
+/* A report reads like a well-set document wherever it is shown (chat, an agent's room, the desktop
+   alert): bullets that show, numbered steps, and tables that hold together. Rules between rows are
+   drawn as backgrounds: Mavo's no-borders look (assistant.css) removed them, and with
+   "overflow-wrap: anywhere" a company name broke mid-word ("Distributio / n"). */
+ul.report-list { list-style: none; padding-left: 0; }
+ul.report-list > li { position: relative; padding-left: 16px; }
+ul.report-list > li::before { content: ""; position: absolute; left: 2px; top: .68em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); opacity: .85; }
+ol.report-list { list-style: decimal; padding-left: 22px; }
+ol.report-list > li { padding-left: 2px; }
+ol.report-list > li::marker { color: var(--faint); font-size: .92em; font-variant-numeric: tabular-nums; }
+
+.report-table { border-radius: 10px; background: var(--fill); }
+.report-table table { border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.report-table th { background: transparent; white-space: nowrap; padding: 10px 14px 8px; }
+.report-table td { overflow-wrap: normal; word-break: normal; hyphens: manual; vertical-align: top; line-height: 1.45;
+  background-image: linear-gradient(var(--border), var(--border)); background-size: 100% 1px; background-repeat: no-repeat; background-position: top; }
+.report-table td:first-child { font-weight: 560; }
+.report-table tbody tr:hover td { background-color: color-mix(in srgb, var(--text) 4%, transparent); }
+.report-compact .report-table table { font-size: 12px; }
+.report-compact .report-table th { padding: 8px 10px 6px; font-size: 10px; }
+.report-compact .report-table td { padding: 7px 10px; }
+
+/* News and link tables as a list of stories: headline, one line, then source and time. */
+.report-stories { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; }
+.report-story { padding: 12px 0; border-bottom: 1px solid var(--border); animation: rise .4s var(--ease) both; }
+.report-story:last-child { border-bottom: 0; }
+.report-story h5 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--text); }
+.report-story h5 .report-link { color: inherit; text-decoration: none; }
+.report-story h5 .report-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.report-story p { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.report-story small { display: block; margin-top: 6px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.report-compact .report-story { padding: 8px 0; }
+.report-compact .report-story h5 { font-size: 13px; }

@@ -1,0 +1,67 @@
+/* The desktop overlay (the menu, lists and cards that open from the icon) in the app's own
+   theme and style. Colours already follow light and dark through the theme's variables; in the
+   Swiss look the panels were still rounded 14px glass-like cards beside a square, ruled app. The
+   icon itself stays its dark tile with the thin M, as asked. Loaded last. */
+
+:root[data-style=swiss] :is(.orb-menu, .orb-menu.dmenu, .toast-shell) {
+  border-radius: 4px !important;
+  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .16), 0 18px 44px -20px rgb(0 0 0 / .55) !important;
+}
+:root[data-style=swiss][data-theme=light] :is(.orb-menu, .orb-menu.dmenu, .toast-shell) {
+  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .14), 0 16px 40px -22px rgb(0 0 0 / .22) !important;
+}
+:root[data-style=swiss] :is(.dmenu-row, .dmenu-pill, .dmenu-seg, .dmenu-seg button, .dmenu-back) { border-radius: 2px !important; }
+:root[data-style=swiss] .dmenu-title { font-weight: 700; letter-spacing: 0; }
+:root[data-style=swiss] .dmenu-row:hover { background: rgb(var(--ink-rgb) / .06); }
+
+/* New agent, from the desktop (QuickCreate): a short chat, then its setup card. */
+.overlay-root .qc-stage > .orb-menu.qc { max-height: calc(100% - 52px); }
+.qc { display: flex; flex-direction: column; width: 100%; min-height: 0; flex: 1 1 auto; overflow: hidden !important; }
+.qc-log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 10px; }
+.qc-hello p { margin: 4px 0 10px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.qc-examples { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.qc-chip { padding: 5px 10px; border-radius: 3px; font-size: 12px; text-align: left; color: var(--text); background: rgb(var(--ink-rgb) / .06); border: 1px solid rgb(var(--ink-rgb) / .1); transition: background .12s, border-color .12s; }
+.qc-chip:hover { background: rgb(var(--ink-rgb) / .1); border-color: rgb(var(--ink-rgb) / .2); }
+.qc-line { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.qc-line b { display: block; margin-bottom: 1px; font-size: 10px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.qc-line[data-who=you] b { color: var(--swiss-red, #f0362b); }
+.qc-wait span { display: inline-flex; align-items: baseline; gap: 3px; color: var(--muted); }
+.qc-wait i { width: 3px; height: 3px; background: var(--muted); animation: qc-dot 1.2s ease-in-out infinite; }
+.qc-wait i:nth-child(2) { animation-delay: .15s; } .qc-wait i:nth-child(3) { animation-delay: .3s; }
+@keyframes qc-dot { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.qc-quick { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--faint); }
+.qc-quick .qc-chip { font-weight: 700; padding: 4px 14px; }
+
+.qc-card { padding: 10px 12px; border-radius: 3px; border: 1px solid rgb(var(--ink-rgb) / .16); background: rgb(var(--ink-rgb) / .03); display: flex; flex-direction: column; gap: 6px; }
+.qc-card-name { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
+.qc-card-job { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.qc-card-head { margin: 4px 0 0; font-size: 10px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); }
+.qc-card ul { margin: 0; padding-left: 16px; font-size: 12.5px; line-height: 1.55; color: var(--text); }
+.qc-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.qc-primary { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 2px; font-size: 12.5px; font-weight: 700; color: var(--background); background: var(--text); }
+.qc-primary:hover:not(:disabled) { opacity: .88; }
+.qc-secondary { height: 30px; padding: 0 12px; border-radius: 2px; font-size: 12.5px; font-weight: 600; color: var(--text); border: 1px solid rgb(var(--ink-rgb) / .3); }
+.qc-secondary:hover:not(:disabled) { background: rgb(var(--ink-rgb) / .06); }
+.qc-link { font-size: 12px; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.qc-link:hover { color: var(--text); }
+:is(.qc-primary, .qc-secondary):disabled { opacity: .45; }
+.qc-done { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--good); }
+.qc-error { margin: 0; font-size: 12px; line-height: 1.45; color: var(--bad); }
+
+.qc-box { display: flex; align-items: flex-end; gap: 6px; margin: 0 6px 6px; padding: 6px; border-radius: 3px; border: 1px solid rgb(var(--ink-rgb) / .2); background: var(--background); transition: border-color .15s; }
+.qc-box:focus-within { border-color: var(--text); }
+.qc-box textarea { flex: 1; min-height: 38px; max-height: 110px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; }
+.qc-box textarea::placeholder { color: var(--faint); }
+.qc-box button { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 2px; color: var(--background); background: var(--text); }
+.qc-box button:disabled { background: rgb(var(--ink-rgb) / .14); color: var(--faint); }
+@media (prefers-reduced-motion: reduce) { .qc-wait i { animation: none; } }
+/* The app's form fields draw their own (red, focused) box: inside the frame above it doubled. */
+:root .qc-box textarea, :root .qc-box textarea:focus, :root .qc-box textarea:focus-visible {
+  border: 0 !important; outline: 0 !important; box-shadow: none !important; background: transparent !important; padding: 2px 4px !important; border-radius: 0 !important;
+}
+/* The app's borderless rule removed these frames; a field and a second button need an edge. */
+:root .qc-box { border: 1px solid rgb(var(--ink-rgb) / .22) !important; }
+:root .qc-box:focus-within { border-color: var(--text) !important; }
+:root .qc-secondary { border: 1px solid rgb(var(--ink-rgb) / .32) !important; }
+:root .qc-card { border: 1px solid rgb(var(--ink-rgb) / .14) !important; }
+:root .qc-chip { border: 1px solid rgb(var(--ink-rgb) / .12) !important; }

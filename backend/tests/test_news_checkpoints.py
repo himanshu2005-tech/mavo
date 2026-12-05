@@ -86,6 +86,18 @@ def test_one_feed_reader_gets_only_user_selected_feeds_and_passes_real_first_run
     created = turn(planning, "A news update every hour")["draft"]
 
     async def model(provider, model, messages, system, credential_id=None):
+        if "Evidence and quality review" in system:
+            # Mavo's added Outcome Steward reviews the reader's digest, as a reviewer: a
+            # verdict; the person reads the reader's digest, not this review.
+            assert "You are a REVIEWER" in system
+            return json.dumps(
+                {
+                    "state": "wait_for_next_review",
+                    "summary": HEADLINE + "\nVERDICT: pass",
+                    "actions": [],
+                    "evidence": [{"kind": "source", "url": ITEM["url"], "quote": HEADLINE}],
+                }
+            )
         assert WORKER_SCHEMA.get()["additionalProperties"] is False
         assert "SourceEvidence" in WORKER_SCHEMA.get()["$defs"]
         assert len(json.dumps(WORKER_SCHEMA.get())) < 4000
@@ -147,10 +159,11 @@ def test_one_feed_reader_gets_only_user_selected_feeds_and_passes_real_first_run
     )
     added = response.json()
     assert added["status"] == "active", added["configuration_plan"]
-    assert added["configuration_plan"]["first_run"]["measured_calls"] == 2
+    # The reader (its first answer, then its quote) and Mavo's added Outcome Steward.
+    assert added["configuration_plan"]["first_run"]["measured_calls"] == 3
     assert added["configuration_plan"]["first_run"]["feed_checks"]["digest"]["bound_links"] == 1
     assert added["max_model_calls"] == 5
-    assert runtime.router.chat.await_count == 2
+    assert runtime.router.chat.await_count == 3  # with the Steward
     assert cached == {"provider": "feeds", "items": [ITEM]}
     assert WORKER_SCHEMA.get() is None
 
@@ -162,6 +175,19 @@ def test_one_feed_reader_gets_only_user_selected_feeds_and_passes_real_first_run
     from tests.test_tasks import wait
 
     async def review(provider, model, messages, system, credential_id=None):
+        if "Evidence and quality review" in system:
+            # The Outcome Steward keeps what the reader found: the headline, or nothing new.
+            if HEADLINE not in messages[0]["content"]:
+                return json.dumps(
+                    {"state": "wait_for_next_review", "summary": "Nothing new.", "evidence": []}
+                )
+            return json.dumps(
+                {
+                    "state": "wait_for_next_review",
+                    "summary": HEADLINE,
+                    "evidence": [{"kind": "source", "url": ITEM["url"], "quote": HEADLINE}],
+                }
+            )
         assert "This is an assigned bounded task" in system
         assert "DESKTOP ALERTS ARE ON FOR THIS CREW" in system
         assert system.rstrip().endswith("review.")  # after the schema, not buried inside it
@@ -263,15 +289,33 @@ def test_invalid_checkpoint_explains_the_field_without_persisting_model_content(
             {
                 "state": "wait_for_next_review",
                 "summary": "News",
-                "notification": marker + "x" * 1100,
+                "choices": {"not": marker},
             }
         )
     )
     result = asyncio.run(verify_first_run(runtime, crew_id))
     assert result["status"] == "failed", result
-    assert "notification: string_too_long" in result["message"]
+    assert "choices" in result["message"]
     assert marker not in json.dumps(result)
-    assert runtime.router.chat.await_count == 2
+    # Each try: its answer and one repair, then once more in the same run, told why.
+    assert runtime.router.chat.await_count == 4
+
+
+def test_an_alert_a_little_too_long_is_shortened_not_a_failed_test(client, auth):
+    """A slip of form: the alert is cut to its length, never the whole answer refused."""
+    from mavo.first_run import verify_first_run
+    from tests.test_first_run import draft
+
+    runtime = client.app.state.crew_runtime
+    crew_id = draft(client, auth, runtime)
+    runtime.router.chat = AsyncMock(
+        return_value=json.dumps(
+            {"state": "wait_for_next_review", "summary": "News", "notification": "x" * 1100}
+        )
+    )
+    result = asyncio.run(verify_first_run(runtime, crew_id))
+    assert result["status"] == "passed", result
+    assert runtime.router.chat.await_count == 1
 
 
 @pytest.mark.parametrize("repair_succeeds", [True, False])
@@ -352,3 +396,75 @@ def test_new_feeds_cannot_be_silenced_by_an_old_quiet_checkpoint(planning, repai
     traffic = client.get(f"/api/v1/orchestration/messages?crew_id={crew_id}", headers=auth)
     assert traffic.status_code == 200, traffic.text
     assert all(m["task_status"] == run["status"] for m in traffic.json())
+
+
+def test_a_thorough_test_runs_twice_and_shows_what_it_said_the_second_time(client, auth):
+    """Thorough: once more on the same data, as its next run would be, so the person sees
+    whether it would tell them the same thing again. Progress shows on the card meanwhile."""
+    from mavo.database import CrewInstance
+    from mavo.first_run import verify_first_run
+    from tests.test_first_run import draft
+
+    runtime = client.app.state.crew_runtime
+    crew_id = draft(client, auth, runtime)
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        crew.configuration_plan = {"test_level": "thorough"}
+        crew.permissions = ["model:invoke", "notifications:show"]
+        session.commit()
+    replies = iter([("News: three stories.", "Three new stories."), ("Nothing new.", None)])
+    shown = []
+    real = __import__("mavo.first_run", fromlist=["show_progress"]).show_progress
+
+    def watch(runtime_, crew, record, adapter, run_id=None):
+        real(runtime_, crew, record, adapter, run_id)
+        with runtime_.factory() as session:
+            live = session.get(CrewInstance, crew).configuration_plan["first_run"].get("live")
+            if live:
+                shown.append(live)
+
+    import mavo.first_run as first_run
+
+    first_run.show_progress, saved = watch, first_run.show_progress
+
+    async def chat(*args, **kwargs):
+        summary, alert = next(replies)
+        return json.dumps(
+            {"state": "wait_for_next_review", "summary": summary, "notification": alert}
+        )
+
+    runtime.router.chat = chat
+    try:
+        result = asyncio.run(verify_first_run(runtime, crew_id))
+    finally:
+        first_run.show_progress = saved
+    assert result["status"] == "passed", result
+    assert result["repeat"]["quiet"] and not result["repeat"]["repeated"], result["repeat"]
+    assert "live" not in result  # progress is only while it runs
+    assert shown and all("steps" in s for s in shown)
+    assert result["limit_seconds"] == 2 * first_run.FIRST_RUN_TIMEOUT
+    assert result["level"] == "thorough"
+
+
+def test_a_thorough_test_shows_when_it_would_tell_the_same_thing_twice(client, auth):
+    from mavo.database import CrewInstance
+    from mavo.first_run import verify_first_run
+    from tests.test_first_run import draft
+
+    runtime = client.app.state.crew_runtime
+    crew_id = draft(client, auth, runtime)
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        crew.configuration_plan = {"test_level": "thorough"}
+        crew.permissions = ["model:invoke", "notifications:show"]
+        session.commit()
+
+    async def chat(*args, **kwargs):
+        return json.dumps(
+            {"state": "wait_for_next_review", "summary": "News", "notification": "Same story."}
+        )
+
+    runtime.router.chat = chat
+    result = asyncio.run(verify_first_run(runtime, crew_id))
+    assert result["status"] == "passed", result  # shown to the person, not a failed test
+    assert result["repeat"] == {"alert": "Same story.", "quiet": False, "repeated": True}

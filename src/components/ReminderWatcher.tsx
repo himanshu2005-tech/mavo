@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { api } from "../lib/api";
 import { MUTE_EVENT, isMuted } from "../lib/mute";
 import { ALERT_POLL_MS, ReminderDelivery } from "../lib/reminderDelivery";
+import { startReminderWatch } from "../lib/reminderWatch";
 import type { Reminder } from "../types";
 
 /** Brings due updates to the desktop icon as they happen, unless the person has muted it: then
@@ -24,7 +25,7 @@ export function ReminderWatcher({ onMissed, onError }: { onMissed?: (missed: Rem
       muted: isMuted,
       // Never over one being read in full, one that waits for an answer while it is open, or a
       // reply being typed: a routine update replaced a question nine seconds after it came.
-      canReplace: () => !document.querySelector('.toast-stage[data-reader="true"]') && !document.querySelector('.toast[data-answerable="true"]') && !Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".toast-stage input, .toast-stage textarea"))
+      canReplace: () => !document.querySelector('.toast-stage[data-reader="true"]') && !Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".toast-stage input, .toast-stage textarea"))
         .some(input => input === document.activeElement || input.value.trim().length > 0),
       missed: reminders => report.current?.(reminders),
     });
@@ -35,6 +36,11 @@ export function ReminderWatcher({ onMissed, onError }: { onMissed?: (missed: Rem
       }
     });
     void check();
+    const stopWatch = startReminderWatch({
+      watch: api.watchReminders,
+      changed: async reminders => { await delivery.check(reminders); if (active) failure.current?.(null); },
+      error: () => { /* One-second polling remains available during a reconnect. */ },
+    });
     const timer = window.setInterval(() => void check(), ALERT_POLL_MS);
     // The moment mute is lifted or runs out, bring what waited.
     let wasMuted = isMuted();
@@ -45,7 +51,7 @@ export function ReminderWatcher({ onMissed, onError }: { onMissed?: (missed: Rem
     const wakeUp = () => { void check(); };
     window.addEventListener("focus", wakeUp);
     document.addEventListener("visibilitychange", wakeUp);
-    return () => { active = false; delivery.stop(); window.clearInterval(timer); window.clearInterval(wake); window.removeEventListener(MUTE_EVENT, lifted); window.removeEventListener("storage", lifted); window.removeEventListener("focus", wakeUp); document.removeEventListener("visibilitychange", wakeUp); };
+    return () => { active = false; stopWatch(); delivery.stop(); window.clearInterval(timer); window.clearInterval(wake); window.removeEventListener(MUTE_EVENT, lifted); window.removeEventListener("storage", lifted); window.removeEventListener("focus", wakeUp); document.removeEventListener("visibilitychange", wakeUp); };
   }, []);
   return null;
 }

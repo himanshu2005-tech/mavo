@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Public service enquiry — synthetic fixture</title>
+<style>body{font:16px system-ui}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}header{position:sticky;top:0;background:white}form{margin-top:600px;padding:20px;background:#eee}</style>
+<header>Public services <button>Enquiries</button><button>Account</button></header>
+<div class="grid" id="noise"></div>
+<form id="enquiry" onsubmit="event.preventDefault();document.getElementById('result').textContent='Synthetic status for '+this.reference.value+': Confirmed';window.submitted=(window.submitted||0)+1">
+<label>Booking reference<input name="reference" maxlength="10" required pattern="[0-9]{10}" inputmode="numeric"></label>
+<label>Travel class<select name="travelClass"><option>Any</option><option>AC</option><option>Sleeper</option></select></label>
+<button type="submit">Check booking status</button><button type="reset">Clear form</button>
+</form><p id="result" role="status"></p>
+<script>for(let i=0;i<48;i++){const a=document.createElement('button');a.textContent='Service directory '+i;document.getElementById('noise').append(a)}</script>
+</html>

@@ -16,7 +16,7 @@ it('projects internal dependencies using agent IDs, not display names',()=>{
 });
 it('keeps internal graphs collapsed until expanded and shows roles when expanded',()=>{
   const collapsed=renderToStaticMarkup(<CrewMembers crew={crew}/>);
-  expect(collapsed).toContain('3 agents');expect(collapsed).toContain('aria-expanded="false"');expect(collapsed).not.toContain('Matching');
+  expect(collapsed).toContain('3 agents');expect(collapsed).toContain('aria-expanded="false"');expect(collapsed).not.toContain('class="crew-flow"');expect(collapsed).not.toContain('<strong>Matching');
   const expanded=renderToStaticMarkup(<CrewMembers crew={crew} expanded onSelect={()=>{}}/>);
   expect(expanded).toContain('Discovery');expect(expanded).toContain('Matching');expect(expanded).toContain('Drafting');expect(expanded).toContain('role="button"');
 });

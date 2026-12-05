@@ -1005,7 +1005,10 @@ def test_the_person_sets_the_hours_and_they_stay_when_the_path_is_written_again(
 
     params = desk_params()
     assert (params["start"], params["end"], params["days"], params["duration_minutes"]) == (
-        "10:00", "16:30", ["mon", "sat"], 45,
+        "10:00",
+        "16:30",
+        ["mon", "sat"],
+        45,
     )
     assert params["timezone"] == zone_label()
     with runtime.factory() as session:  # its path written again, as after a refined job

@@ -7,6 +7,17 @@ from mavo.crew_templates import CREW_TEMPLATES_BY_ID
 from mavo.schemas import CrewCreateRequest, CrewUpdateRequest
 
 
+def test_creation_contract_preserves_prerequisites_and_observable_outcomes():
+    from mavo.coordinator_contract import PlannerContext, coordinator_prompt
+
+    prompt = coordinator_prompt(PlannerContext(local_time="2026-11-24T09:00:00+05:30"))
+    assert "SETUP RELIABILITY" in prompt
+    assert "a library preset is a proposal" in prompt
+    assert "observable deliverable" in prompt
+    assert "revoked access or uncertain side effects" in prompt
+    assert "Visual identity and complexity never justify extra agents" in prompt
+
+
 def catalog():
     path = Path(__file__).resolve().parents[2] / "docs/examples/practical-crew-catalog.json"
     return json.loads(path.read_text(encoding="utf-8"))

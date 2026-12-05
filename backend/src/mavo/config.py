@@ -32,15 +32,17 @@ class Settings(BaseSettings):
     workers_enabled: bool = True
     # Recurring agents run as recipes (recipes.py): planned once, replayed every run.
     recipes: bool = True
+    # New agents run in three stages (three_stage.py): gather by code, think by its agents,
+    # do by code.
+    three_stage: bool = True
     # A setup test runs in the background; the card shows "Testing…" until it ends.
     first_run_in_background: bool = True
     max_concurrent_model_calls: int = Field(default=4, ge=1, le=16)
     max_model_output_tokens: int = Field(default=16000, ge=256, le=16000)
     automation_dir: Path | None = None
-    # No account needed: Mavo is local-first. Signing in is only for Mavo Core, and optional.
-    require_login: bool = False
+    # No account: Mavo is local-first. Mavo Core and agents run on the person's own model keys.
+    # Only used to broker Google connector OAuth when no local client secret is configured.
     core_gateway_url: str | None = None
-    dev_manage_core: bool = False
     github_client_id: str | None = Field(
         default=None, validation_alias=AliasChoices("MAVO_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID")
     )
@@ -58,8 +60,6 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MAVO_GOOGLE_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET"),
     )
     allow_google_developer_setup: bool = False
-    firebase_google_client_id: str | None = None
-    firebase_google_client_secret: SecretStr | None = Field(default=None, repr=False, exclude=True)
     allowed_origins: tuple[str, ...] = (
         "http://localhost:1420",
         "http://127.0.0.1:1420",

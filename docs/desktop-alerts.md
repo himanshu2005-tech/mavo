@@ -35,15 +35,20 @@ so another update does not interrupt the digest. It does not mark them as read.
   summary pretending the schedule was updated.
 - Completion, the desktop outbox entry and evidence deduplication state commit
   together. Private setup tests never publish their results on the desktop.
-- The status window checks its authenticated loopback API every second, with
-  four-second request deadlines and no nested retry loop. With an empty queue,
-  a ready desktop normally picks up a committed update in about one second.
-  This is not a hard real-time guarantee.
+- The status window keeps an authenticated `/reminders/watch` long-poll open. The
+  backend checks the durable queue every 250 ms and responds on a changed snapshot
+  (including changed question choices), with a heartbeat after 20 seconds. The
+  frontend immediately reconnects; credentials are never placed in the URL. This
+  does not rely solely on JavaScript interval timers, which WebView can throttle.
+  A one-second due check remains a fallback, with four-second deadlines and no
+  nested retry loop. Connections abort on teardown; revocation is rechecked while
+  waiting. These timings are not a hard real-time guarantee.
 - An unread popup cannot indefinitely block another. Each queued update gets at
   least nine seconds before the next one replaces it. Superseded unread updates
   remain in **Missed**, not dismissed. Pill/card/menu transitions keep one consumer
   mounted and do not replay the same update. A question with an in-progress reply
-  is not replaced; new cards cannot inherit another task's reply form state.
+  is not replaced; new cards cannot inherit another task's reply form state. An
+  unanswered question with no reply in progress does not block the queue indefinitely.
 - Muting prevents new popups without stopping Crew. Old updates (over 15 minutes)
   are available in Missed instead of replaying a day's notifications on wake.
   Pending Crew updates remain available after midnight.
@@ -55,7 +60,7 @@ so another update does not interrupt the digest. It does not mark them as read.
 - Native resize/show failures do not leave a phantom delivered popup; the consumer
   retries. Connection trouble is shown on the desktop status UI.
 
-The computer must be awake and Mavo running and signed in. A quit, suspended
+The computer must be awake and Mavo running (and signed in if the installation requires it). A quit, suspended
 runtime, OS failure, disabled Crew or deliberate mute prevents instant popups.
 An alert queued in SQLite is not proof that a person saw or acknowledged it.
 
@@ -148,3 +153,24 @@ one actual paid request; a needed repair is blocked by that test ceiling. The de
 live ceiling is two. This test does not sign into other accounts or activate the real
 Crew. Its reported reserved model calls can exceed actual HTTP requests if a repair
 reservation is blocked by the test transport.
+# Browser approvals and agent access
+
+An action permission and an action confirmation are different. Setup lists required
+resource/action access first, then separate per-action confirmation choices. The agent
+room shows purpose, resources and saved action policies; technical plans and old work
+are collapsed. Mandatory platform checks and first-run confirmation are labelled
+separately from a user's “ask every time” rule. A grant never authorizes arbitrary
+terminal commands or bypasses provider consent.
+
+A pending authorized browser action keeps its current session open while the Crew
+waits for the person's answer. Stopping the Crew, closing its window or revoking access
+still releases it. Browser approvals are bound to the last observed page/session and,
+for ref-based actions, the observed target identity. Navigation, a new read, a closed
+page or a changed target invalidates the old approval: Mavo must read again and request
+a fresh action rather than guessing a new target. Approvals predating this context
+record cannot safely execute stale browser refs.
+
+Visible dialogs are surfaced ahead of background controls, including their exact refs.
+The agent should dismiss an ordinary welcome overlay when authorized, ask for material
+preferences when necessary, and never bypass CAPTCHA or click through a blocking dialog.
+

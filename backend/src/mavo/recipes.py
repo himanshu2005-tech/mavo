@@ -42,6 +42,12 @@ GOOGLE_READS = {
     "contacts": "saved contacts",
     "youtube": "new videos from subscriptions",
 }
+GITHUB_READ_TAGS = {
+    "issues": "open issues in the connected GitHub repositories",
+    "pulls": "open pull requests in the connected GitHub repositories",
+    "repo": "the connected GitHub repositories' details (default branch, open issues, last push)",
+    "workflows": "recent workflow (CI) runs in the connected GitHub repositories",
+}
 REPLAN_AFTER = 2  # failed runs in a row before a recipe is planned again
 POISON_AFTER = 3  # failed runs on the same new items before they are set aside
 
@@ -71,6 +77,16 @@ def available_tags(runtime, crew=None) -> dict:
         for key in feeds.selected():
             if crew is None or f"feeds:{key}:read" in granted:
                 reads[f"feeds:{key}"] = f"the {key} news feed"
+    # GitHub, for the repositories chosen when it was connected. Without these a "list the
+    # open issues" job was planned with nothing to read, and its report made the repository up.
+    try:
+        github_on = bool(connectors and connectors.subject("github"))
+    except Exception:  # noqa: BLE001 - not connected is the same as no GitHub tags
+        github_on = False
+    if github_on:
+        for resource, meaning in GITHUB_READ_TAGS.items():
+            if crew is None or f"github:{resource}:read" in granted:
+                reads[f"github:{resource}"] = meaning
     reads["files"] = "the person's saved files (Knowledge), as text"
     reads["memory"] = "what the person told Mavo about themselves"
     rules = getattr(getattr(runtime, "actions", None), "rules", None)
@@ -104,12 +120,12 @@ def available_tags(runtime, crew=None) -> dict:
 
 def fields_of(operation: str) -> str:
     """An action's arguments as the planner must give them: required first, then optional."""
-    from mavo.google_actions import MODELS
+    from mavo.action_registry import ACTION_SPECS
 
-    model = MODELS.get(operation)
-    if model is None:
+    spec = ACTION_SPECS.get(operation)
+    if spec is None:
         return ""
-    schema = model.model_json_schema()
+    schema = spec.input_model().model_json_schema()
     required = schema.get("required", [])
     props = schema.get("properties", {})
 
@@ -134,6 +150,12 @@ def catalog_text(tags: dict) -> str:
     lines.append(
         "ACT (no model, through the person's permissions), with its arguments: "
         + ("; ".join(f"`{k}`: {v} [{fields_of(k)}]" for k, v in tags["act"].items()) or "none")
+    )
+    from mavo.action_registry import get_action
+
+    lines.append(
+        "Action result contracts (not proof of the whole goal): "
+        + "; ".join(f"`{key}`: {get_action(key).result_contract}" for key in tags["act"])
     )
     lines.append("THINK (one model call): " + "; ".join(f"`{k}`: {v}" for k, v in THINK.items()))
     return "\n".join(lines)
@@ -175,6 +197,14 @@ RULES:
   person's saved files or profile). Keep it short: usually 2 to 5 steps.
 - "new_only" is for streams where only new items matter (mail, news feeds). A calendar or a
   task list is read whole: clashes and plans need all of it.
+- A Gmail, Calendar or Tasks read can specify params.filters: on (YYYY-MM-DD), or inclusive
+  from_day/to_day, or aware after/before timestamps; timezone is an IANA name or UTC offset.
+  For a recurring relative window, use day=today/yesterday/tomorrow, or last_hours (mail
+  and calendar only). These are evaluated afresh each run; do not freeze today's date forever.
+  Gmail filters also support query, from_address, to_address, subject, unread, has_attachment,
+  label_ids, include_spam_trash; search needs email-content consent. Calendar supports
+  calendar_id/query; Tasks supports list_id/status/updated_since. limit is 1..20 and
+  page_token continues a provider page. Do not invent dates or claim all results if paginated.
 - Never add an action the job does not ask for (no saving notes, no mail, no tasks unless
   asked).
 - The run's RESULT is the final step's output; it is what the person gets (as a desktop alert
@@ -567,6 +597,12 @@ def eligible(crew) -> bool:
         and crew.status == "active"
         and crew.is_running
         and plan.get("composition")
+        and not any(
+            a.get("planning_mode") == "adaptive" for a in plan["composition"].get("agents", [])
+        )
+        # A compiled single-owner recipe must not erase specialist assignments or
+        # their separate restrictions. Multi-member Crew use TaskRunner's DAG.
+        and len(plan["composition"].get("agents", [])) <= 1
         and crew.trigger_type != "daily"
         and crew.template_id != "computer"
         and not plan.get("upstream")
@@ -575,12 +611,37 @@ def eligible(crew) -> bool:
     )
 
 
+def crew_snapshot(crew):
+    """Detached compile input; a stale compiler cannot follow later in-place edits."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        **{column.key: deepcopy(getattr(crew, column.key)) for column in crew.__table__.columns}
+    )
+
+
+def planning_chat(runtime, session, crew):
+    from mavo.database import ModelRoute
+
+    route = session.get(ModelRoute, crew.route_id) if crew.route_id else None
+    route = route or runtime.planner.own_route(session)
+    if route is None:
+        return None
+    provider, model, credential = route.provider, route.model, route.credential_id
+
+    async def chat(messages):
+        return await runtime.router.chat(provider, model, messages, PLANNER_SYSTEM, credential)
+
+    return chat
+
+
 async def ensure_recipe(runtime, crew_id) -> bool:
     """Plans the agent's recipe once, if it has none (or it was dropped to be planned again).
     A failure leaves the agent on its old way of working and is tried again in six hours."""
     from datetime import datetime, timedelta
 
-    from mavo.database import CrewInstance, ModelRoute, WorkspaceSetting, utcnow
+    from mavo.database import CrewInstance, utcnow
 
     with runtime.factory() as session:
         crew = session.get(CrewInstance, crew_id)
@@ -589,31 +650,10 @@ async def ensure_recipe(runtime, crew_id) -> bool:
         failed = (crew.observation or {}).get("recipe_failed_at")
         if failed and utcnow() < datetime.fromisoformat(failed) + timedelta(hours=6):
             return False
-        # Planned once, so with the person's planning model ("Chat uses") when they chose one.
-        chosen = session.get(WorkspaceSetting, "planning-route")
-        planner_id = (chosen.value or {}).get("route_id") if chosen else None
-        route = session.get(ModelRoute, planner_id) if planner_id else None
-        if route is None and crew.route_id:
-            route = session.get(ModelRoute, crew.route_id)
-        if route is None:
-            route = next(iter(runtime.planner.agent_routes(session)), None)
-        if route is None:
+        chat = planning_chat(runtime, session, crew)
+        if chat is None:
             return False
-        provider, model, credential = route.provider, route.model, route.credential_id
-        snapshot = type("Crew", (), {})()
-        for field in (
-            "id",
-            "name",
-            "responsibilities",
-            "permissions",
-            "trigger_type",
-            "schedule_time",
-            "review_interval_minutes",
-        ):
-            setattr(snapshot, field, getattr(crew, field))
-
-    async def chat(messages):
-        return await runtime.router.chat(provider, model, messages, PLANNER_SYSTEM, credential)
+        snapshot = crew_snapshot(crew)
 
     try:
         plan = await compile_recipe(runtime, snapshot, chat)
@@ -621,7 +661,11 @@ async def ensure_recipe(runtime, crew_id) -> bool:
         logger.warning("Recipe for %s not planned: %s", crew_id, exc)
         with runtime.factory() as session:
             crew = session.get(CrewInstance, crew_id)
-            if crew:
+            if (
+                crew
+                and crew.config_version == snapshot.config_version
+                and crew.runtime_generation == snapshot.runtime_generation
+            ):
                 crew.observation = {
                     **(crew.observation or {}),
                     "recipe_failed_at": utcnow().isoformat(),
@@ -631,7 +675,15 @@ async def ensure_recipe(runtime, crew_id) -> bool:
         return False
     with runtime.factory() as session:
         crew = session.get(CrewInstance, crew_id)
-        if not crew or not eligible(crew) or crew.configuration_plan.get("recipe"):
+        if (
+            not crew
+            or not eligible(crew)
+            or crew.configuration_plan.get("recipe")
+            or (
+                crew.config_version != snapshot.config_version
+                or crew.runtime_generation != snapshot.runtime_generation
+            )
+        ):
             return False
         crew.configuration_plan = {
             **crew.configuration_plan,
@@ -652,6 +704,9 @@ def after_run(crew, run) -> bool:
     if not (run.plan or {}).get("trigger_context", {}).get("recipe"):
         return False
     observation = dict(crew.observation or {})
+    if (run.plan or {}).get("trigger_context", {}).get("user_request"):
+        # A targeted look-up must not consume the recurring monitor's unseen inbox cursor.
+        return False
     if run.status == "done":
         seen = dict(observation.get("recipe_seen") or {})
         for step in run.steps or []:
@@ -708,6 +763,16 @@ def build_recipe_api(runtime):
     from mavo.database import CrewInstance
 
     router = APIRouter()
+
+    @router.get("/tool-tags")
+    def show_tags(crew_id: str | None = None):
+        from mavo.tool_tags import tool_tags
+
+        with runtime.factory() as session:
+            crew = session.get(CrewInstance, crew_id) if crew_id else None
+            if crew_id and (not crew or crew.hidden):
+                raise HTTPException(404, "Crew not found")
+            return tool_tags(runtime, crew)
 
     @router.get("/crew/{crew_id}/recipe")
     def show(crew_id: str):

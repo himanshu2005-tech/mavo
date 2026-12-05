@@ -1,4 +1,5 @@
-import { Maximize2, MessageCircle, Minimize2, Send, Volume2, X } from "lucide-react";
+import { Maximize2, MessageCircle, Minimize2, Send, X } from "lucide-react";
+import { AlertVoice } from "./AlertVoice";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { TelegramStatus } from "../types";
@@ -7,7 +8,10 @@ import { localTimestamp, parseTime } from "../lib/time";
 import { CrewAsk } from "./CrewAsk";
 import { TaskAnswer } from "./TaskAnswer";
 import { AlertAnswer, actionOf, isAgentQuestion } from "./AlertAnswer";
-import { Report } from "./Report";
+import { AlertChange } from "./WaitingChanges";
+import { Report, ReportGlance, glanceOf } from "./Report";
+import { plainText } from "../lib/plainWords";
+import { PermissionRequestCard } from "./PermissionRequestCard";
 
 /** "now", "4m", "2h", or the time: how long ago, at a glance. The server's times are UTC, often
  *  without a zone; read as local time they were 5½ hours off in India ("5h" on a fresh update). */
@@ -19,23 +23,44 @@ export function ago(iso: string, now = Date.now()): string {
   return localTimestamp(iso);
 }
 
+/** Whether an alert waits on the person: a change for their OK, a question, a permission. These
+ *  stay until answered and carry a red edge; everything else is routine and may fold away. */
+export function needsYou(reminder: Reminder): boolean {
+  return !!reminder.waiting?.length || !!reminder.choices?.length || reminder.kind === "question"
+    || reminder.kind === "permission" || reminder.kind === "approval" || (!!reminder.task_run_id && !!reminder.task_step_id);
+}
+
+/** A routine update whose report is too long for the corner: shown as a glance, read in full on
+ *  "Read all" or in Mavo. */
+export function isGlance(reminder: Reminder): boolean {
+  return reminder.kind === "crew_update" && !reminder.preview && !needsYou(reminder) && glanceOf(reminder.message).long;
+}
+
 /** What a Crew has to tell you, on the desktop: who, when, the news itself, and a way to ask
  *  about it without opening anything. */
-export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, onSpeak, fullScreen = false, onToggleFullScreen, resizing = false, onSetupTelegram }: {
-  reminder: Reminder; busy: boolean; onDismiss: () => void; onOpen: () => void; onClose?: () => void; onSpeak: () => void;
+export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, fullScreen = false, onToggleFullScreen, resizing = false, onSetupTelegram, onAskMavo }: {
+  reminder: Reminder; busy: boolean; onDismiss: () => void; onOpen: () => void; onClose?: () => void;
+  /** Older callers' read-aloud; the alert reads itself now (AlertVoice). */ onSpeak?: () => void;
+  /** A reply to one of Mavo's own alerts: sent to Mavo's chat (there is no agent to ask). */ onAskMavo?: (text: string) => void;
   /** Opens Telegram's setup in Mavo: offered on the alert while it is not set up. */ onSetupTelegram?: () => void;
   fullScreen?: boolean; onToggleFullScreen?: () => void; resizing?: boolean;
 }) {
   const update = reminder.kind === "crew_update" && !reminder.preview;
   const [asking, setAsking] = useState(false);
+  // Its changes waiting for an OK, each a card with its own buttons; gone once answered.
+  const [answered, setAnswered] = useState<string[]>([]);
+  const waiting = (reminder.waiting ?? []).filter(id => !answered.includes(id));
   // A one-time task's question is answered right here, to that task; it is not a Crew to ask.
   // A waiting change or a crew agent's question is answered on the alert itself; a one-time
   // task's question goes to its step. An approval once showed the task box ("already answered").
+  const permission = reminder.kind === 'permission' && reminder.task_step_id?.startsWith('permission:') ? reminder.task_step_id.slice(11) : null;
   const answerable = !!actionOf(reminder) || isAgentQuestion(reminder);
-  const question = !answerable && !!reminder.task_run_id && !!reminder.task_step_id;
+  const question = !permission && !answerable && !!reminder.task_run_id && !!reminder.task_step_id;
   const fromTask = !!reminder.task_run_id;
   const canAsk = update && !!reminder.crew_id && !fromTask;
-  return <div className="toast" data-kind={update ? "update" : "reminder"} data-answerable={answerable || question || undefined} aria-label={`From ${reminder.crew_name}`}>
+  const glance = !fullScreen && !!onToggleFullScreen && isGlance(reminder); // never without "Read all"
+  return <div className="toast" data-kind={update ? "update" : "reminder"} data-answerable={answerable || question || undefined}
+    data-needs={waiting.length > 0 || answerable || question || !!permission ? "you" : undefined} data-glance={glance || undefined} aria-label={`From ${reminder.crew_name}`}>
     <header className="toast-head">
       <span className="toast-dot" aria-hidden="true" />
       <h1 className="toast-name">{reminder.crew_name}</h1>
@@ -47,15 +72,24 @@ export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, 
       {onClose && <button className="toast-x" aria-label="Close" onClick={onClose}><X size={13} /></button>}
     </header>
     <div className="toast-body" role="region" aria-label="Notification contents" tabIndex={0}>
-      {update ? <Report compact={!fullScreen} truncate={false} text={reminder.message} /> : <p className="toast-text">{reminder.message}</p>}
-      {canAsk && asking && <CrewAsk compact autoFocus crewId={reminder.crew_id} name={reminder.crew_name} />}
+      {/* A question can carry its run's report too ("I found 4 events… Confirm these additions?"):
+          drawn as a report, never as raw text. */}
+      {permission ? <PermissionRequestCard id={permission} onResolved={onDismiss} /> : glance ? <ReportGlance text={reminder.message} /> : update || isAgentQuestion(reminder) ? <Report compact={!fullScreen} truncate={false} text={reminder.message} /> : <p className="toast-text">{plainText(reminder.message)}</p>}
+      {waiting.length > 0 && <div className="alert-changes" aria-label="Waiting for your OK">
+        <p className="alert-changes-head">Waiting for your OK</p>
+        {waiting.map(id => <AlertChange key={id} actionId={id} onAnswered={() => setAnswered(prev => [...prev, id])} />)}
+      </div>}
+      {canAsk && asking && (reminder.from_mavo
+        ? <MavoAsk onSend={text => { onAskMavo?.(text); }} />
+        : <CrewAsk compact autoFocus crewId={reminder.crew_id} name={reminder.crew_name} />)}
       {question && <TaskAnswer runId={reminder.task_run_id!} stepId={reminder.task_step_id!} onAnswered={onDismiss} />}
       {answerable && <AlertAnswer reminder={reminder} onAnswered={onDismiss} />}
     </div>
     <footer className="toast-foot">
+      {glance && onToggleFullScreen && <button className="toast-chip toast-read" disabled={resizing} onClick={onToggleFullScreen}>Read all</button>}
       {canAsk && !asking && <button className="toast-chip" onClick={() => setAsking(true)}><MessageCircle size={13} />Ask</button>}
-      {!reminder.preview && reminder.crew_id && !fromTask && <button className="toast-chip" disabled={busy} onClick={onOpen}>Open</button>}
-      <button className="toast-icon" aria-label="Read aloud" title="Read aloud" onClick={onSpeak}><Volume2 size={14} /></button>
+      {!reminder.preview && reminder.crew_id && !fromTask && !reminder.from_mavo && <button className="toast-chip" disabled={busy} onClick={onOpen}>Open</button>}
+      <AlertVoice text={reminder.message} />
       {onSetupTelegram && !reminder.preview && <TelegramMark onSetup={onSetupTelegram} />}
       {/* Closing a question or a change is never an answer: "Later" only hides it. */}
       {answerable ? onClose && <button className="toast-chip" disabled={busy} onClick={onClose}>Later</button>
@@ -81,4 +115,17 @@ export function TelegramMark({ onSetup, initial }: { onSetup: () => void; initia
   if (!status) return null;  // unknown (Mavo still starting): say nothing
   if (status.linked && status.alerts) return <span className="toast-tg" title={`Also sent to @${status.bot_username} on Telegram`}><Send size={12} />On Telegram</span>;
   return <button type="button" className="toast-chip toast-tg-setup" title="Get your alerts on Telegram too" onClick={onSetup}><Send size={12} />{status.linked ? "Telegram is off" : "Set up Telegram"}</button>;
+}
+
+/** Asking Mavo from one of its own alerts: what is typed opens in Mavo's chat, sent as typed. */
+function MavoAsk({ onSend }: { onSend: (text: string) => void }) {
+  const [text, setText] = useState("");
+  const [sent, setSent] = useState(false);
+  if (sent) return <p className="toast-text" role="status">Sent to Mavo. It opens in the chat.</p>;
+  const send = () => { const t = text.trim(); if (!t) return; setSent(true); onSend(t); };
+  return <form className="ask-box mavo-ask" onSubmit={e => { e.preventDefault(); send(); }}>
+    <textarea autoFocus rows={1} maxLength={4000} value={text} placeholder="Ask Mavo" aria-label="Ask Mavo"
+      onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+    <button type="submit" className="btn-primary" aria-label="Send" disabled={!text.trim()}><Send size={14} /></button>
+  </form>;
 }

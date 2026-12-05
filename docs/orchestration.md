@@ -1,5 +1,9 @@
 # Unified orchestration integration
 
+Internal handoffs and model-turn bodies use the shared
+[agent JSON protocol](agent-json-protocol.md). It extends the existing outbox and task
+executor; it does not introduce a second orchestration engine or new authorization path.
+
 ## Existing lifecycle and actual gaps
 
 Core chat enters `CrewPlanner.turn` through `/core/turn`, with per-conversation leases and

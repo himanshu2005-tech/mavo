@@ -1,0 +1,30 @@
+/* Living, folded identities. No glass sphere, clip-path, blur or per-avatar SVG filters. */
+.agent-glyph, .crew-avatar { width: 100%; height: 100%; display: block; overflow: visible; }
+.glyph-unit { --glyph-ink: light-dark(hsl(var(--glyph-hue) 42% 38%), hsl(var(--glyph-hue) 48% 72%)); color: var(--glyph-ink); }
+.glyph-core { --glyph-ink: light-dark(#45556a, #c3d0df); }
+.glyph-shell { fill: currentColor; fill-opacity: .6; stroke: currentColor; stroke-width: .8; stroke-linejoin: round; }
+.glyph-veins { fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; opacity: .6; }
+.glyph-heart { fill: var(--background); fill-opacity: .8; stroke: currentColor; stroke-width: .6; stroke-linejoin: round; }
+.glyph-core .glyph-heart { fill: none; stroke: var(--background); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.glyph-body { transform-box: view-box; transform-origin: 20px 20px; }
+.glyph-attention { stroke: var(--warn); stroke-width: 1.5; stroke-linecap: round; }
+.glyph-unit[data-state=needs] .glyph-heart { stroke: var(--warn); }
+.glyph-unit[data-state=stopped] { --glyph-ink: var(--muted); opacity: .48; }
+.glyph-unit[data-state=done] .glyph-heart { fill: var(--good); }
+.crew-joins path { fill: none; stroke: var(--muted); stroke-width: .9; opacity: .5; stroke-linecap: round; }
+.crew-avatar[data-state=stopped] .crew-joins path { opacity: .22; stroke-dasharray: 2 3; }
+.crew-avatar[data-planned=true] .crew-joins path { stroke-dasharray: 2 2; }
+.crew-identity-overflow { fill: var(--text); stroke: var(--background); stroke-width: 3px; paint-order: stroke; font: 11px system-ui; }
+.agent-state-ring path { fill: none; stroke: var(--identity); stroke-width: 1; stroke-linejoin: round; }
+:root[data-motion=on] .glyph-unit:is([data-state=idle],[data-state=ready]) .glyph-body { animation: glyph-rest var(--glyph-period) ease-in-out var(--glyph-delay) infinite; }
+:root[data-motion=on] .glyph-unit[data-state=working] .glyph-body { animation: glyph-work 1.35s ease-in-out var(--glyph-delay) infinite; }
+:root[data-motion=on] .glyph-unit[data-state=working] .glyph-heart { animation: glyph-beat 1.35s ease-in-out var(--glyph-delay) infinite; }
+:root[data-motion=on] .glyph-unit[data-state=needs] .glyph-heart { animation: glyph-beat 3s ease-in-out infinite; }
+@keyframes glyph-rest { 0%,100% { transform: scale(.98) rotate(-1deg); } 50% { transform: scale(1.025) rotate(1deg); } }
+@keyframes glyph-work { 0%,100% { transform: scale(.96) rotate(-3deg); } 50% { transform: scale(1.06) rotate(3deg); } }
+@keyframes glyph-beat { 0%,100% { opacity: .65; } 50% { opacity: 1; } }
+.rooms-rail .glyph-unit:not([data-state=working]) .glyph-body,
+.graph-canvas[data-many=true] .glyph-unit:not([data-state=working]) .glyph-body { animation: none; }
+:root[data-motion=on] .rooms-rail .room-row:is(:hover,[aria-current]) .glyph-unit:is([data-state=idle],[data-state=ready]) .glyph-body { animation: glyph-rest var(--glyph-period) ease-in-out var(--glyph-delay) infinite; }
+:root .map-face.has-bot:has(.agent-glyph,.crew-avatar), :root .crew-bot-face:has(.agent-glyph,.crew-avatar) { border-radius: 0 !important; background: none !important; box-shadow: none !important; padding: 0; }
+@media (prefers-reduced-motion: reduce) { .glyph-unit *, .crew-avatar * { animation: none !important; } }

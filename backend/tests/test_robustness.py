@@ -352,3 +352,27 @@ def test_a_mail_alert_is_plain_short_and_quotes_no_mail_text():
     assert text == "P&G Workday System: P&G Careers - Application Outcome\n" + summary
     for mark in ("###", "**", "> ", "excerpt", "What needs attention", "genuinely"):
         assert mark not in text
+
+
+def test_mail_that_leaves_the_inbox_leaves_mavos_inbox_list():
+    """Eight trashed test emails stayed in Mavo's inbox list: only new mail was ever asked for."""
+    asked = {}
+
+    def responses(path, params):
+        asked.update(params)
+        return {
+            "historyId": "9",
+            "history": [
+                {"id": "7", "messagesAdded": [{"message": {"id": "new", "labelIds": ["INBOX"]}}]},
+                {"id": "8", "labelsRemoved": [{"message": {"id": "old"}, "labelIds": ["INBOX"]}]},
+                {"id": "9", "messagesDeleted": [{"message": {"id": "gone"}}]},
+            ],
+        }
+
+    snapshot = [{"id": "old"}, {"id": "gone"}, {"id": "kept"}]
+    items, cursor, events = asyncio.run(
+        pool_with(responses).fetch_gmail({"history_id": "5", "snapshot": snapshot})
+    )
+    assert {"labelRemoved", "messageDeleted"} <= set(asked["historyTypes"])
+    assert [i["id"] for i in items] == ["new", "kept"]
+    assert [e[0] for e in events] == ["new"] and cursor == {"history_id": "9"}

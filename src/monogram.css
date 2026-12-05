@@ -1,0 +1,13 @@
+/* Agents as people: initials in a quiet grey circle (no glyphs, no glow). */
+:root, :root[data-theme=dark] { --mono-a: #6e6e73; --mono-b: #48484a; --mono-ink: #f5f5f7; }
+:root[data-theme=light] { --mono-a: #c7c7cc; --mono-b: #a1a1a6; --mono-ink: #fff; }
+.monogram { width: 100%; height: 100%; overflow: visible; display: block; }
+.monogram-disc { fill: var(--mono-b); }
+@supports (fill: color-mix(in srgb, red, blue)) { .monogram-disc { fill: color-mix(in srgb, var(--mono-a) 60%, var(--mono-b)); } }
+.monogram-text { fill: var(--mono-ink); font: 600 24px "Segoe UI Variable Display", system-ui, sans-serif; letter-spacing: .5px; }
+.monogram-dot { stroke: var(--background); stroke-width: 3; fill: var(--faint); }
+.monogram[data-state=working] .monogram-dot, .monogram[data-state=running] .monogram-dot { fill: #34c759; }
+.monogram[data-state=attention] .monogram-dot, .monogram[data-state=waiting] .monogram-dot, .monogram[data-state=needs] .monogram-dot { fill: #ff9f0a; }
+.monogram[data-state=error] .monogram-dot, .monogram[data-state=failed] .monogram-dot { fill: #ff453a; }
+:root[data-motion=on] .monogram[data-state=working] .monogram-dot { animation: mono-breathe 1.6s ease-in-out infinite; }
+@keyframes mono-breathe { 50% { opacity: .35; } }

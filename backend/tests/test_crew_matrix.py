@@ -21,6 +21,12 @@ from tests.test_planner import planning  # noqa: F401
 from tests.test_tasks import setup, wait
 
 
+def arrives() -> str:
+    """Mail that arrives after the agent started watching: a minute from when the test runs
+    (taken when the file loaded, it was minutes old by the time a full run reached it)."""
+    return str(int((utcnow().timestamp() + 60) * 1000))
+
+
 def role_of(system):
     found = re.search(r"\nRole: ([^\n]+)", system or "")
     return found[1].casefold() if found else ""
@@ -181,7 +187,7 @@ def test_a_crew_woken_by_new_mail_reviews_that_mail_and_then_listens_again(plann
                     "sender": "Ace <ace@example.com>",
                     "subject": "Pick up relatives at 1 PM",
                     "labels": ["INBOX"],
-                    "internal_date": "1",
+                    "internal_date": arrives(),
                 },
             )
         )
@@ -275,13 +281,13 @@ def test_a_member_that_fails_once_is_retried_and_the_crew_recovers(planning):
         spec("fetch"), spec("summarise", depends_on=["fetch"]), limits={"model_calls": 12}
     )
     client, auth, runtime, crew_id = start(planning, team, chat)
+    # Its two bad replies fail its first attempt; told why, it tries again in the same run and
+    # the run finishes (it once failed and waited two minutes to try the whole run again).
     first = run_cycle(client, auth, runtime, crew_id)
-    assert first["status"] == "failed"
-    with runtime.factory() as session:
-        crew = session.get(CrewInstance, crew_id)
-        assert (
-            crew.runtime_state == "waiting" and "Trying again in 2 min" in crew.last_runtime_error
-        )
+    assert first["status"] == "done", first
+    assert attempts.count("fetch") == 3
+    fetch = next(s for s in first["steps"] if "fetch" in s["id"] or s.get("repaired_from"))
+    assert fetch.get("repaired_from")
     second = run_cycle(client, auth, runtime, crew_id)
     assert second["status"] == "done", second
     with runtime.factory() as session:
@@ -302,7 +308,7 @@ def test_mavo_core_designs_each_crew_with_a_fixed_procedure_and_splits_only_for_
         "(5) SHAPE",
         "(6) LEAST ACCESS",
         "(7) BUDGET",
-        "(8) SAY WHY",
+        "(8) TEAM PREFERENCE",
     ]
     positions = [prompt.index(step) for step in steps]
     assert positions == sorted(positions)  # in this order
@@ -415,7 +421,7 @@ def test_a_two_agent_planner_reads_mail_in_one_agent_and_schedules_in_another(pl
                     "sender": "Razorpay <hr@razorpay.com>",
                     "subject": "Interview invitation",
                     "labels": ["INBOX"],
-                    "internal_date": "1",
+                    "internal_date": arrives(),
                 },
             )
         )
@@ -430,3 +436,28 @@ def test_a_two_agent_planner_reads_mail_in_one_agent_and_schedules_in_another(pl
     leak = next((p for p in prompts["scheduler"] if "BODY-MARKER-731" in p), "")
     i = leak.find("BODY-MARKER-731")
     assert not leak, leak[max(0, i - 900) : i + 100]
+
+
+def test_the_outcome_stewards_review_is_never_the_report_the_person_gets(planning):
+    """A news brief arrived as its checker's memo ("Evening brief status: partial ...
+    Verification note ... VERDICT: fix"). The steward reviews; the person reads the brief."""
+    from mavo.crew_composition import STEWARD_NAME, STEWARD_ROLE
+
+    brief = "India: Kerala team patents a solar hydrogen material (The Hindu)"
+    memo = "Status: partial. Verification note: dates were not supplied.\nVERDICT: fix"
+    turns = []
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        reviewer = "You are a REVIEWER" in (system or "")
+        turns.append("review" if reviewer else "brief")
+        return answer(memo if reviewer else brief)
+
+    steward = {**spec("check", depends_on=["reader"]), "name": STEWARD_NAME, "role": STEWARD_ROLE}
+    team = composition(spec("reader"), steward, limits={"model_calls": 12})
+    client, auth, runtime, crew_id = start(planning, team, chat)
+    run = run_cycle(client, auth, runtime, crew_id)
+    assert run["status"] == "done", run
+    assert run["result"].startswith(brief)
+    assert "VERDICT" not in run["result"] and "Verification note" not in run["result"]
+    assert "Not saved" not in run["result"]  # a brief changes nothing: it is delivered
+    assert turns.count("brief") == 2  # asked to fix it once, with the review's notes

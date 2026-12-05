@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError } from "./api";
-import { sendCoreMessage } from "./chatController";
+import { api, ApiError, STOPPED_REPLY } from "./api";
+import { sendCoreMessage, stopCoreMessage } from "./chatController";
 import { clearWorkspace, useAppStore } from "../store/app";
 import type { Conversation, CoordinatorResponse } from "../types";
 
-vi.mock("./api",async(importOriginal)=>({...await importOriginal<typeof import('./api')>(),api:{coordinatorTurn:vi.fn()}}));
+vi.mock("./api",async(importOriginal)=>({...await importOriginal<typeof import('./api')>(),api:{coordinatorTurn:vi.fn(),stopTurn:vi.fn()}}));
 const first:Conversation={id:"first",session_id:"first-session",title:"First",created_at:"now",updated_at:"now",messages:[]};
 const second:Conversation={...first,id:"second",session_id:"second-session",title:"Second"};
 const reply:CoordinatorResponse={conversation:{...first,title:"Updated first"},reply:"Hello",request_id:"request",session_id:"first-session",model:"fixture",questions:[],crew:null,draft:null,messages:[]};
@@ -87,5 +87,29 @@ describe("independent chat requests",()=>{
       expect(useAppStore.getState().streamingReplies).toEqual({});
       expect(api.coordinatorTurn).not.toHaveBeenCalled();
     }finally{delete streams.coordinatorTurnStream;}
+  });
+});
+
+describe("stopping a reply",()=>{
+  beforeEach(()=>{vi.resetAllMocks();clearWorkspace();useAppStore.getState().setConversations([first,second]);});
+  it("ends the turn on the server, shows no error, and puts the message back in the box",async()=>{
+    let fail!:(error:Error)=>void;
+    vi.mocked(api.coordinatorTurn).mockImplementation(()=>new Promise((_,reject)=>{fail=reject;}));
+    vi.mocked(api.stopTurn).mockResolvedValue({stopped:true});
+    const pending=sendCoreMessage(first,"Plan my week");
+    expect(useAppStore.getState().chatInputs.first).toBe("");
+    stopCoreMessage("first");
+    await Promise.resolve();
+    expect(api.stopTurn).toHaveBeenCalledWith(expect.any(String));
+    fail(new ApiError(STOPPED_REPLY,499));await pending;
+    const state=useAppStore.getState();
+    expect(state.chatErrors.first??"").toBe("");
+    expect(state.chatFailures.first).toBeUndefined();
+    expect(state.chatInputs.first).toBe("Plan my week");
+    expect(state.pendingChatMessages).toEqual({});
+  });
+  it("does nothing when no reply is being written",()=>{
+    stopCoreMessage("second");
+    expect(api.stopTurn).not.toHaveBeenCalled();
   });
 });

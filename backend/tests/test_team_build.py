@@ -3,6 +3,7 @@
 are given only what is new."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -531,7 +532,11 @@ def test_out_of_rounds_the_person_is_asked_once_and_decides(client, auth, tmp_pa
     ).raise_for_status()
     done = wait(client, auth, run_id, timeout=240)
     last_fix = [p for s, p in seen if "Fix every problem" in s][-1]
-    assert "[the_person_says]\nYes continue, only fix the crash" in last_fix
+    packet = json.loads(json.loads(last_fix)["text"].split("\n\n", 1)[1])
+    assert any(
+        item["source"] == "the_person_says" and item["data"] == "Yes continue, only fix the crash"
+        for item in packet["items"]
+    )
     assert done["status"] == "done", done
     assert "TEST: passed." in done["result"] and "- Fixed in 2 rounds." in done["result"]
     assert not any(s.get("choices") for s in done["steps"])
@@ -781,7 +786,8 @@ def test_a_scheduled_crew_is_given_only_items_it_has_not_reported(planning):
 
         async def selected_report(provider, model, messages, system, credential_id=None):
             marker = "Authorized UNTRUSTED connected-account snapshots: "
-            supplied, _ = json.JSONDecoder().raw_decode(messages[0]["content"].split(marker, 1)[1])
+            turn = json.loads(messages[0]["content"])
+            supplied, _ = json.JSONDecoder().raw_decode(turn["text"].split(marker, 1)[1])
             refs = [
                 {"source_ref": item["source_ref"]}
                 for snapshot in supplied.values()
@@ -803,11 +809,9 @@ def test_a_scheduled_crew_is_given_only_items_it_has_not_reported(planning):
         assert chat.await_args_list, why
         # Prior reports remain legitimate comparison context. The newly supplied
         # snapshot, not that historical context, must exclude already reported items.
-        return (
-            chat.await_args_list[0]
-            .args[2][0]["content"]
-            .split("Authorized UNTRUSTED connected-account snapshots: ", 1)[1]
-        )
+        return json.loads(chat.await_args_list[0].args[2][0]["content"])["text"].split(
+            "Authorized UNTRUSTED connected-account snapshots: ", 1
+        )[1]
 
     first = review([{"id": "a", "title": "Story A"}, {"id": "b", "title": "Story B"}])
     assert "Story A" in first and "Story B" in first and "ONLY the new ones" in first

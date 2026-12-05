@@ -103,7 +103,10 @@ export function GraphConnections({ models, nodes, width, selection, lit, onSelec
         </section>;
       })}
     </div>
-    <footer className="connections-footer">{error?<span role="status">{error}</span>:<>Select a connection or Crew to trace its links. Numbers show linked Crew. Unassigned connections have no lines. Availability does not grant access.</>}</footer>
+    <footer className="connections-footer">{error?<span role="status">{error}</span>:<>
+      <p>Choose a connection to trace its Crew.</p>
+      <details><summary>About access</summary><p>Numbers show linked Crew. Unassigned connections have no lines. Availability does not grant access.</p></details>
+    </>}</footer>
   </section>;
 }
 

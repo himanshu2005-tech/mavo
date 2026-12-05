@@ -100,7 +100,7 @@ def test_without_a_mavo_account_chat_plans_with_your_own_model(client, auth):
     from unittest.mock import AsyncMock
     from uuid import uuid4
 
-    create_route(client, auth)
+    create_route(client, auth, model="qwen2.5:32b")  # big enough to plan as Mavo Core
     runtime = client.app.state.crew_runtime
     runtime.router.chat = AsyncMock(
         return_value=json.dumps({"reply": "Hello! What should I set up?"})
@@ -628,3 +628,31 @@ def test_a_model_only_mavos_hidden_helper_holds_can_be_deleted(
     assert client.delete(f"/api/v1/routes/{local['id']}", headers=auth).status_code == 204
     with factory() as session:
         assert session.get(CrewInstance, owner["id"]).route_id is None
+
+
+def test_a_second_model_from_the_same_provider_uses_its_saved_key(client, auth):
+    """Adding a second AIRouter model asked for the same key again: it is used again."""
+    first = client.post(
+        "/api/v1/routes",
+        headers=auth,
+        json={
+            "name": "Haiku",
+            "provider": "airouter",
+            "model": "anthropic/claude-haiku-5.5",
+            "api_key": "sk-saved-key-123456",
+        },
+    )
+    assert first.status_code == 201, first.text
+    second = client.post(
+        "/api/v1/routes",
+        headers=auth,
+        json={"name": "Minimax", "provider": "airouter", "model": "minimax/minimax-m3.1-flash"},
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["has_credential"] is True
+    stranger = client.post(
+        "/api/v1/routes",
+        headers=auth,
+        json={"name": "GPT", "provider": "openai", "model": "gpt-5-mini"},
+    )
+    assert stranger.status_code == 400  # no OpenAI key saved: still asked for

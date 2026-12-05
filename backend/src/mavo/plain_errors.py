@@ -13,6 +13,7 @@ import re
 # (pattern, what kind of trouble, the plain words). First match wins. The AI patterns follow the
 # exact texts model_router raises, not loose words (an agent may be named "Credits Watch").
 KINDS: list[tuple[str, str, str]] = [
+    (r"review did not pass", "review", "its work did not pass the quality check"),
     (
         r"\(402\)|out of credits|insufficient (?:credits?|balance|funds|quota)"
         r"|payment required|exceeded your [a-z ]*quota",
@@ -40,7 +41,7 @@ KINDS: list[tuple[str, str, str]] = [
         "the AI model's answer could not be used",
     ),
     (
-        r"ran out of steps|budget ended|model-call budget",
+        r"ran out of steps|budget ended|model-call budget|AI safety ceiling|safety step limit",
         "steps",
         "it needed more steps than its limit allows",
     ),
@@ -90,7 +91,7 @@ def stopped(name: str, text: str | None) -> str:
     kind, words = kind_of(text)
     fix = {
         "ai": "Check the connection in Settings (credits and key), then press Start.",
-        "steps": "Raise its AI calls per run in its panel, then press Start.",
+        "steps": "Review its progress, narrow the job if needed, then press Start.",
         "signin": "Save a login with the key button in chat, then press Start.",
         "access": "Open its panel and allow what it asks for, then press Start.",
     }.get(kind, "Press Start on its panel to try again.")

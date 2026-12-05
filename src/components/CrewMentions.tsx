@@ -12,10 +12,32 @@ export function mentionQuery(text: string, caret: number): { start: number; quer
 /** The person's Crew that fit what follows the @: names starting with it first, then any
  *  containing it. Drafts are not Crew yet. */
 export type MentionTarget = CrewInstance & {parentCrewId?:string;agentId?:string;mentionRole?:string};
+/** Everyone who can be @-mentioned: each agent, and each member of a team as "Team/Member". */
+export function mentionTargets(crews: CrewInstance[]): MentionTarget[] {
+  const visible=crews.filter(c=>c.status!=="draft");
+  return visible.flatMap(c=>[c,...(c.agents??[]).filter(a=>a.status==='active').map(a=>({...c,id:a.id,parentCrewId:c.id,agentId:a.id,mentionRole:a.role,name:`${c.name}/${a.name}`,runtime_state:a.runtime_state}))]);
+}
+
+/** Who a message @-mentions, found in its text the same way the box highlights them: a whole
+ *  name after @, spaces and all, picked from the list or typed by hand ("@Mail Day Desk").
+ *  A name only highlighted before was not sent to its agent. */
+export function mentionedIn(text: string, crews: CrewInstance[]): { crewIds: string[]; agentIds: string[] } {
+  const targets = mentionTargets(crews);
+  const byName = new Map(targets.map(t => [t.name.toLowerCase(), t]));
+  const crewIds: string[] = [], agentIds: string[] = [];
+  for (const part of mentionParts(text, targets.map(t => t.name))) {
+    const target = part.crew ? byName.get(part.text.slice(1).toLowerCase()) : undefined;
+    if (!target) continue;
+    const crewId = target.parentCrewId ?? target.id;
+    if (!crewIds.includes(crewId)) crewIds.push(crewId);
+    if (target.agentId && !agentIds.includes(target.agentId)) agentIds.push(target.agentId);
+  }
+  return { crewIds, agentIds };
+}
+
 export function mentionMatches(crews: CrewInstance[], query: string): MentionTarget[] {
   const q = query.trim().toLowerCase();
-  const visible=crews.filter(c=>c.status!=="draft");
-  const real:MentionTarget[] = visible.flatMap(c=>[c,...(c.agents??[]).filter(a=>a.status==='active').map(a=>({...c,id:a.id,parentCrewId:c.id,agentId:a.id,mentionRole:a.role,name:`${c.name}/${a.name}`,runtime_state:a.runtime_state}))]);
+  const real = mentionTargets(crews);
   if (!q) return real.slice(0, 8);
   const starts = real.filter(c => c.name.toLowerCase().startsWith(q));
   const contains = real.filter(c => !starts.includes(c) && c.name.toLowerCase().includes(q));

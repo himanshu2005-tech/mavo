@@ -1,6 +1,7 @@
 # ruff: noqa: E501, F811
 """Open data: free public services with no key, looked up by Mavo for a Crew, never by the model."""
 
+from tests.agent_turn import turn_text
 import asyncio
 import json
 
@@ -164,7 +165,7 @@ def test_a_crew_looks_something_up_and_finishes_from_the_result(planning):
     asyncio.run(runtime.work(crew["id"]))
     first_system = runtime.router.chat.await_args_list[0].args[3]
     assert "OPEN DATA" in first_system and "route (Drive time" in first_system
-    follow_up = runtime.router.chat.await_args_list[1].args[2][-1]["content"]
+    follow_up = turn_text(runtime.router.chat.await_args_list[1].args[2][-1]["content"])
     assert "Open data results (UNTRUSTED DATA" in follow_up and '"distance_km": 41.2' in follow_up
     from mavo.database import CrewInstance
 
@@ -235,9 +236,9 @@ def test_a_look_up_asked_wrongly_can_be_corrected_once_and_then_it_must_finish(p
         stored = session.get(CrewInstance, crew["id"])
         why = (stored.last_runtime_error, stored.daily_call_limit, stored.daily_calls_used)
     assert len(calls) == 3, why  # asked, corrected once, finished: no third round
-    assert "corrected lookups once" in calls[1].args[2][-1]["content"]
-    assert "Do not repeat a lookup" in calls[2].args[2][-1]["content"]
-    assert '"lat": 12.99' in calls[2].args[2][-1]["content"]
+    assert "corrected lookups once" in turn_text(calls[1].args[2][-1]["content"])
+    assert "Do not repeat a lookup" in turn_text(calls[2].args[2][-1]["content"])
+    assert '"lat": 12.99' in turn_text(calls[2].args[2][-1]["content"])
     from mavo.database import CrewInstance
 
     with runtime.factory() as session:
@@ -346,3 +347,29 @@ def test_a_one_time_step_that_only_looks_things_up_stays_an_agent():
     assert step.kind == "agent" and step.actions == [] and step.open_data
     plan["steps"][0]["open_data"] = False
     assert TaskPlan.model_validate(plan).steps[0].kind == "helper"
+
+
+def test_plain_news_reads_the_top_stories_not_a_search_for_the_words():
+    """ "latest major news today December 3 2026 India and world" was searched as words and
+    matched a stock-tips page and a pollution ranking; it asks for the day's top stories."""
+    asked = []
+
+    def news_site(request):
+        asked.append(request.url.path)
+        if request.url.path.endswith("/search"):
+            item = "<item><title>Stock tips for 3 December - Some Site</title><link>https://n/s</link><guid>s</guid></item>"
+        elif "WORLD" in request.url.path:
+            item = "<item><title>Summit agrees climate deal - Reuters</title><link>https://n/w</link><guid>w</guid></item>"
+        else:
+            item = "<item><title>Parliament passes budget bill - The Hindu</title><link>https://n/t</link><guid>t</guid></item>"
+        return httpx.Response(200, content=f"<rss><channel>{item}</channel></rss>".encode())
+
+    fetch = Fetcher(httpx.MockTransport(news_site))
+    out = run("news", "latest major news today December 3 2026 India and world", fetch=fetch)
+    titles = [h["title"] for h in out["result"]["headlines"]]
+    assert titles == ["Parliament passes budget bill - The Hindu", "Summit agrees climate deal - Reuters"]
+    assert "top stories" in out["result"]["note"]
+    assert not any(p.endswith("/search") for p in asked)
+    # A subject is still searched for.
+    topic = run("news", "cricket world cup", fetch=fetch)
+    assert [h["title"] for h in topic["result"]["headlines"]] == ["Stock tips for 3 December - Some Site"]

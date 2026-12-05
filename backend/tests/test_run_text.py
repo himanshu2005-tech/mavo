@@ -2,6 +2,8 @@
 """Every step says what it is doing in the person's words, and the last step writes the answer
 in Mavo's LaTeX: a quote agent showed "Final Output", "Find Prompts" and JSON between helpers."""
 
+import re
+
 from mavo.recipes import RECIPE_PROMPT
 from mavo.task_plan import TaskStep, run_text_of
 from mavo.workflow_write import WORKFLOW_PROMPT
@@ -74,8 +76,10 @@ def test_the_last_step_writes_what_the_person_reads_in_latex(planning):
     )
     for step in plan.steps:
         asyncio.run(runner.helper("r", plan, step, {}))
-    assert "YOUR ANSWER IS WHAT THE PERSON READS" not in seen[0]
-    assert "YOUR ANSWER IS WHAT THE PERSON READS" in seen[1]
+    # Only the last step is told its answer is what the person reads, in Mavo's report style.
+    reads = re.compile(r"what the person reads", re.I)
+    assert not reads.search(seen[0]) and "styled report" not in seen[0]
+    assert reads.search(seen[1])
     assert "styled report" in seen[1]  # Mavo's LaTeX style
 
 
@@ -96,3 +100,80 @@ def test_a_last_step_that_answers_with_data_gives_its_message():
     assert prose_of('```json\n{"message": "Hi"}\n```') == "Hi"
     assert prose_of("Just a sentence.") == "Just a sentence."
     assert prose_of('{"count": 3}') == '{"count": 3}'  # nothing to say: left as it was
+
+
+def test_a_checker_that_still_disagrees_ends_the_run_with_the_work_and_why(planning):
+    """A day planner stopped as "needs you": its checker still asked for changes after the fix
+    it was allowed. Now nothing is saved, and the person gets the plan and the reason."""
+    from mavo.database import CrewInstance, TaskRun
+    from mavo.task_plan import TaskPlan
+
+    client, auth, runtime, _ = planning
+    runner = runtime.task_runner
+    plan = TaskPlan.model_validate(
+        {
+            "title": "Day plan",
+            "deliver": "A plan for the day",
+            "final": "save",
+            "steps": [
+                {"id": "plan", "kind": "helper", "title": "Plan", "instructions": "Plan it."},
+                {
+                    "id": "verify",
+                    "kind": "helper",
+                    "title": "Check",
+                    "instructions": "Check.",
+                    "uses": ["plan"],
+                },
+                {
+                    "id": "save",
+                    "kind": "helper",
+                    "title": "Save",
+                    "instructions": "Save.",
+                    "uses": ["verify"],
+                },
+            ],
+        }
+    )
+    with runtime.factory() as session:
+        crew = CrewInstance(
+            name="Dawn Day Planner",
+            template_id="research",
+            responsibilities="Plan my day.",
+            provider="ollama",
+            model="m",
+            status="active",
+            permissions=["model:invoke"],
+            configuration_plan={},
+        )
+        session.add(crew)
+        session.flush()
+        session.add(
+            TaskRun(
+                id="day",
+                crew_id=crew.id,
+                title="Day plan",
+                request="x",
+                status="running",
+                plan=plan.model_dump(mode="json"),
+                steps=[{"id": s.id, "title": s.title, "status": "waiting"} for s in plan.steps],
+            )
+        )
+        session.commit()
+    runner.finish(
+        "day",
+        plan,
+        {"plan": "8:00 Deep work\n10:00 Emails"},
+        [],
+        {
+            "verify": "Not saved: its checker still found problems.",
+            "save": "A step it reads did not finish.",
+        },
+        set(),
+        {"verify": ("8:00 Deep work\n10:00 Emails", "Two blocks overlap the 14:15 meeting.")},
+    )
+    with runtime.factory() as session:
+        run = session.get(TaskRun, "day")
+        assert run.status == "failed"
+        assert "Review did not pass" in run.error
+        assert "8:00 Deep work" in run.result
+        assert "Not saved to your calendar or tasks" in run.result and "14:15" in run.result

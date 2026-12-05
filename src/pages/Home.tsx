@@ -1,6 +1,7 @@
 import { BookOpen, Boxes, Brain as BrainIcon, CalendarClock, Cloud, Cpu, History, ListChecks, Map as MapIcon, MessageCircle, MessageSquare, PanelRightClose, Search, Settings, X, Zap, type LucideIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { useShallow } from "zustand/react/shallow";
 import { AgentGraph, agentState, useGraphModel, type Brain, type Selection } from "../components/AgentGraph";
 import { needsReason } from "../components/CrewQuickList";
 import { AgentPanel, MePanel, NodePanel } from "../components/GraphPanels";
@@ -8,8 +9,12 @@ import { MemberPanel } from '../components/CrewMembers';
 import { AgentTraffic, useAgentMessages } from '../components/AgentTraffic';
 import {connectionInventory} from '../lib/connectionInventory';
 import { Brand } from "../components/Brand";
+import { GlassBackdrop } from '../components/GlassBackdrop';
+import { MavoMark } from '../components/MavoMark';
+import { NavMenu } from '../components/NavMenu';
+import { ModalPortal } from '../components/ModalPortal';
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { PageHeader } from "../components/PageHeader";
+import { PageHeader, SectionNumber } from "../components/PageHeader";
 import { StatusPill } from "../components/StatusPill";
 import { api } from "../lib/api";
 import { identityColor, identityStyle } from "../lib/identityColors";
@@ -32,16 +37,20 @@ import { ActivityView } from "./EmptyPages";
 import { ResourcesPage } from "./ResourcesPage";
 import { SettingsPage } from "./SettingsPage";
 import { TimelineView } from "./TimelinePage";
+import "../workspace.css";
 
 /** Mavo is one screen: you and your agents as a graph, the chat beside it, and a panel for
  *  whatever you pick. Settings, accounts and history open over it. */
 export function Home({ previewTasks }: { previewTasks?: TaskRun[] } = {}) {
-  const { crew, setupDrafts, page, chatOpen, focusAgent, statusError,execution,executionError } = useAppStore();
+  // Chat keystrokes must not rerender the graph, rail and every agent orb.
+  const { crew, setupDrafts, page, chatOpen, focusAgent, statusError, execution, executionError } = useAppStore(useShallow(s => ({ crew: s.crew, setupDrafts: s.setupDrafts, page: s.page, chatOpen: s.chatOpen, focusAgent: s.focusAgent, statusError: s.statusError, execution: s.execution, executionError: s.executionError })));
   const setPage = useAppStore(s => s.setPage);
   const [selection, setSelection] = useState<Selection>(null);
   // Rooms (a list of your agents and a timeline for each) or the map, the overview. Remembered.
   const [view, setViewState] = useState<"rooms" | "map">(() => { try { return localStorage.getItem("mavo-view") === "map" ? "map" : "rooms"; } catch { return "rooms"; } });
   const setView = (next: "rooms" | "map") => { setViewState(next); try { localStorage.setItem("mavo-view", next); } catch { /* for now only */ } };
+  const [coreChatRequest, setCoreChatRequest] = useState(0);
+  const showCoreChat = () => { setView("rooms"); setCoreChatRequest(value => value + 1); };
   const messages=useAgentMessages();
   const [poolResources,setPoolResources]=useState<PoolResource[]>([]);
   const [connectionsLoading,setConnectionsLoading]=useState(true);
@@ -188,13 +197,20 @@ export function Home({ previewTasks }: { previewTasks?: TaskRun[] } = {}) {
     : node ? <NodePanel node={node} crews={model.ordered} onPick={id => setSelection({ kind: "agent", id })} onClose={close} />
     : null;
 
-  return <div className="home">
-    <header className="home-bar">
+  return <div className="home refined-workspace" data-view={view}>
+    <GlassBackdrop/>
+    <header className="home-bar lg-glass-surface" data-lg-preset="subtle">
       <Brand />
       {/* Chat or map, in words, always in the same place: the way back was one small icon. */}
-      <div className="view-switch" role="tablist" aria-label="Chat or map">
-        <button role="tab" aria-selected={view === "rooms"} onClick={() => setView("rooms")}>{view === "rooms" && <motion.span layoutId="view-pill" className="view-pill" transition={{ type: "spring", stiffness: 520, damping: 40 }} />}<MessageSquare size={14} /><span>Chat</span></button>
-        <button role="tab" aria-selected={view === "map"} onClick={() => setView("map")}>{view === "map" && <motion.span layoutId="view-pill" className="view-pill" transition={{ type: "spring", stiffness: 520, damping: 40 }} />}<MapIcon size={14} /><span>Map</span></button>
+      <div className="view-switch" role="tablist" aria-label="Chat or map" onKeyDown={event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? "rooms" : event.key === "End" ? "map" : view === "rooms" ? "map" : "rooms";
+        if (next === "rooms") showCoreChat(); else setView(next);
+        event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next === "rooms" ? 0 : 1]?.focus();
+      }}>
+        <button role="tab" tabIndex={view === "rooms" ? 0 : -1} aria-selected={view === "rooms"} onClick={showCoreChat}>{view === "rooms" && <motion.span layoutId="view-pill" className="view-pill" />}<MessageSquare size={14} /><span>Chat</span></button>
+        <button role="tab" tabIndex={view === "map" ? 0 : -1} aria-selected={view === "map"} onClick={() => setView("map")}>{view === "map" && <motion.span layoutId="view-pill" className="view-pill" />}<MapIcon size={14} /><span>Map</span></button>
       </div>
       <div className="home-search"><Search size={13} aria-hidden="true" /><input aria-label="Find an agent, account or action" placeholder="Find an agent, account or action" value={query} onChange={e => { setQuery(e.target.value); jump.current = -1; }}
           onKeyDown={e => { if (e.key === "Enter" && view === "map") { e.preventDefault(); goToNextHit(); } }} />
@@ -204,16 +220,12 @@ export function Home({ previewTasks }: { previewTasks?: TaskRun[] } = {}) {
         title={waiting.map(c => `${c.name}: ${needsReason(c)}`).join("\n")}>
         {waiting.length === 1 ? `${waiting[0].name} needs you` : `${waiting.length} agents need you`}</button>}
       <StatusPill />
-      <BarButton icon={BookOpen} label="Library" onClick={() => setPage("library")} />
-      <BarButton icon={BrainIcon} label="Knowledge" onClick={() => setPage("knowledge")} />
-      <BarButton icon={CalendarClock} label="What's next" onClick={() => setPage("timeline")} />
-      <BarButton icon={History} label="What happened" onClick={() => setPage("activity")} />
-      <BarButton icon={Settings} label="Settings" onClick={() => setPage("settings")} />
+      <NavMenu onOpen={page => setPage(page)} />
       {view === "map" && <BarButton icon={MessageCircle} label={chatOpen ? "Hide chat" : "Chat"} pressed={chatOpen} onClick={() => useAppStore.getState().setChatOpen(!chatOpen)} />}
     </header>
     {(statusError || runError || executionError) && <p role="alert" className="home-alert">{statusError || runError || executionError}</p>}
     {runNote && !(statusError || runError || executionError) && <p role="status" className="home-alert home-note">{runNote}</p>}
-    {view === "rooms" ? <ErrorBoundary><Rooms query={query} onOverview={() => setView("map")} /></ErrorBoundary> : <div className="home-body">
+    {view === "rooms" ? <ErrorBoundary><Rooms query={query} coreChatRequest={coreChatRequest} onOverview={() => setView("map")} /></ErrorBoundary> : <div className="home-body">
       <main className="home-stage" aria-label="Your agents">
         <ErrorBoundary><AgentGraph crews={crew} drafts={setupDrafts} me={me} memory={memory} selection={selection} hits={hits} inset={panel ? 424 : 0} onSelect={setSelection} onRun={runNow} tasks={tasks} routes={brains} execution={execution} messages={messages} inventory={inventory} connectionsLoading={connectionsLoading} connectionsError={connectionsError}
           onNew={() => useAppStore.getState().startInChat("Make an agent that ")} /></ErrorBoundary>
@@ -232,11 +244,26 @@ function ChatDock() {
   const waiting = useAppStore(s => s.crew.filter(c => c.held || (c.question && c.status !== "draft")).length);
   const set = useAppStore.getState().setChatTab;
   const hide = () => useAppStore.getState().setChatOpen(false);
-  const tabs = <div className="dock-tabs" role="tablist" aria-label="Chat or updates">
-    <button role="tab" aria-selected={tab === "chat"} onClick={() => set("chat")}>Chat</button>
-    <button role="tab" aria-selected={tab === "inbox"} onClick={() => set("inbox")}>Updates{waiting > 0 && <i className="dock-count">{waiting}</i>}</button>
+  const tablist = useRef<HTMLDivElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    tablist.current?.querySelector<HTMLButtonElement>('[aria-selected=true]')?.focus();
+  }, [tab]);
+  function choose(next: 'chat' | 'inbox') {
+    restoreFocus.current = next !== tab;
+    set(next);
+  }
+  const tabs = <div ref={tablist} className="dock-tabs" role="tablist" aria-label="Chat or updates" onKeyDown={event => {
+    if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    choose(event.key === 'Home' ? 'chat' : event.key === 'End' ? 'inbox' : tab === 'chat' ? 'inbox' : 'chat');
+  }}>
+    <button type="button" role="tab" tabIndex={tab === 'chat' ? 0 : -1} aria-selected={tab === "chat"} onClick={() => choose("chat")}>Chat</button>
+    <button type="button" role="tab" tabIndex={tab === 'inbox' ? 0 : -1} aria-selected={tab === "inbox"} onClick={() => choose("inbox")}>Updates{waiting > 0 && <i className="dock-count">{waiting}</i>}</button>
   </div>;
-  if (tab !== "inbox") return <ErrorBoundary key="chat"><ChatPage docked tabs={tabs} onClose={hide} /></ErrorBoundary>;
+  if (tab !== "inbox") return <ErrorBoundary key="chat"><ChatPage docked setupLayout="inline" tabs={tabs} onClose={hide} /></ErrorBoundary>;
   return <div className="chat-dock-inner">
     <header className="chat-dock-bar">{tabs}<div className="flex-1" />
       <button className="btn-quiet !p-1.5" aria-label="Hide chat" title="Hide chat" onClick={hide}><PanelRightClose size={15} /></button></header>
@@ -317,8 +344,8 @@ function TaskPanel({ task, onClose, onDeleted }: { task: TaskOnMap; onClose: () 
   </>;
 }
 
-function BarButton({ icon: Icon, label, onClick, pressed }: { icon: LucideIcon; label: string; onClick: () => void; pressed?: boolean }) {
-  return <button className="bar-button" aria-label={label} title={label} aria-pressed={pressed} onClick={onClick}><Icon size={16} strokeWidth={1.8} /></button>;
+function BarButton({ icon: Icon, label, onClick, pressed, showLabel = false }: { icon: LucideIcon; label: string; onClick: () => void; pressed?: boolean; showLabel?: boolean }) {
+  return <button className={"bar-button" + (showLabel ? " bar-button-labelled" : "")} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick}><Icon size={16} strokeWidth={1.8} />{showLabel && <span>{label}</span>}</button>;
 }
 
 const TABS: { id: Exclude<NavId, "home">; label: string; icon: LucideIcon }[] = [
@@ -333,21 +360,26 @@ const TABS: { id: Exclude<NavId, "home">; label: string; icon: LucideIcon }[] = 
 
 /** Everything that is not the graph, in one sheet over it. */
 function WorkspaceSheet({ tab, onTab, onClose }: { tab: NavId; onTab: (t: NavId) => void; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".sheet-backdrop, .drawer-backdrop")) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
   const body = tab === "library" ? <LibraryPage /> : tab === "knowledge" ? <KnowledgePage /> : tab === "settings" ? <SettingsPage /> : tab === "resources" ? <ResourcesPage /> : tab === "actions" ? <ActionsPage />
     : tab === "timeline" ? <><PageHeader eyebrow="Agents" title="What's next" description="What your agents will do, in order." /><div className="page-content"><div className="narrow"><TimelineView /></div></div></>
     : <><PageHeader eyebrow="Agents" title="What happened" description="What your agents have done." /><div className="page-content"><div className="narrow"><ActivityView /></div></div></>;
-  return <div className="workspace-backdrop" onClick={onClose}>
-    <div className="workspace-sheet" role="dialog" aria-modal="true" aria-label={TABS.find(t => t.id === tab)?.label} onClick={e => e.stopPropagation()}>
+  return <ModalPortal onDismiss={onClose}><div className="workspace-backdrop" onClick={onClose}>
+    <motion.div className="workspace-sheet" role="dialog" aria-modal="true" aria-label={TABS.find(t => t.id === tab)?.label} onClick={e => e.stopPropagation()}
+      initial={{ opacity: 0, scale: .985, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ duration: .45, ease: [.16, 1, .3, 1] }}>
       <nav className="workspace-nav" aria-label="Sections">
-        {TABS.map(t => <button key={t.id} className="side-item" aria-current={tab === t.id ? "page" : undefined} onClick={() => onTab(t.id)}><span className="nav-tile"><t.icon size={15} strokeWidth={1.8} /></span>{t.label}</button>)}
-        <button className="btn-quiet mt-auto justify-start" onClick={onClose}><X size={14} />Back to the map</button>
+        <span className="ob-brand nav-brand"><MavoMark size={20} label="Mavo" /></span>
+        {TABS.map((t, i) => <button key={t.id} className="side-item" aria-current={tab === t.id ? "page" : undefined} onClick={() => onTab(t.id)}>
+          {tab === t.id && <motion.span layoutId="section-now" className="side-now" transition={{ type: "spring", stiffness: 420, damping: 36 }} />}
+          <span className="side-number">{i + 1}</span>{t.label}</button>)}
+        <button className="ob-link nav-back" onClick={onClose}><X size={13} />Back to the map</button>
       </nav>
-      <div className="workspace-body"><ErrorBoundary key={tab}>{body}</ErrorBoundary></div>
-    </div>
-  </div>;
+      <div className="workspace-body">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={tab} className="workspace-page" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: .32, ease: [.16, 1, .3, 1] }}>
+            <SectionNumber.Provider value={TABS.findIndex(t => t.id === tab) + 1}><ErrorBoundary key={tab}>{body}</ErrorBoundary></SectionNumber.Provider>
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    </motion.div>
+  </div></ModalPortal>;
 }

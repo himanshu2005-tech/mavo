@@ -1,5 +1,6 @@
 """Resource-reference and partial-report safety regressions. No live accounts or credits."""
 
+from tests.agent_turn import snapshot_after, turn_text
 import json
 from copy import deepcopy
 from unittest.mock import AsyncMock
@@ -194,7 +195,7 @@ def test_legacy_single_worker_delivers_headline_only_reports_once(client):
 
     async def selected(provider, model, messages, system, credential_id=None):
         material, _ = json.JSONDecoder().raw_decode(
-            messages[0]["content"].split("Authorized UNTRUSTED connected-account snapshots: ", 1)[1]
+            turn_text(messages[0]["content"]).split("Authorized UNTRUSTED connected-account snapshots: ", 1)[1]
         )
         return json.dumps(
             {
@@ -358,7 +359,7 @@ def test_partial_digest_commits_one_alert_and_does_not_consume_unreported_items(
 
     async def model(provider, model, messages, system, credential_id=None):
         marker = "Authorized UNTRUSTED connected-account snapshots: "
-        material, _ = json.JSONDecoder().raw_decode(messages[0]["content"].split(marker, 1)[1])
+        material = snapshot_after(messages[0]["content"], marker)
         items = material["feeds:bbc-tech"]["items"]
         result = {"state": "wait_for_next_review", "summary": "UNSUPPORTED_OUTPUT"}
         if legacy:
@@ -401,7 +402,12 @@ def test_partial_digest_commits_one_alert_and_does_not_consume_unreported_items(
         run_id = session.scalar(select(TaskRun.id).where(TaskRun.crew_id == crew_id))
     run = wait(client, auth, run_id)
     assert run["status"] == "done", run
-    assert runtime.router.chat.await_count == 1
+    # The agent is asked once (no repair round for a partial digest); the only other call is
+    # Mavo's presenter writing what the person reads, after the agent's work.
+    systems = [str(c.args[3] if len(c.args) > 3 else c.kwargs.get("system", "")) for c in runtime.router.chat.await_args_list]
+    workers = [s for s in systems if "You are the PRESENTER" not in s]
+    assert len(workers) == 1, systems
+    assert len(systems) - len(workers) <= 1
     with runtime.factory() as session:
         source = session.get(CrewInstance, crew_id)
         worker = source.agents[0].worker

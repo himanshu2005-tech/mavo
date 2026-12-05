@@ -3,7 +3,8 @@ import "katex/dist/katex.min.css";
 import React, { type ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { escapeLatex, jsonAsReadable, normalizeReportMarkup } from "../lib/reportFormat";
+import { escapeLatex, jsonAsReadable, latexCell, normalizeReportMarkup } from "../lib/reportFormat";
+import { plainText } from "../lib/plainWords";
 
 /* An agent writes its result as plain text with light markdown. This turns it into a small,
    tidy report: headings, notes, lists, tables, and records ("**Job Title:** ..." lines) shown as
@@ -23,15 +24,41 @@ export type Block =
 /* LaTeX: KaTeX turns the TeX into markup itself (trust off, so no links, URLs or HTML from the
    TeX survive), which is the one place a report is given generated markup. */
 function tex(source: string, display: boolean): string {
-  return katex.renderToString(source, { displayMode: display, throwOnError: false, trust: false, strict: "ignore", output: "htmlAndMathml" });
+  return katex.renderToString(source, { displayMode: display, throwOnError: false, trust: false, strict: "ignore", output: "htmlAndMathml", maxExpand: 1000, maxSize: 10 });
 }
 
 /** A LaTeX tabular as a table: rows split on \\, cells on &, rules (\hline...) dropped. */
 function tabular(body: string): Block {
   const inner = body.replace(/^[\s\S]*?\\begin\{tabular\*?\}(\{[^}]*\})?(\{[^}]*\})?/, "").replace(/\\end\{tabular\*?\}[\s\S]*$/, "");
   const rows = inner.split(/\\\\/).map(r => r.replace(/\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\})/g, "").trim()).filter(Boolean)
-    .map(r => r.split(/(?<!\\)&/).map(c => c.trim().replace(/\\textbf\{([^}]*)\}/g, "**$1**").replace(/\\([$%&#_])/g, "$1")));
+    .map(r => cellsOf(r).map(c => latexCell(c)));
   return { kind: "table", head: rows[0] ?? [], rows: rows.slice(1) };
+}
+
+/** A tabular row's cells: split on &, but not \& or an & inside braces, such as a link's
+ *  address (BBC links carry "?at_medium=RSS&at_campaign=rss"). */
+export function cellsOf(row: string): string[] {
+  const out: string[] = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < row.length; i++) {
+    const c = row[i];
+    if (c === "\\") { i += 1; continue; }
+    if (c === "{") depth += 1;
+    else if (c === "}") depth = Math.max(0, depth - 1);
+    else if (c === "&" && depth === 0) { out.push(row.slice(start, i)); start = i + 1; }
+  }
+  out.push(row.slice(start));
+  return out;
+}
+
+/** A table of news or links (a Headline/Title column and a Source, Date or Summary column) reads
+ *  better as a list of stories: the headline, its one line, then where and when in small type. */
+export function storyColumns(head: string[]) {
+  const find = (re: RegExp) => head.findIndex(h => re.test(h.trim()));
+  const title = find(/^(headline|title|story|article)s?$/i);
+  const summary = find(/^(summary|gist|why it matters|what happened|description)$/i);
+  const meta = head.map((_, i) => i).filter(i => i !== title && i !== summary && /^(source|outlet|publisher|site|date|time|when|published)$/i.test(head[i].trim()));
+  return title >= 0 && (summary >= 0 || meta.length) ? { title, summary, meta } : null;
 }
 
 const MATH_OPEN = /^\s*(\$\$|\\\[|\\begin\{(equation|align|gather|multline|tabular|array|matrix|pmatrix|bmatrix|cases)\*?\})/;
@@ -121,7 +148,7 @@ const NOT_STAT = /^(note|please note|warning|heads up|tip|next|source|sources|li
  *  (a long sentence, a link, a note, or the first field of a record). */
 export function statOf(line: string): { label: string; value: string } | null {
   // A link ("https://...") or maths ("$$a^2$$") is never an answer to show big.
-  if (line.includes("://") || /\$\$|\\\(|\\\[/.test(line)) return null;
+  if (line.includes("://") || /\b\d{1,2}:\d{2}\b|\$\$|\\\(|\\\[/.test(line)) return null;
   const m = STAT.exec(line);
   // "Aditya · Re: Roadmap" (who · subject) is a heading, not an answer.
   if (!m || NOT_STAT.test(m[1].trim()) || m[1].includes("·")) return null;
@@ -231,14 +258,14 @@ function markup(text: string): ReactNode[] {
   const pattern = /\*\*([^*]+)\*\*|\*([^*\s][^*]*?)\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
   let last = 0; let n = 0; let m: RegExpExecArray | null;
   while ((m = pattern.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    if (m[1] !== undefined) out.push(<strong key={n++}>{m[1]}</strong>);
-    else if (m[2] !== undefined) out.push(<em key={n++}>{m[2]}</em>);
+    if (m.index > last) out.push(plainText(text.slice(last, m.index)));
+    if (m[1] !== undefined) out.push(<strong key={n++}>{plainText(m[1])}</strong>);
+    else if (m[2] !== undefined) out.push(<em key={n++}>{plainText(m[2])}</em>);
     else if (m[3] !== undefined) out.push(<code key={n++}>{m[3]}</code>);
     else out.push(<ReportLink key={n++} url={m[5]} label={m[4]} />);
     last = pattern.lastIndex;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(plainText(text.slice(last)));
   return out;
 }
 
@@ -342,8 +369,15 @@ function Blocks({ blocks, compact, gist, truncate }: { blocks: Block[]; compact:
       }
       case "table": {
         const rows = compact && truncate ? block.rows.slice(0, cap.rows) : block.rows;
+        const story = storyColumns(block.head);
+        if (story) return <React.Fragment key={index}><ol className="report-stories">{rows.map((row, r) =>
+          <li key={r} className="report-story">
+            <h5>{inline(row[story.title] ?? "")}</h5>
+            {story.summary >= 0 && row[story.summary] && <p>{inline(row[story.summary])}</p>}
+            {story.meta.length > 0 && <small>{story.meta.map(i => row[i]).filter(Boolean).map((m, i) => <React.Fragment key={i}>{i > 0 && <span aria-hidden="true"> · </span>}{inline(m)}</React.Fragment>)}</small>}
+          </li>)}</ol>{more(block.rows.length - rows.length)}</React.Fragment>;
         return <React.Fragment key={index}><div className="report-table"><table><thead><tr>{block.head.map((h, i) => <th key={i}>{inline(h)}</th>)}</tr></thead>
-          <tbody>{rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>{more(block.rows.length - rows.length)}</React.Fragment>;
+          <tbody>{rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c} data-label={block.head[c] ?? ""}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>{more(block.rows.length - rows.length)}</React.Fragment>;
       }
     }
   })}</>;
@@ -359,4 +393,31 @@ export function Report({ text, compact, digest, truncate = true }: { text: strin
   const maths = /\$[^$\n]+\$|\$\$/.test(text);
   return <div className={"report" + (maths ? " report-latex" : "") + (small ? " report-compact" : "")}>
     <Blocks blocks={blocks} compact={small} gist={!!digest} truncate={truncate} /></div>;
+}
+
+/** The few words of a long report that fit an alert: its opening line, the first item (a story's
+ *  headline, a list's first line, a record's title) and how many items there are in all. */
+export function glanceOf(text: string): { lead: string; top: string | null; count: number; long: boolean } {
+  const blocks = parseReport(text);
+  const lead = blocks.find(b => b.kind === "paragraph" || b.kind === "stat") ?? blocks.find(b => b.kind === "heading");
+  const leadText = !lead ? "" : lead.kind === "stat" ? `${lead.label}: ${lead.value}` : "text" in lead ? lead.text : "";
+  const items: string[] = [];
+  for (const b of blocks) {
+    if (b.kind === "list") items.push(...b.items.map(i => i.split("\n")[0]));
+    else if (b.kind === "records") items.push(...b.records.map(r => r.title));
+    else if (b.kind === "table") { const story = storyColumns(b.head); items.push(...b.rows.map(r => r[story?.title ?? 0] ?? "")); }
+  }
+  const kept = items.filter(i => i.trim());
+  const long = kept.length > 2 || blocks.some(b => b.kind === "table" || b.kind === "heading") || text.length > 320;
+  return { lead: leadText, top: kept.find(i => !leadText.includes(i)) ?? null, count: kept.length, long };
+}
+
+/** An alert's glance at a long report: one line, the first item, and how many more wait inside. */
+export function ReportGlance({ text }: { text: string }) {
+  const { lead, top, count } = useMemo(() => glanceOf(text), [text]);
+  return <div className="report report-compact report-glance">
+    {lead && <p className="glance-lead">{inline(lead)}</p>}
+    {top && <p className="glance-top"><span aria-hidden="true">→</span><span>{inline(top)}</span></p>}
+    {count > 1 && <p className="glance-count">{count} items in the full report</p>}
+  </div>;
 }

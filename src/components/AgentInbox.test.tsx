@@ -27,6 +27,7 @@ it("names a one-time task for what it is, and an agent by its name", async () =>
   expect(senderOf("Build: RSS Feed Reader", false)).toEqual({ label: "RSS Feed Reader", task: true });
   expect(senderOf("One-time ea64f6 build: Create the Microsoft Form", false)).toEqual({ label: "Create the Microsoft Form", task: true });
   expect(senderOf("Inbox Summary", true)).toEqual({ label: "Inbox Summary", task: false });
+  expect(senderOf("Mavo", false)).toEqual({ label: "Mavo", task: false });  // never "Removed"
   const now = new Date("2026-11-06T15:00:00Z");
   expect([dayLabel("2026-11-06T09:00:00Z", now), dayLabel("2026-11-05T09:00:00Z", now)]).toEqual(["Today", "Yesterday"]);
 });

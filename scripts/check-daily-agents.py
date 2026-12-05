@@ -100,7 +100,32 @@ class BoundedInference(httpx.AsyncBaseTransport):
             m["content"] for m in payload["messages"] if m["role"] == "user"
         )
         checkpoint = {"state": "wait_for_next_review", "summary": "Nothing new."}
-        if "Daily news example" in prompt:
+        everything = "\n".join(str(m["content"]) for m in payload["messages"])
+        if "Evidence and quality review" in everything:
+            # Mavo's added Outcome Steward: it keeps what the specialist before it found.
+            headline = "City library opens free evening study spaces for students this week"
+            if headline in everything:
+                checkpoint.update(
+                    summary=headline,
+                    evidence=[
+                        {
+                            "kind": "source",
+                            "url": "https://example.org/library-study-spaces",
+                            "quote": headline,
+                        }
+                    ],
+                )
+            elif "Design review" in everything:
+                checkpoint["summary"] = (
+                    "Design review is upcoming. Submit project outline today."
+                )
+            elif "tomorrow at 9 AM" in everything:
+                checkpoint["summary"] = (
+                    "Project submission deadline: tomorrow at 9 AM. Prepare the outline."
+                )
+            # It is a reviewer: it ends with its verdict; the person reads the work it reviewed.
+            checkpoint["summary"] += "\nVERDICT: pass"
+        elif "Daily news example" in prompt:
             if "there are NO new" not in prompt:
                 headline = "City library opens free evening study spaces for students this week"
                 assert headline in prompt, (
@@ -213,10 +238,13 @@ def main():
         action="store_true",
         help="Zero-cost HTTP fixtures; no credentials or network",
     )
-    parser.add_argument("--max-calls", type=int, choices=range(1, 7), default=6)
+    # Live runs spend real credits: 6 by default, 12 at most. The added Outcome Steward reviews
+    # each reporting agent, about one more call each; a simulated run (free) allows for it.
+    parser.add_argument("--max-calls", type=int, choices=range(1, 13), default=None)
     args = parser.parse_args()
     model, key = ("fixture-model", "fixture-key") if args.simulate else saved_route()
-    transport = BoundedInference(args.max_calls, simulate=args.simulate)
+    limit = args.max_calls or (12 if args.simulate else 6)
+    transport = BoundedInference(limit, simulate=args.simulate)
     report = {
         "created_at": utcnow().isoformat(),
         "workspace": "disposable isolated SQLite database",
@@ -260,6 +288,7 @@ def main():
             settings = Settings(
                 _env_file=None,
                 recipes=False,  # the agent-per-run path this check covers
+                three_stage=False,  # agents made the earlier way (check-agent-life covers both)
                 first_run_in_background=False,  # it reads the setup test's result at once
                 data_dir=Path(directory),
                 workers_enabled=False,
@@ -415,7 +444,16 @@ def main():
                             first.get("message") or "Setup did not activate"
                         )
                         assert first["status"] == "passed", first.get("message")
-                        assert first["configured_calls"] == first["measured_calls"] + 3
+                        # Each member's budget is what it used plus 3 (a reporting agent also has
+                        # Mavo's Outcome Steward, with its own), and the cycle is their sum.
+                        members = list((first.get("agents") or {}).values())
+                        assert all(
+                            m["configured_calls"] == m["measured_calls"] + 3 for m in members
+                        ), "A member's budget was not what it used plus 3"
+                        budgets = [m["configured_calls"] for m in members]
+                        assert first["cycle_calls"] == sum(budgets) and first[
+                            "configured_calls"
+                        ] == max(budgets), "The cycle budget is not its members' budgets together"
                         return first
 
                     runtime.connectors.feeds.configure(["bbc-tech"])

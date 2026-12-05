@@ -66,10 +66,10 @@ async def main():
             method = request.method
             if method != 'GET':
                 writes.append((path, request.post_data_json))
-            if path == 'auth/firebase':
-                value = {"configured": True, "signed_in": True, "phase": "idle", "name": "Fixture", "error": None}
+            if path == 'session':
+                value = {"ready": True, "configured": True, "signed_in": True, "phase": "idle", "name": "Fixture", "error": None}
             elif path == 'onboarding':
-                value = {"version": 1, "step": "complete", "revision": 3, "account_key": "fixture", "completed_at": "2026-11-08T00:00:00Z", "providers_skipped": False}
+                value = {"version": 2, "step": "complete", "revision": 3, "account_key": "fixture", "completed_at": "2026-11-08T00:00:00Z", "providers_skipped": False}
             elif path == 'status':
                 value = {"service": "mavo", "version": "fixture", "database": "connected", "providers": []}
             elif path == 'crew':

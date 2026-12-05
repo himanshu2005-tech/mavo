@@ -99,8 +99,13 @@ class TaskStep(BaseModel):
         # A one-time agent cannot change the person's connected accounts (Google, GitHub):
         # "Save the plan as tasks" was given tasks.create, stopped on "Needs a connected
         # account", and the task never finished. It writes out what to add instead.
+        # Persistent Crew assignments are different: their executor intersects the saved
+        # Crew/member grants with account consent and action policies. Stripping their
+        # actions here turned an authorized calendar writer into a copy-only planner on
+        # every TaskPlan reload (including a recurring cycle's review and repair).
         remote = [a for a in ops if provider_for(a) != "local"]
-        if remote:
+        crew_assignment = d.get("kind") == "crew" and bool(d.get("crew_id"))
+        if remote and not crew_assignment:
             ops = [a for a in ops if a not in remote]
             d["instructions"] = (
                 str(d.get("instructions") or "").strip()
@@ -178,6 +183,13 @@ class TaskStep(BaseModel):
             d["title"] = str(d.get("title") or f"Read {source}")[:80]
             d["instructions"] = str(d.get("instructions") or d["title"])[:3000]
             d["new_only"] = bool(d.get("new_only"))
+            if isinstance(d.get("params"), dict) and d["params"].get("filters") is not None:
+                from mavo.google_lookups import LOOKUPS
+
+                operation = source + ".search"
+                if operation not in LOOKUPS:
+                    raise ValueError("Filtered reads support Gmail, Calendar and Tasks only")
+                LOOKUPS[operation][0].model_validate(d["params"]["filters"])
         else:
             if d.get("operation") not in CATALOG:
                 raise ValueError(f"Unknown action {d.get('operation')!r}")

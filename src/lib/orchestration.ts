@@ -16,6 +16,12 @@ export function editMentions(before:string, after:string, refs:MentionRef[]):Men
 export interface ConfigEdit {
   id:string; crew_id:string|null; scope:string; status:string; base_version:number; version:number|null;
   diff:{field:string;label:string;before:unknown;after:unknown}[];
+  changes?: {responsibilities?:string};
+  target_id?:string|null; expires_at?:string|null;
+}
+export interface CrewInstructions {
+  crew_id:string; instructions:string; version:number;
+  next_run:ConfigEdit|null; pending:ConfigEdit|null; edit?:ConfigEdit;
 }
 export interface MissingCapability {
   capability:string; operation:string|null; scope:Record<string,string[]>; risk:'read'|'change'|'sensitive';

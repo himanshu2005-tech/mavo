@@ -222,13 +222,12 @@ def test_access_save_and_connection_readiness_start_event_worker(planning, monke
         "route_id": route["id"],
     }
     saved = client.post(f"/api/v1/crew/{created['id']}/access", headers=auth, json=body)
-    assert saved.status_code == 200 and not saved.json()["is_running"]
-    assert "gmail:body" in saved.json()["configuration_plan"]["denied_resources"]
+    # A read it asked for is left off: it is not turned on, and the card names what is missing.
+    assert saved.status_code == 409 and "gmail:body" in saved.text
     coordinator.decision = mail_decision()
     coordinator.decision.crew_proposal.requested_google_capabilities = ["gmail:read"]
     turn(planning, "Use headers only", crew_id=created["id"])
     client.post(f"/api/v1/crew/{created['id']}/access", headers=auth, json=body)
-    assert "gmail:body" in coordinator.calls[-1].context.denied_resources
     monkeypatch.setattr(runtime.planner.google, "status", lambda: {"capabilities": ["gmail:read"]})
     runtime.planner.next_reconcile = 0
     runtime.planner.reconcile_pending()

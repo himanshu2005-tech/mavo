@@ -1,72 +1,33 @@
-import json
-import time
-
 from fastapi.testclient import TestClient
 
 from mavo.config import Settings
 from mavo.credentials import MemoryCredentialStore
-from mavo.database import CrewInstance
 from mavo.main import create_app
 
 
-def test_workspace_requires_firebase_login_and_signout_stops_work(tmp_path):
-    credentials = MemoryCredentialStore()
+def test_workspace_needs_no_account_only_the_local_token(tmp_path):
+    """Mavo has no sign-in: the local API token is the only gate. An old .env that still says
+    MAVO_REQUIRE_LOGIN=true is ignored rather than locking the workspace."""
     settings = Settings(
         _env_file=None,
         api_token="test-session-token-at-least-24-characters",
         data_dir=tmp_path,
         workers_enabled=False,
-        require_login=True,
+        require_login=True,  # an old setting: ignored
         google_client_id=None,
         google_client_secret=None,
     )
-    app = create_app(settings, credentials=credentials)
-    firebase = app.state.firebase
-    firebase.config = {"projectId": "test-project", "apiKey": "test-public-api-key-value"}
-    firebase.config_error = None
+    assert not hasattr(settings, "require_login")
+    app = create_app(settings, credentials=MemoryCredentialStore())
+    assert not hasattr(app.state, "firebase")
     headers = {"Authorization": "Bearer " + settings.api_token}
     with TestClient(app) as client:
-        assert client.get("/api/v1/crew", headers=headers).status_code == 401
-        assert client.get("/api/v1/conversations", headers=headers).status_code == 401
-        assert client.get("/api/v1/actions", headers=headers).status_code == 401
-        assert (
-            client.post(
-                "/api/v1/auth/google/start", headers=headers, json={"all_services": True}
-            ).status_code
-            == 401
-        )
-        assert client.get("/api/v1/auth/firebase", headers=headers).status_code == 200
-        # The credential repository is written only after signature verification,
-        # which is tested independently with signed Google and Firebase identities.
-        credentials.set(
-            "firebase-tokens",
-            json.dumps(
-                {
-                    "project_id": "test-project",
-                    "uid": "owner",
-                    "refresh_token": "private-test-refresh",
-                    "expires_at": time.time() + 3600,
-                }
-            ),
-        )
-        assert client.get("/api/v1/crew", headers=headers).status_code == 200
-        with app.state.crew_runtime.factory() as session:
-            session.add(
-                CrewInstance(
-                    id="running",
-                    name="Worker",
-                    template_id="research",
-                    provider="ollama",
-                    model="test",
-                    responsibilities="Research",
-                    is_running=True,
-                )
-            )
-            session.commit()
-        credentials.set("google-tokens", "keep-connector-authorization")
-        assert client.delete("/api/v1/auth/firebase", headers=headers).status_code == 204
-        assert credentials.get("google-tokens") == "keep-connector-authorization"
-        assert client.get("/api/v1/crew", headers=headers).status_code == 401
-        assert client.get("/api/v1/resources/access", headers=headers).status_code == 401
-        with app.state.crew_runtime.factory() as session:
-            assert not session.get(CrewInstance, "running").is_running
+        for path in ("/api/v1/crew", "/api/v1/conversations", "/api/v1/onboarding"):
+            assert client.get(path).status_code == 401  # no token, no workspace
+            assert client.get(path, headers=headers).status_code == 200, path
+        assert client.get("/api/v1/session", headers=headers).json() == {"ready": True}
+        for method in ("get", "delete"):
+            response = getattr(client, method)("/api/v1/auth/firebase", headers=headers)
+            assert response.status_code in {404, 405}
+        status = client.get("/api/v1/core/status", headers=headers).json()
+        assert status["connected"] is False and "Mavo Core" in status["error"]

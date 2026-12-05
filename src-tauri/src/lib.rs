@@ -145,6 +145,13 @@ struct ReminderPayload {
     // An agent's question: the answers it offers, as buttons on the alert.
     #[serde(default)]
     choices: Vec<String>,
+    // The changes waiting for the person's OK, each shown with Approve and Deny. Dropped here,
+    // an agent asked "Confirm these additions?" on an alert with nothing to confirm with.
+    #[serde(default)]
+    waiting: Vec<String>,
+    // One of Mavo's own alerts (a reply goes to Mavo's chat, not to an agent).
+    #[serde(default)]
+    from_mavo: bool,
 }
 
 struct ReminderOverlayState {
@@ -332,6 +339,8 @@ async fn show_reminder_overlay(
         false,
         false,
         false,
+        false,
+        false,
         &app.state::<StatusWindowState>(),
     )?;
     window.show().map_err(|error| error.to_string())?;
@@ -418,6 +427,8 @@ fn status_expanded(
     missed: Option<bool>,
     fan: Option<bool>,
     reader: Option<bool>,
+    glance: Option<bool>,
+    compose: Option<bool>,
     state: State<'_, StatusWindowState>,
     reminders: State<'_, ReminderOverlayState>,
 ) -> Result<(), String> {
@@ -434,8 +445,18 @@ fn status_expanded(
         missed.unwrap_or(false),
         fan.unwrap_or(false),
         reader.unwrap_or(false),
+        glance.unwrap_or(false),
+        compose.unwrap_or(false),
         &state,
-    )
+    )?;
+    if compose.unwrap_or(false) {
+        // Making an agent from the desktop is typing: the panel takes the keyboard (only when
+        // the person opened it; arriving alerts still never take focus).
+        if let Some(window) = app.get_webview_window("status") {
+            let _ = window.set_focus();
+        }
+    }
+    Ok(())
 }
 
 fn resize_status(
@@ -446,6 +467,8 @@ fn resize_status(
     missed: bool,
     fan: bool,
     reader: bool,
+    glance: bool,
+    compose: bool,
     state: &StatusWindowState,
 ) -> Result<(), String> {
     let window = app
@@ -511,8 +534,16 @@ fn resize_status(
             return Ok(());
         }
     }
-    let (width, height) = if expanded && has_message && peek {
+    // The pill and the glance are also Let me drive's (no message then): its bot with Read,
+    // and the steps it recorded. It used to fall through to the menu's size.
+    let (width, height) = if expanded && compose {
+        // Making an agent from the desktop: a short chat with Mavo, then its setup card.
+        (380.0, 520.0)
+    } else if expanded && peek {
         (380.0, 72.0)
+    } else if expanded && glance {
+        // A routine update's glance: a line, its top item and the buttons.
+        (380.0, 236.0)
     } else if expanded && has_message {
         (400.0, 380.0)
     } else if expanded && fan {
@@ -533,14 +564,32 @@ fn resize_status(
             .set_size(tauri::LogicalSize::new(width + 1.0, height + 1.0))
             .map_err(|e| e.to_string())?;
     }
+    let desired = tauri::PhysicalSize::new(
+        (width * scale).round() as u32,
+        (height * scale).round() as u32,
+    );
+    let fitted = if let Some(monitor) = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or(window.primary_monitor().map_err(|e| e.to_string())?)
+    {
+        fit_status_size(desired, *monitor.work_area(), (8.0 * scale).round() as u32)
+    } else {
+        desired
+    };
     window
-        .set_size(tauri::LogicalSize::new(width, height))
+        .set_size(fitted)
         .map_err(|e| e.to_string())?;
+    let actual = window.outer_size().map_err(|e| e.to_string())?;
     let target = if expanded {
-        tauri::PhysicalPosition::new(
-            position.x + size.width as i32 - (width * scale) as i32,
-            position.y + size.height as i32 - (height * scale) as i32,
-        )
+        // Grow away from the screen edges the icon sits by: up and left from the bottom right,
+        // down and left under a top taskbar, up and right beside a left one.
+        let area = window
+            .current_monitor()
+            .map_err(|e| e.to_string())?
+            .or(window.primary_monitor().map_err(|e| e.to_string())?)
+            .map(|monitor| *monitor.work_area());
+        grow_from(position, size, actual, area)
     } else {
         anchor.take().unwrap_or(position)
     };
@@ -553,6 +602,49 @@ fn resize_status(
 struct StatusWindowState {
     anchor: Mutex<Option<tauri::PhysicalPosition<i32>>>,
     reader_restore: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>>,
+}
+
+/// Which way a panel opens from the icon: toward the middle of the screen. True for an icon in
+/// the right half (the panel opens to the left) and in the bottom half (it opens upward).
+fn corner_of(
+    position: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    area: tauri::PhysicalRect<i32, u32>,
+) -> (bool, bool) {
+    let mid_x = position.x as i64 + size.width as i64 / 2;
+    let mid_y = position.y as i64 + size.height as i64 / 2;
+    (
+        mid_x * 2 >= area.position.x as i64 * 2 + area.size.width as i64,
+        mid_y * 2 >= area.position.y as i64 * 2 + area.size.height as i64,
+    )
+}
+
+fn grow_from(
+    position: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    actual: tauri::PhysicalSize<u32>,
+    area: Option<tauri::PhysicalRect<i32, u32>>,
+) -> tauri::PhysicalPosition<i32> {
+    let (right, bottom) = area.map_or((true, true), |area| corner_of(position, size, area));
+    tauri::PhysicalPosition::new(
+        if right { position.x + size.width as i32 - actual.width as i32 } else { position.x },
+        if bottom { position.y + size.height as i32 - actual.height as i32 } else { position.y },
+    )
+}
+
+/// Where the icon first sits: by the clock, as Windows' own notifications do. That is the
+/// bottom right, except under a top taskbar (top right) and beside a left one (bottom left).
+fn dock_corner(
+    monitor: tauri::PhysicalRect<i32, u32>,
+    area: tauri::PhysicalRect<i32, u32>,
+) -> (bool, bool) {
+    if area.position.y > monitor.position.y {
+        (true, false)
+    } else if area.position.x > monitor.position.x {
+        (false, true)
+    } else {
+        (true, true)
+    }
 }
 
 fn fit_status_position(
@@ -589,6 +681,15 @@ fn fit_status_position(
 fn keep_status_visible(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     if let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) {
         let position = window.outer_position()?;
+        let size = window.outer_size()?;
+        let fitted = fit_status_size(
+            size,
+            *monitor.work_area(),
+            (8.0 * monitor.scale_factor()).round() as u32,
+        );
+        if fitted != size {
+            window.set_size(fitted)?;
+        }
         let bounded = fit_status_position(
             position,
             window.outer_size()?,
@@ -602,10 +703,67 @@ fn keep_status_visible(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+fn fit_status_size(
+    size: tauri::PhysicalSize<u32>,
+    area: tauri::PhysicalRect<i32, u32>,
+    margin: u32,
+) -> tauri::PhysicalSize<u32> {
+    // The explicit full-area reader keeps its whole area. Ordinary popovers also
+    // need their size bounded: clamping position alone cannot fit a large panel
+    // on a small display or after a high-DPI monitor has been disconnected.
+    let pad_x = if size.width == area.size.width { 0 } else { margin.saturating_mul(2) };
+    let pad_y = if size.height == area.size.height { 0 } else { margin.saturating_mul(2) };
+    tauri::PhysicalSize::new(
+        size.width.max(1).min(area.size.width.saturating_sub(pad_x).max(1)),
+        size.height.max(1).min(area.size.height.saturating_sub(pad_y).max(1)),
+    )
+}
+
 #[cfg(test)]
 mod status_position_tests {
-    use super::fit_status_position;
+    use super::{dock_corner, fit_status_position, fit_status_size, grow_from};
     use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
+
+    fn rect(x: i32, y: i32, w: u32, h: u32) -> PhysicalRect<i32, u32> {
+        PhysicalRect { position: PhysicalPosition::new(x, y), size: PhysicalSize::new(w, h) }
+    }
+
+    #[test]
+    fn the_icon_docks_by_the_clock_wherever_the_taskbar_is() {
+        let screen = rect(0, 0, 1920, 1080);
+        assert_eq!(dock_corner(screen, rect(0, 0, 1920, 1040)), (true, true)); // bottom
+        assert_eq!(dock_corner(screen, rect(0, 40, 1920, 1040)), (true, false)); // top
+        assert_eq!(dock_corner(screen, rect(60, 0, 1860, 1080)), (false, true)); // left
+        assert_eq!(dock_corner(screen, rect(0, 0, 1860, 1080)), (true, true)); // right
+    }
+
+    #[test]
+    fn an_alert_opens_toward_the_middle_of_the_screen() {
+        let area = rect(0, 0, 1920, 1040);
+        let icon = PhysicalSize::new(60, 60);
+        let card = PhysicalSize::new(400, 380);
+        // Bottom right: up and to the left, its corner where the icon was.
+        assert_eq!(grow_from(PhysicalPosition::new(1844, 964), icon, card, Some(area)), PhysicalPosition::new(1504, 644));
+        // Top right (a top taskbar): down and to the left.
+        assert_eq!(grow_from(PhysicalPosition::new(1844, 16), icon, card, Some(area)), PhysicalPosition::new(1504, 16));
+        // Bottom left (a left taskbar): up and to the right.
+        assert_eq!(grow_from(PhysicalPosition::new(16, 964), icon, card, Some(area)), PhysicalPosition::new(16, 644));
+    }
+
+    #[test]
+    fn popovers_fit_small_and_high_dpi_work_areas() {
+        for scale in [1.0_f64, 1.25, 1.5, 2.0, 3.0] {
+            let area = PhysicalRect { position: PhysicalPosition::new(-640, 0), size: PhysicalSize::new(640, 420) };
+            let margin = (8.0 * scale).round() as u32;
+            let fitted = fit_status_size(PhysicalSize::new((400.0 * scale) as u32, (380.0 * scale) as u32), area, margin);
+            let at = fit_status_position(PhysicalPosition::new(0, 420), fitted, area, margin as i32);
+            assert!(at.x >= area.position.x);
+            assert!(at.y >= area.position.y);
+            assert!(at.x + fitted.width as i32 <= 0);
+            assert!(at.y + fitted.height as i32 <= 420);
+            assert_eq!(fit_status_size(area.size, area, margin), area.size);
+        }
+    }
 
     #[test]
     fn full_area_reader_stays_inside_primary_and_negative_coordinate_monitors() {
@@ -682,13 +840,15 @@ fn create_status_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     window.set_size(tauri::LogicalSize::new(60.0, 60.0))?;
     if let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) {
         let scale = monitor.scale_factor();
-        let position = monitor.work_area().position;
-        let size = monitor.work_area().size;
+        let area = *monitor.work_area();
+        let screen = tauri::PhysicalRect { position: *monitor.position(), size: *monitor.size() };
+        let (right, bottom) = dock_corner(screen, area);
+        let (position, size) = (area.position, area.size);
         let actual = window.outer_size()?;
         let gap = (16.0 * scale).round() as i32;
         window.set_position(tauri::PhysicalPosition::new(
-            position.x + size.width as i32 - actual.width as i32 - gap,
-            position.y + size.height as i32 - actual.height as i32 - gap,
+            if right { position.x + size.width as i32 - actual.width as i32 - gap } else { position.x + gap },
+            if bottom { position.y + size.height as i32 - actual.height as i32 - gap } else { position.y + gap },
         ))?;
     }
     keep_status_visible(&window)?;
@@ -696,25 +856,36 @@ fn create_status_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn tray_icon() -> tauri::image::Image<'static> {
-    let mut rgba = vec![0u8; 32 * 32 * 4];
-    let letter = [0b10001u8, 0b11011, 0b10101, 0b10001, 0b10001];
-    for y in 0usize..32 {
-        for x in 0usize..32 {
-            let pixel = (y * 32 + x) * 4;
-            let inside = (x as i32 - 16).pow(2) + (y as i32 - 16).pow(2) < 225;
-            if inside {
-                rgba[pixel..pixel + 4].copy_from_slice(&[30, 30, 32, 255]);
-            }
-            if (8..23).contains(&x)
-                && (8..23).contains(&y)
-                && letter[(y - 8) / 3] & (1 << (4 - (x - 8) / 3)) != 0
-            {
-                rgba[pixel..pixel + 4].copy_from_slice(&[245, 245, 247, 255]);
-            }
-        }
+fn tray_icon(app: &tauri::AppHandle) -> tauri::Result<tauri::image::Image<'static>> {
+    // Use the compiled app asset, not a separate hand-drawn bitmap of the old logo.
+    let icon = app.default_window_icon().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "Mavo app icon is missing")
+    })?;
+    Ok(tauri::image::Image::new_owned(
+        icon.rgba().to_vec(),
+        icon.width(),
+        icon.height(),
+    ))
+}
+
+/// Mavo's icon for this theme: MAVO light on black when dark, dark on white when light.
+fn themed_icon(theme: tauri::Theme) -> Option<tauri::image::Image<'static>> {
+    let bytes: &'static [u8] = match theme {
+        tauri::Theme::Light => include_bytes!("../icons/mavo-light.png"),
+        _ => include_bytes!("../icons/mavo-dark.png"),
+    };
+    tauri::image::Image::from_bytes(bytes).ok()
+}
+
+/// The window and tray icons follow the theme, as the app inside does.
+fn apply_theme_icon(app: &tauri::AppHandle, theme: tauri::Theme) {
+    let Some(icon) = themed_icon(theme) else { return };
+    for window in app.webview_windows().values() {
+        let _ = window.set_icon(icon.clone());
     }
-    tauri::image::Image::new_owned(rgba, 32, 32)
+    if let Some(tray) = app.tray_by_id("mavo-status") {
+        let _ = tray.set_icon(Some(icon));
+    }
 }
 
 fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -724,7 +895,7 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Mavo", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &desktop, &pause, &quit])?;
     TrayIconBuilder::with_id("mavo-status")
-        .icon(tray_icon())
+        .icon(tray_icon(app)?)
         .tooltip("Mavo is running")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -900,6 +1071,7 @@ fn start_backend(app: &tauri::AppHandle) -> Result<BackendState, String> {
 
 pub fn run() {
     let application = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             backend_config,
             open_google_url,
@@ -921,9 +1093,17 @@ pub fn run() {
             app.manage(StatusWindowState::default());
             create_tray(app.handle())?;
             create_status_window(app.handle())?;
+            if let Some(main) = app.get_webview_window("main") {
+                if let Ok(theme) = main.theme() {
+                    apply_theme_icon(app.handle(), theme);
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::ThemeChanged(theme) = event {
+                apply_theme_icon(window.app_handle(), *theme);
+            }
             if window.label() == "status"
                 && matches!(
                     event,

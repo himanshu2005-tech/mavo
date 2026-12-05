@@ -1,7 +1,8 @@
 import { plainError } from "../lib/shownText";
 import { invoke } from "@tauri-apps/api/core";
 import { Bell, LoaderCircle, Pencil, Play, RotateCw, Square, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { ModalPortal } from './ModalPortal';
 import { CrewReplyBox } from "./CrewReplyBox";
 import { LiveCycle } from "./LiveCycle";
 import { watchRun } from "../lib/runOutcome";
@@ -22,6 +23,7 @@ import { api } from "../lib/api";
 import { localTimestamp } from "../lib/time";
 import { useAppStore } from "../store/app";
 import type { CrewInput, CrewInstance, CrewRun, GoogleResource, GoogleCapability, TriggerType } from "../types";
+import { setupCardKey } from "../lib/firstRun";
 
 const triggerNames: Record<TriggerType, string> = { manual: "When I request it", interval: "At a review interval", daily: "At a daily reminder time", gmail_message: "When matching email arrives", calendar_changed: "When calendar events change", tasks_changed: "When Google Tasks change" };
 const eventResources: Partial<Record<TriggerType, GoogleResource>> = { gmail_message: "gmail", calendar_changed: "calendar", tasks_changed: "tasks" };
@@ -92,7 +94,7 @@ export function CrewDetail({ crew, access, more, settingsOnly = false }: { crew:
     </div>
     {!draft && crew.skipped_run && <p className="skipped-run">Skipped {new Date(crew.skipped_run.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}'s run: Mavo wasn't running at {crew.schedule_time ?? "its time"}. It ran again at its next time instead of twice in a row.</p>}
     {error && <div role="alert" className="notice error-notice">{error}</div>}
-    {draft && crew.configuration_plan?.draft && <CrewSetupCard key={crew.id + JSON.stringify(crew.configuration_plan)} crew={crew} onRefine={id => useAppStore.getState().refineInChat(id)} />}
+    {draft && crew.configuration_plan?.draft && <CrewSetupCard key={setupCardKey(crew)} crew={crew} onRefine={id => useAppStore.getState().refineInChat(id)} />}
     {crew.configuration_plan?.finished && <div className="notice" role="status">Done: {crew.configuration_plan.finished.why}. Start it again any time.</div>}
     {crew.held && <HandoverCard crew={crew} />}
     {!crew.held && limitOf(crew) && <LimitCard crew={crew} />}
@@ -190,29 +192,8 @@ function CrewForm({ existing, onClose, onSaved }: { existing: CrewInstance | nul
   useEffect(() => { setForm(f => ({...f, allow_weather: existing?.permissions.includes("weather:read") ?? false})); }, [existing]);
   useEffect(() => { const caps = (existing?.permissions.filter(p => p.startsWith("google:")).map(p => p.slice(7)) ?? []) as GoogleCapability[]; setForm(f => ({ ...f, google_capabilities: caps, google_resources: caps.filter(c => c.endsWith(":read")).map(c => c.split(":")[0]) as GoogleResource[] })); }, [existing]);
   const [error, setError] = useState<string | null>(null);
-  const sheet = useRef<HTMLDivElement>(null);
-  const returnFocus = useRef(document.activeElement as HTMLElement | null);
-  const closeRef = useRef(onClose);
-  const savingRef = useRef(saving);
-  closeRef.current = onClose;
-  savingRef.current = saving;
   const template = templates.find((t) => t.id === form.template_id);
   const needed = eventResources[form.trigger_type ?? "interval"];
-  useEffect(() => {
-    const previous = returnFocus.current;
-    function keydown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !savingRef.current) closeRef.current();
-      if (e.key === "Tab") {
-        const fields = sheet.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary');
-        if (!fields?.length) return;
-        const first = fields[0], last = fields[fields.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-    }
-    document.addEventListener("keydown", keydown);
-    return () => { document.removeEventListener("keydown", keydown); previous?.focus(); };
-  }, []);
   async function submit(e: FormEvent) {
     e.preventDefault(); setSaving(true); setError(null);
     try {
@@ -222,7 +203,7 @@ function CrewForm({ existing, onClose, onSaved }: { existing: CrewInstance | nul
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save Crew."); }
     finally { setSaving(false); }
   }
-  return <div className="sheet-backdrop"><div className="sheet" ref={sheet} role="dialog" aria-modal="true" aria-labelledby="crew-form-title"><form onSubmit={submit}><div className="mb-6 flex items-center justify-between"><h2 id="crew-form-title" className="text-lg font-semibold text-zinc-100">{existing ? "Edit Crew" : "New Crew"}</h2><button type="button" className="btn-quiet !p-1" aria-label="Close Crew form" disabled={saving} onClick={onClose}><X size={17} /></button></div>
+  return <ModalPortal onDismiss={saving ? undefined : onClose}><div className="sheet-backdrop"><div className="sheet" role="dialog" aria-modal="true" aria-labelledby="crew-form-title"><form onSubmit={submit}><div className="mb-6 flex items-center justify-between"><h2 id="crew-form-title" className="text-lg font-semibold text-zinc-100">{existing ? "Edit Crew" : "New Crew"}</h2><button type="button" className="btn-quiet !p-1" aria-label="Close Crew form" disabled={saving} onClick={onClose}><X size={17} /></button></div>
     {error && <div className="notice error-notice mb-4" role="alert">{error}</div>}
     <div className="space-y-4"><Field label="Name"><input className="form-control" autoFocus required maxLength={80} placeholder="Crew name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field><div className="grid grid-cols-2 gap-4"><Field label="Type"><select className="form-control" disabled={!!existing} value={form.template_id} onChange={(e) => { const t = templates.find((t) => t.id === e.target.value); setForm({ ...form, template_id: e.target.value, review_interval_minutes: t?.default_interval_minutes ?? 30, schedule_time: null, allow_device_metrics: false, trigger_type: e.target.value === "schedule" ? "daily" : e.target.value === "communication" ? "gmail_message" : "interval", google_resources: [] }); }}>{templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field><Field label="Model route"><select className="form-control" required value={form.route_id} onChange={(e) => setForm({ ...form, route_id: e.target.value })}><option value="" disabled>Select a route</option>{routes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></Field></div><p className="text-[11px] leading-5 text-zinc-500">{template?.behavior}</p><Field label="Instructions"><textarea className="form-control resize-y" rows={4} required maxLength={4000} placeholder="Describe what this Crew should do." value={form.responsibilities} onChange={(e) => setForm({ ...form, responsibilities: e.target.value })} /></Field>
     <Field label="When should this Crew work?"><select aria-label="Crew trigger" className="form-control" value={form.trigger_type} onChange={(e) => setForm({ ...form, trigger_type: e.target.value as TriggerType, schedule_time: e.target.value === "daily" ? form.schedule_time : null })}>{Object.entries(triggerNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></Field>
@@ -234,7 +215,7 @@ function CrewForm({ existing, onClose, onSaved }: { existing: CrewInstance | nul
     <label className="flex items-center gap-2 text-xs text-zinc-400"><input type="checkbox" checked={form.allow_notifications??false} onChange={e=>setForm({...form,allow_notifications:e.target.checked})}/>Show updates on the desktop icon</label>
     <label className="flex items-start gap-3 rounded-lg border border-line bg-panel p-3 text-xs"><input type="checkbox" checked={form.allow_weather ?? false} onChange={e=>setForm({...form,allow_weather:e.target.checked})} className="mt-0.5"/><span><span className="font-medium text-zinc-200">Weather for any destination</span><span className="mt-1 block text-[11px] leading-5 text-zinc-500">Also enable Weather in Resources. No device location is required. Weather-assisted sessions need at least 2 model calls. Use scheduled reviews to monitor changing forecasts.</span></span></label>
     <p className="text-[11px] leading-5 text-zinc-500">{form.trigger_type === "daily" ? "Reminders use no model calls. A daily AM/PM time can also be detected from your instructions." : needed ? "No reminder timer is required. Mavo checks the connected resource about once per minute and uses a model only for matching changes. Existing items form a baseline, not new events." : "One model call per work cycle, or up to two with weather lookup. Manual work waits for another request; interval work continues only while useful steps remain."}</p>
-    </div><div className="mt-6 flex items-center justify-between gap-5 border-t border-line pt-4"><p className="text-[11px] text-zinc-500">{existing?.is_running ? "Changes apply to the running Crew." : "Saved Crew start only when you select Run."}</p><div className="flex gap-2"><button type="button" className="btn-secondary" disabled={saving} onClick={onClose}>Cancel</button><button className="btn-primary" disabled={saving || !form.route_id || !form.name.trim() || !form.responsibilities.trim() || !!(needed && !form.google_resources?.includes(needed))}>{saving && <LoaderCircle size={13} className="animate-spin" />}{saving ? "Saving…" : existing ? "Save Changes" : "Save Crew"}</button></div></div></form></div></div>;
+    </div><div className="mt-6 flex items-center justify-between gap-5 border-t border-line pt-4"><p className="text-[11px] text-zinc-500">{existing?.is_running ? "Changes apply to the running Crew." : "Saved Crew start only when you select Run."}</p><div className="flex gap-2"><button type="button" className="btn-secondary" disabled={saving} onClick={onClose}>Cancel</button><button className="btn-primary" disabled={saving || !form.route_id || !form.name.trim() || !form.responsibilities.trim() || !!(needed && !form.google_resources?.includes(needed))}>{saving && <LoaderCircle size={13} className="animate-spin" />}{saving ? "Saving…" : existing ? "Save Changes" : "Save Crew"}</button></div></div></form></div></div></ModalPortal>;
 }
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="block text-xs font-medium text-zinc-400">{label}{children}</label>; }
 function formatTime(value: string) { const [h, m] = value.split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`; }

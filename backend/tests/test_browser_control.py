@@ -41,6 +41,127 @@ async def act(desktop, operation, **args):
     return await desktop.browser(operation, args, SITE_RULE, "t")
 
 
+def test_numbered_page_navigation_does_not_match_the_jobs_menu_or_claim_same_url_failure():
+    html = """<html><title>Jobs</title><body><h1>Jobs</h1>
+      <button onclick="window.wrong=true">Jobs</button><table><tr><td id="row">First page</td></tr></table>
+      <nav aria-label="Pagination"><button id="one" aria-current="page">1</button>
+      <button id="two" onclick="document.getElementById('one').removeAttribute('aria-current');
+        this.setAttribute('aria-current','page');document.getElementById('row').textContent='Second page';">2</button></nav>
+    </body></html>"""
+
+    async def work(desktop, page):
+        assert not await desktop.reached("Jobs page 2")
+        result = await act(desktop, "browser.navigate", goal="Jobs page 2")
+        assert result["navigation"]["reached"] is True
+        assert await page.locator("#row").inner_text() == "Second page"
+        assert not await page.evaluate("!!window.wrong")
+
+    with_page(html, work)
+
+
+def test_missing_pagination_never_becomes_success_just_because_title_says_jobs():
+    async def work(desktop, page):
+        result = await act(desktop, "browser.navigate", goal="Jobs page 2")
+        assert result["navigation"]["reached"] is False
+        assert not await page.evaluate("!!window.wrong")
+
+    with_page(
+        '<html><title>Jobs</title><body><button onclick="window.wrong=true">Jobs</button></body></html>',
+        work,
+    )
+
+
+def test_numbered_pagination_does_not_bypass_dangerous_link_filter():
+    from mavo.desktop_actions import DesktopActions
+
+    assert (
+        DesktopActions.nav_score(
+            "Jobs page 2",
+            {
+                "label": "2",
+                "aria": "Page 2",
+                "href": "/delete-account",
+                "pagination": True,
+            },
+        )
+        == 0
+    )
+
+
+def test_an_approved_element_cannot_silently_change_into_a_different_button():
+    html = (
+        """<html><body><button onclick="window.changed=true">View status</button></body></html>"""
+    )
+
+    async def work(desktop, page):
+        result = await act(desktop, "browser.read")
+        ref = result["elements"][0]["ref"]
+        binding = {"ref": ref, "signature": desktop.snapshot_signatures[ref]}
+
+        def guard():
+            pass
+
+        guard.browser_binding = binding
+        await page.evaluate("document.querySelector('button').textContent='Apply now'")
+        with pytest.raises(ValueError, match="approved browser element changed"):
+            await desktop.browser("browser.click", {"ref": ref}, SITE_RULE, "t", guard)
+        assert not await page.evaluate("!!window.changed")
+
+    with_page(html, work)
+
+
+def test_blocking_dialog_controls_are_prioritized_and_background_click_waits():
+    html = """<html><body><button id="nav" onclick="document.title='Enquiries'">Enquiries</button>
+    <div role="dialog" aria-label="Welcome" style="position:fixed;inset:0;background:white">
+    <p>Choose a language or close this welcome message.</p>
+    <button id="dismiss" onclick="this.parentElement.remove()">Close welcome</button></div></body></html>"""
+
+    async def work(desktop, page):
+        result = await act(desktop, "browser.read")
+        assert result["dialogs"] and "VISIBLE DIALOG" in result["view"]
+        assert result["elements"][0]["name"] == "Close welcome"
+        with pytest.raises(ValueError, match="covers that element"):
+            await act(desktop, "browser.click", selector="#nav")
+        close = result["dialogs"][0]["controls"][0]["ref"]
+        await act(desktop, "browser.click", ref=close)
+        await act(desktop, "browser.click", selector="#nav")
+        assert await page.title() == "Enquiries"
+
+    with_page(html, work)
+
+
+def test_pnr_like_form_types_and_submits_only_when_explicitly_clicked():
+    html = """<html><body><form onsubmit="event.preventDefault();document.getElementById('result').textContent='Status: Confirmed for '+this.pnr.value">
+    <label>PNR<input id="pnr" name="pnr" maxlength="10" required pattern="[0-9]{10}"></label>
+    <button id="check" type="submit">Check status</button></form><p id="result"></p></body></html>"""
+
+    async def work(desktop, page):
+        await act(desktop, "browser.fill", selector="#pnr", text="1234567890")
+        assert await page.inner_text("#result") == ""
+        await act(desktop, "browser.click", selector="#check")
+        result = await act(desktop, "browser.read")
+        return result["text"]
+
+    assert "Status: Confirmed for 1234567890" in with_page(html, work)
+
+
+def test_placements_filter_pagination_and_job_details_are_read_after_changes():
+    html = """<html><body><button id="filter" onclick="document.getElementById('jobs').innerHTML='<a id=detail href=#role>AI Intern · Open for applications</a>'">Open only</button>
+    <div id="jobs">Design Intern · Closed</div><button id="next" onclick="document.getElementById('jobs').textContent='Backend Intern · Open for applications'">Next page</button></body></html>"""
+
+    async def work(desktop, page):
+        await act(desktop, "browser.click", selector="#filter")
+        opened = await act(desktop, "browser.read")
+        assert "AI Intern" in opened["text"] and "Design Intern" not in opened["text"]
+        focused = await act(desktop, "browser.read", find="AI Intern")
+        assert focused["find"]["matches"]
+        await act(desktop, "browser.click", selector="#next")
+        next_page = await act(desktop, "browser.read")
+        assert "Backend Intern" in next_page["text"]
+
+    with_page(html, work)
+
+
 def test_a_click_under_a_tip_that_escape_closes_goes_through():
     async def work(desktop, page):
         await act(desktop, "browser.click", selector="#go")
@@ -139,3 +260,26 @@ def test_an_agent_that_searches_can_also_open_and_read_a_result():
     }
     actions = TaskPlan.model_validate(plan).steps[0].actions
     assert {"browser.search", "browser.open", "browser.read"} <= set(actions)
+
+
+def test_an_agent_can_go_back_to_the_list_after_opening_one_listing_and_forward_again():
+    """An agent read a jobs list of 20, opened one listing and could not get back: it reported
+    one job of twenty. A click to another page says where it came from; "back" returns there and
+    "forward" goes on again, through the browser's own history."""
+    html = """<html><body><a id="job" href="/jobs/1">ZFunds - Hiring for 2027</a>
+    <a id="other" href="/jobs/2">C-DOT - Paid internship</a></body></html>"""
+
+    async def work(desktop, page):
+        opened = await act(desktop, "browser.click", selector="#job")
+        assert opened["url"].endswith("/jobs/1")
+        assert opened["came_from"] == "https://site.example.com/"
+        back = await act(desktop, "browser.navigate", goal="back")
+        assert back["url"] == "https://site.example.com/"
+        assert back["navigation"]["how"] == "back"
+        again = await act(desktop, "browser.navigate", goal="Go forward")
+        assert again["url"].endswith("/jobs/1")
+        await act(desktop, "browser.navigate", goal="back")
+        second = await act(desktop, "browser.click", selector="#other")
+        assert second["url"].endswith("/jobs/2")
+
+    with_page(html, work)

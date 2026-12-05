@@ -1,0 +1,51 @@
+/* One quiet motion language. No per-keystroke React state, input debounce, delayed
+   actions, perpetual idle effects or transition: all. Geometry remains under layout. */
+:root { --motion-control: 120ms; --motion-panel: 160ms; --motion-ease: cubic-bezier(.22,.68,0,1); }
+:root[data-motion=on] :is(.app-shell button, .btn-primary, .btn-secondary, .btn-quiet, .resource-switch, summary, .form-control, .field) {
+  transition-property: background-color, color, border-color, box-shadow, opacity, scale;
+  transition-duration: var(--motion-control);
+  transition-timing-function: var(--motion-ease);
+  transition-delay: 0s;
+}
+:root[data-motion=on] :is(.btn-primary, .btn-secondary, .btn-quiet, .bar-button, .room-new, .room-recent, .chat-starter, .composer-send, .segmented button):enabled:active { scale: .98; }
+:root[data-motion=on] :is(.resource-switch > span, .chat-starter > svg:last-child) { transition: transform var(--motion-control) var(--motion-ease), opacity var(--motion-control); }
+:root[data-motion=on] .chat-starter > svg:last-child { transform: translate(-2px, 2px); }
+:root[data-motion=on] .chat-starter:is(:hover,:focus-visible) > svg:last-child { transform: none; }
+:root[data-motion=on] :is(.workspace-sheet, .graph-side, .chat-history-pop) { animation: mavo-panel-in var(--motion-panel) var(--motion-ease) backwards; }
+@keyframes mavo-panel-in { from { opacity: .7; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
+:root[data-motion=on] .refined-workspace .message-content { animation: mavo-message-in var(--motion-panel) var(--motion-ease) backwards; }
+@keyframes mavo-message-in { from { opacity: .75; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
+:root[data-motion=on] .refined-workspace :is(.room-entry, .ask-pair, .run, .setup-enter > *, .setup-enter .needs-list li) { animation-duration: var(--motion-panel); animation-delay: 0s; }
+:root[data-motion=on] .app-shell :is(.page-enter, .page-content > *, .tile, .group-card, .tl-event, .act) { animation-duration: var(--motion-panel); animation-delay: 0s; }
+:root[data-motion=on] .refined-workspace .composer { transition: border-color var(--motion-control), outline-color var(--motion-control), background-color var(--motion-control); }
+
+/* One focus boundary around the whole composer, not a second rectangle over the text. */
+:root .refined-workspace .composer .mention-input:is(:focus,:focus-visible) { outline: none; box-shadow: none; }
+:root .refined-workspace .composer:has(.mention-input:focus-visible) { outline: 1px solid var(--muted); outline-offset: 3px; }
+:root .refined-workspace .composer:focus-within { border-color: color-mix(in srgb, var(--text) 45%, transparent); }
+:root .refined-workspace .composer::after { content: ""; pointer-events: none; position: absolute; left: 16px; right: 16px; bottom: -1px; height: 1px; background: var(--muted); opacity: 0; transform: scaleX(.96); transform-origin: center; }
+:root[data-motion=on][data-typing-motion=on] .refined-workspace .composer::after { transition: opacity var(--motion-control), transform var(--motion-panel) var(--motion-ease); }
+:root[data-motion=on][data-typing-motion=on] .refined-workspace .composer[data-typing=true]::after { opacity: .9; transform: scaleX(1); }
+:root[data-motion=on][data-typing-motion=on] :is(.ask-box, .form-control, .field)[data-typing=true] { border-color: var(--muted); }
+:root[data-motion=on] .refined-workspace .composer-send:enabled { transition: opacity var(--motion-control), background-color var(--motion-control), scale var(--motion-control); }
+:root[data-motion=on][data-typing-motion=on] .letter-formation { animation: mavo-letter-form var(--motion-control) var(--motion-ease) backwards; }
+@keyframes mavo-letter-form { from { opacity: .45; filter: blur(.45px); } to { opacity: 1; filter: blur(0); } }
+
+/* Global options also cover native alert windows and dialogs rendered in portals. */
+:root[data-motion=off] *, :root[data-motion=off] *::before, :root[data-motion=off] *::after {
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+}
+:root[data-motion=off] button:active { scale: none; }
+:root[data-motion=off] :is(.type-caret, .wire-pulse, .brain-signal, .brain-message, .wf-dot, .pp) { display: none; }
+.motion-settings h2 { margin: 0; font-size: 14px; font-weight: 550; color: var(--text); }
+.motion-settings .list-row > svg { flex: none; color: var(--muted); }
+.motion-settings .list-row p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.motion-options { display: grid; gap: 16px; padding: 4px 20px 18px; }
+.motion-options > label, .motion-option-speed { display: flex; align-items: center; justify-content: space-between; gap: 20px; font-size: 13px; color: var(--text); }
+.motion-options small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.motion-options select { max-width: 150px; }
+.motion-options input[type=checkbox] { width: 16px; height: 16px; flex: none; }
+.motion-system-note { margin: 0; padding: 0 20px 18px; font-size: 12px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) {
+  :root * , :root *::before, :root *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

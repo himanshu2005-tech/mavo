@@ -9,6 +9,13 @@ it('offers every catalog agent with a plain kind, timing and a ready chat reques
     expect(CATEGORIES[agent.category], agent.name).toBeTruthy();
     expect(agent.prompt.startsWith(`Make an agent called "${agent.name}".`)).toBe(true);
     expect(agent.when).toBeTruthy();
+    expect(agent.requirements, agent.name).toBeTruthy();
+    expect(agent.blueprint.stages).toHaveLength(3);
+    expect(agent.prompt).toContain(agent.requirements);
+    expect(agent.prompt).toContain('Verification:');
+    expect(agent.prompt).toContain('Recovery:');
+    expect(agent.prompt).toContain('suggested access is not authorization');
+    expect(agent.prompt.length, agent.name).toBeLessThanOrEqual(8000);
   }
   const meals = LIBRARY.find(a => a.name === 'Meal Reminders')!;
   expect(meals.when).toBe('Daily at 09:00, 13:00, 19:45');

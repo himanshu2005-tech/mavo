@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useAppStore } from "../store/app";
 import type { ConnectorStatus, GitHubAuthStatus } from "../types";
 import { connectorLabels } from "./ConnectorPermissions";
+import { plainAccess } from "../lib/plainAccess";
 
 const openGitHubUrl = (url: string) => invoke<void>("open_github_url", { url });
 
@@ -104,7 +105,7 @@ export function GitHubSignIn({ provider, onChanged, openUrl = openGitHubUrl }: {
     {provider.connected && <details className="mt-4 text-xs" aria-label="GitHub access details">
       <summary className="cursor-pointer text-zinc-300">{provider.connected ? "What Mavo can access" : "What you’re connecting"}</summary>
       <ul className="mt-3 space-y-2 leading-5 text-zinc-400">
-        {provider.connected ? provider.capabilities.map(cap => <li key={cap}>{connectorLabels[cap] ?? cap}</li>) : <>
+        {provider.connected ? provider.capabilities.map(cap => <li key={cap}>{connectorLabels[cap] ?? plainAccess(cap)}</li>) : <>
           <li>Read selected repository metadata, issues, pull requests and CI status.</li>
           <li>Create issues and comments only when GitHub access and your Actions settings allow.</li>
           <li>No code editing, merging, workflow execution or repository deletion.</li>

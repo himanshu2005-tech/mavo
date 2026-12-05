@@ -11,6 +11,7 @@ export function typedQuestion(text: string): string {
 const PLAIN: [RegExp, string][] = [
   [/^No source evidence matched an authorized source read in this assignment\.?$/, "It could not find the answer on the pages it read."],
   [/^Connected sources are unavailable or stale; no current report could be verified\.?$/, "It could not read its sources this time."],
+  [/^The model returned an invalid work checkpoint/, "Its AI's answer could not be read, so nothing was done. It tries again on its own."],
 ];
 export function plainError(text: string): string {
   const found = PLAIN.find(([pattern]) => pattern.test(text.trim()));

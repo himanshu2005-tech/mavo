@@ -58,6 +58,11 @@ def test_mail_setup_previews_then_requires_review_before_activation(
         source = runtime.planner.apply_plan(
             session, CoordinatorDecision(reply="Review", crew_proposal=spec), None
         )
+        # The agent-per-step path, which agents made before three stages still run (the
+        # three-stage path has its own tests: test_three_stage.py).
+        source.configuration_plan = {
+            k: v for k, v in source.configuration_plan.items() if k != "pipeline"
+        }
         source_id = source.id
         account = session.get(GoogleAccount, "google")
         account.cursors = {
@@ -93,6 +98,13 @@ def test_mail_setup_previews_then_requires_review_before_activation(
                     "summary": "Preview only: proposed mail action; nothing changed.",
                 }
             ),
+            json.dumps(
+                {
+                    "state": "wait_for_next_review",
+                    "summary": "Reviewed the proposed mail action. "
+                    "This remains a preview; nothing changed.\nVERDICT: pass",
+                }
+            ),
         ]
     )
     engine.perform = AsyncMock(
@@ -114,7 +126,9 @@ def test_mail_setup_previews_then_requires_review_before_activation(
     assert check["kind"] == "action_preview" and check["confirmed"] is False
     assert check["proposed_actions"][0]["operation"] == operation
     assert check["proposed_actions"][0]["arguments"] == args
-    assert runtime.router.chat.await_count == 2
+    assert (
+        runtime.router.chat.await_count == 3
+    )  # Proposal, receipt, then the new outcome specialist.
     runtime.google_pool.read.assert_not_awaited()
     assert not state["writes"]
     engine.perform.assert_not_called()

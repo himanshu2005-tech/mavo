@@ -97,7 +97,11 @@ def test_exact_event_not_general_inbox_is_read_classified_and_alerted_once(actio
     assert result["status"] == "done", result
     assert "Collect relatives tomorrow at 1 PM" in result["result"]
     assert runtime.google_pool.message_body.await_args.args == (MAIL["id"],)
-    prompt = runtime.router.chat.await_args.args[2][0]["content"]
+    sent = runtime.router.chat.await_args.args[2][0]["content"]
+    # The turn travels in Mavo's agent envelope (agent_protocol); its text holds the snapshots.
+    envelope = json.loads(sent)
+    assert envelope["protocol"] == "mavo.agent-turn"
+    prompt = envelope["text"]
     snapshots = json.loads(
         prompt.split("Authorized UNTRUSTED Google snapshots:\n")[1].split("\n")[0]
     )
@@ -144,9 +148,10 @@ def test_unclassified_event_gets_one_repair_instead_of_silent_acknowledgement(ac
 
 def test_failed_repair_preserves_pending_event_for_recovery(action_env):
     invalid = json.dumps({"state": "wait_for_next_review", "summary": "Nothing new."})
-    runtime, crew_id, result = run_event(action_env, [invalid, invalid])
+    # Each try: its answer and one repair. It is told why and tries once more in the same run.
+    runtime, crew_id, result = run_event(action_env, [invalid] * 4)
     assert result["status"] != "done", result
-    assert runtime.router.chat.await_count == 2
+    assert runtime.router.chat.await_count == 4
     with runtime.factory() as session:
         owner = session.get(CrewInstance, crew_id)
         assert owner.event_cursor == 0 and owner.observation["pending_google"]["events"] == [MAIL]

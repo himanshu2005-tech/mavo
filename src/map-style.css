@@ -1,0 +1,100 @@
+/* The map, styled last (after the Swiss look). A faint grid like squared paper; agent cards
+   set square with their state as an edge; lines coloured by kind (model, reads, does, waiting on
+   access) and a key that shows the same colours; tools and key as one tidy bar each. */
+:root .home[data-view=map] {
+  --map-route: rgb(var(--ink-rgb) / .7);
+  --map-read: #2f80ed;
+  --map-act: var(--swiss-red, #f0362b);
+  --map-wait: rgb(var(--ink-rgb) / .38);
+  --map-grid: color-mix(in srgb, var(--text) 4.5%, transparent);
+  --map-grid-strong: color-mix(in srgb, var(--text) 7.5%, transparent);
+  --map-ok: #1fa971;
+  --map-busy: #2f80ed;
+  --map-needs: #e8a23a;
+}
+
+/* Squared paper: a fine grid, every fifth line a little darker. */
+:root .home[data-view=map] .graph-canvas {
+  background:
+    linear-gradient(var(--map-grid-strong) 1px, transparent 1px) 0 0 / 120px 120px,
+    linear-gradient(90deg, var(--map-grid-strong) 1px, transparent 1px) 0 0 / 120px 120px,
+    linear-gradient(var(--map-grid) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, var(--map-grid) 1px, transparent 1px) 0 0 / 24px 24px,
+    var(--background);
+}
+
+/* Lines by kind. Stopped agents' lines go grey; a picked agent's lines go solid. */
+:root .home[data-view=map] .graph-canvas .wire-connection { stroke-linecap: round; transition: opacity .2s ease, stroke-width .2s ease; }
+:root .home[data-view=map] .graph-canvas .wire-connection.wire-route { stroke: var(--map-route) !important; stroke-width: 1.8 !important; opacity: .55; }
+:root .home[data-view=map] .graph-canvas .wire-connection.wire-read { stroke: var(--map-read) !important; stroke-width: 1.3 !important; opacity: .42; }
+:root .home[data-view=map] .graph-canvas .wire-connection.wire-act { stroke: var(--map-act) !important; stroke-width: 1.3 !important; stroke-dasharray: 6 4; opacity: .5; }
+:root .home[data-view=map] .graph-canvas .wire-connection[data-state=stopped] { stroke: var(--map-wait) !important; opacity: .45; }
+:root .home[data-view=map] .graph-canvas[data-focus=true] .wire-connection { opacity: .1; }
+:root .home[data-view=map] .graph-canvas[data-focus=true] .wire-connection[data-on=true],
+:root .home[data-view=map] .graph-canvas .wire-connection[data-flow] { opacity: 1; stroke-width: 2 !important; }
+:root .home[data-view=map] .graph-canvas .wire-spoke { stroke: rgb(var(--ink-rgb) / .22) !important; stroke-width: 1 !important; stroke-dasharray: 2 4; }
+:root .home[data-view=map] .graph-canvas .wire-talk { stroke: rgb(var(--ink-rgb) / .55) !important; stroke-width: 1.5 !important; }
+
+/* Agent cards: square, a hairline border, their state as the left edge. */
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent[data-identity] {
+  --map-state: var(--map-ok);
+  padding: 10px 14px 10px 12px; gap: 10px; border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid rgb(var(--ink-rgb) / .14) !important;
+  transition: border-color .2s ease, opacity .2s ease;
+}
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent[data-activity=working] { --map-state: var(--map-busy); }
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent[data-activity=waiting],
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent[data-state=needs] { --map-state: var(--map-needs); }
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent:is([data-state=stopped],[data-state=draft],[data-state=done]) { --map-state: var(--map-wait); }
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent[data-identity]:hover { border-top-color: rgb(var(--ink-rgb) / .35) !important; border-right-color: rgb(var(--ink-rgb) / .35) !important; border-bottom-color: rgb(var(--ink-rgb) / .35) !important; }
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-agent[aria-pressed=true] { outline: 2px solid var(--text); outline-offset: 3px; }
+:root .home[data-view=map] .graph-agent[data-state=stopped] { opacity: .8; outline: 0; }
+:root .home[data-view=map] .graph-agent b { font-size: 14px; font-weight: 650; letter-spacing: -.015em; }
+:root .home[data-view=map] .graph-agent-text span { color: var(--muted); }
+:root .home[data-view=map] .graph-canvas .graph-agent .map-dot { background: var(--map-state) !important; box-shadow: none; }
+
+/* "+ New agent": a dashed outline, so it reads as a place to add one. */
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-new { padding: 8px 14px 8px 8px; border-radius: 4px; border: 1px dashed rgb(var(--ink-rgb) / .3) !important; background: color-mix(in srgb, var(--background) 70%, transparent); color: var(--muted); }
+:root .home[data-view=map] .graph-canvas .graph-world > .graph-new:hover { border-color: var(--text) !important; color: var(--text); }
+
+/* You, in the middle. */
+:root .home[data-view=map] .graph-me-face { border-radius: 6px; outline: 1px solid rgb(var(--ink-rgb) / .2); outline-offset: 5px; }
+:root .home[data-view=map] .graph-me b { font-size: 13px; font-weight: 650; }
+
+/* "2 agents +" hangs off its card as a small tab. */
+:root .home[data-view=map] .crew-expand { padding: 3px 8px; border: 1px solid rgb(var(--ink-rgb) / .16) !important; border-radius: 3px; background: var(--surface); color: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: .01em; }
+:root .home[data-view=map] .crew-expand:hover, :root .home[data-view=map] .crew-expand[aria-expanded=true] { color: var(--text); border-color: rgb(var(--ink-rgb) / .4) !important; }
+
+/* Tools and key: one bar each, on the paper. */
+:root .home[data-view=map] .graph-tools { border-radius: 4px; padding: 4px; gap: 2px; background: var(--surface); border: 1px solid rgb(var(--ink-rgb) / .14) !important; }
+:root .home[data-view=map] .graph-tools button { border-radius: 3px; }
+:root .home[data-view=map] .graph-tools button[aria-pressed=true] { background: var(--text); color: var(--background); opacity: 1; }
+:root .home[data-view=map] .graph-legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 12px; bottom: 18px;
+  border-radius: 4px; background: var(--surface); border: 1px solid rgb(var(--ink-rgb) / .14) !important;
+  font-size: 11px; color: var(--muted);
+}
+:root .home[data-view=map] .graph-legend > span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+:root .home[data-view=map] .graph-legend .lg-link { display: inline-block; flex: none; width: 20px; height: 0; border: 0 !important; border-top: 2px solid var(--map-wait) !important; border-radius: 0 !important; background: none !important; }
+:root .home[data-view=map] .graph-legend .lg-route-link { border-top-color: var(--map-route) !important; border-top-width: 3px !important; }
+:root .home[data-view=map] .graph-legend .lg-resource-link { border-top-color: var(--map-read) !important; }
+:root .home[data-view=map] .graph-legend .lg-action-link { border-top-color: var(--map-act) !important; border-top-style: dashed !important; }
+:root .home[data-view=map] .graph-legend .lg-pending-link { border-top-style: dotted !important; }
+:root .home[data-view=map] .graph-legend .lg-clock { display: inline-block; flex: none; border-radius: 50% !important; }
+
+/* Connections panel: square like the rest. */
+:root .home[data-view=map] .graph-connections { border-radius: 4px; border: 1px solid rgb(var(--ink-rgb) / .12) !important; }
+:root .home[data-view=map] .graph-canvas .graph-connections .connection-group .connection-row { border-radius: 3px; }
+:root .home[data-view=map] .graph-canvas .graph-connections .connection-row :is(.map-icon,.graph-route-icon) { border-radius: 3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root .home[data-view=map] .graph-canvas .wire-connection, :root .home[data-view=map] .graph-canvas .graph-world > .graph-agent { transition: none; }
+}
+:root .home[data-view=map] .graph-legend .lg-stopped-link { border-top-style: dashed !important; opacity: .7; }
+
+/* Agents are plain shapes now (LivingIdentity), with their own turning ring while working: the
+   old activity ring drew a dark filled diamond over them. */
+:root .home[data-view=map] .graph-agent .agent-state-ring { display: none !important; }
+:root .home[data-view=map] .graph-canvas .graph-agent .map-face { background: none !important; }
+:root .home[data-view=map] .graph-canvas .graph-agent .map-face .living-identity { color: var(--text); }

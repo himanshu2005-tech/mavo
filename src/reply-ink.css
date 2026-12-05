@@ -1,0 +1,23 @@
+/* Loading remains readable: text breathes, while the bright caret never disappears. */
+.reply-ink { --reply-color: #fff; color: var(--reply-color); }
+:root[data-theme=light] .reply-ink { --reply-color: #1d1d1f; }
+.reply-ink .reply-words { color: var(--reply-color); opacity: 1; }
+.reply-ink .type-caret {
+  display: inline-block; width: 3px; height: 1.08em; margin-left: 4px;
+  vertical-align: -.17em; border-radius: 1px; background: var(--reply-color);
+  box-shadow: 0 0 6px rgb(230 217 255 / .24); opacity: .95; animation: none;
+}
+:root[data-motion=on] .reply-ink[data-loading=true] .reply-words {
+  animation: reply-ink-breathe 1.6s ease-in-out infinite;
+}
+:root[data-motion=on] .reply-ink[data-loading=true] .type-caret {
+  animation: reply-caret-breathe 1s ease-in-out infinite;
+}
+@keyframes reply-ink-breathe { 0%,100% { opacity: .52; } 50% { opacity: .94; } }
+@keyframes reply-caret-breathe { 0%,100% { opacity: .6; } 50% { opacity: 1; } }
+:root[data-motion=off] .reply-ink .type-caret { display: inline-block; opacity: .95; animation: none; }
+:root[data-motion=off] .reply-ink .reply-words { opacity: 1; animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .reply-ink .reply-words, .reply-ink .type-caret { animation: none !important; opacity: 1; }
+}
+@media (forced-colors: active) { .reply-ink { --reply-color: CanvasText; } .reply-ink .type-caret { background: CanvasText; box-shadow: none; } }

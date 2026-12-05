@@ -20,6 +20,16 @@ def docx(text: str) -> bytes:
     return data.getvalue()
 
 
+def test_compressed_document_xml_has_an_expansion_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(knowledge_files, "MAX_DOCUMENT_XML", 100)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", "x" * 10000)
+    path = tmp_path / "large.docx"
+    path.write_bytes(data.getvalue())
+    assert knowledge_files.extract_text(path) == ""
+
+
 def upload(client, auth, name, content):
     return client.post(
         "/api/v1/files",
@@ -69,3 +79,77 @@ def test_an_attached_file_is_read_by_the_model_within_a_chat_message(tmp_path, m
     assert "ATTACHED FILE Cover.txt" in text and "I built Mavo" in text
     long = SimpleNamespace(message="x" * 7990, attachments=[item["id"]])
     assert len(with_attachments(long, [item])) <= 8000
+
+
+def test_a_saved_file_can_say_what_it_is_and_agents_see_it(tmp_path):
+    """ "This is my résumé": a note on a file, kept across a newer version, shown to agents."""
+    from mavo import knowledge_files
+
+    item = knowledge_files.add(tmp_path, "CV_final_v3.pdf", b"%PDF-1.4 cv")
+    knowledge_files.describe(tmp_path, item["id"], "  My résumé for   software roles ")
+    assert knowledge_files.listing(tmp_path)[-1]["about"] == "My résumé for software roles"
+    assert "CV_final_v3.pdf: My résumé for software roles" in knowledge_files.files_block(tmp_path)
+    newer = knowledge_files.add(tmp_path, "CV_final_v3.pdf", b"%PDF-1.4 cv v4")
+    assert newer["about"] == "My résumé for software roles"  # a newer version keeps its note
+    knowledge_files.describe(tmp_path, newer["id"], "")
+    assert "about" not in knowledge_files.listing(tmp_path)[-1]
+
+
+def a_pdf() -> bytes:
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument.new()
+    document.new_page(200, 300)
+    data = io.BytesIO()
+    document.save(data)
+    return data.getvalue()
+
+
+def test_each_file_card_shows_what_is_inside(client, auth):
+    """A PDF shows its first page, an image itself, a table its rows, a Word file its words;
+    a page is drawn once and goes when the file does."""
+    pdf = upload(client, auth, "Resume.pdf", a_pdf()).json()
+    page = client.get(f"/api/v1/files/{pdf['id']}/preview", headers=auth).json()
+    assert page["kind"] == "image" and page["src"].startswith("data:image/png;base64,")
+    png = base64.b64decode(page["src"].split(",", 1)[1])
+    assert (
+        png.startswith(b"\x89PNG")
+        and int.from_bytes(png[16:20], "big") == knowledge_files.PREVIEW_WIDTH
+    )
+    again = client.get(f"/api/v1/files/{pdf['id']}/preview", headers=auth).json()
+    assert again == page
+
+    table = upload(client, auth, "marks.csv", b"subject,mark\nmaths,90\nphysics,85\n").json()
+    shown = client.get(f"/api/v1/files/{table['id']}/preview", headers=auth).json()
+    assert shown == {"kind": "text", "text": "subject,mark\nmaths,90\nphysics,85"}
+
+    word = upload(client, auth, "letter.docx", docx("Dear team")).json()
+    assert client.get(f"/api/v1/files/{word['id']}/preview", headers=auth).json() == {
+        "kind": "text",
+        "text": "Dear team",
+    }
+
+    broken = upload(client, auth, "broken.pdf", b"%PDF-not really").json()
+    assert client.get(f"/api/v1/files/{broken['id']}/preview", headers=auth).json() == {
+        "kind": "none"
+    }
+
+    assert client.delete(f"/api/v1/files/{pdf['id']}", headers=auth).status_code == 204
+    assert client.get(f"/api/v1/files/{pdf['id']}/preview", headers=auth).status_code == 404
+
+
+def test_every_agent_that_can_email_is_told_which_files_it_may_attach(tmp_path, monkeypatch):
+    """An agent replying from the inbox ("send them my assignment") sees the saved files by
+    name and what they are, and is told to put them in "attachments"; one that cannot email is
+    not handed the list."""
+    from mavo import desk
+
+    monkeypatch.setattr(knowledge_files, "ACTIVE", tmp_path)
+    item = knowledge_files.add(tmp_path, "Assignment-3.pdf", b"%PDF-1.4 fake")
+    knowledge_files.describe(tmp_path, item["id"], "My DBMS assignment")
+    tools = desk.tool_list(["gmail.send"], calendar=False)
+    assert '"attachments"' in tools
+    assert "Assignment-3.pdf (My DBMS assignment)" in tools
+    assert "Assignment-3.pdf" not in desk.tool_list(["calendar.create"], calendar=False)
+    shared = knowledge_files.files_block(tmp_path)
+    assert '"attachments"' in shared and "Assignment-3.pdf: My DBMS assignment" in shared

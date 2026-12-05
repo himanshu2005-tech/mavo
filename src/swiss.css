@@ -1,0 +1,252 @@
+/* ───────────────────────────── Swiss ─────────────────────────────
+   The International Typographic Style, as on mavo's website: one grotesque family set flush
+   left, bold headings with tight tracking, thin rules as structure, square corners, flat
+   surfaces, and one strong red for what is current, on, or focused. Loaded last; every rule
+   applies only while Swiss is the chosen style (ThemeProvider sets data-style), so Calm is one
+   click away in Settings. Light and dark share the same structure and the same red. */
+
+/* ── Tokens ─────────────────────────────────────────────────────────────── */
+:root[data-style=swiss], :root[data-style=swiss][data-theme=dark] {
+  --swiss-red: #f0362b;
+  --swiss-ink: #f2f2f2;
+  --swiss-paper: #0e0e0e;
+  --background: #0e0e0e;
+  --surface: #151515;
+  --raised: #1c1c1c;
+  --sidebar: #0e0e0e;
+  --text: #f2f2f2;
+  --muted: #a8a8a8;
+  --faint: #7d7d7d;
+  --ink-rgb: 242 242 242;
+  --border: rgb(242 242 242 / .16);
+  --fill: rgb(242 242 242 / .06);
+  --fill-hover: rgb(242 242 242 / .1);
+  --accent: var(--swiss-red);
+  --c-blue: var(--swiss-red);
+  --c-violet: var(--swiss-red);
+  --brand-purple: var(--swiss-red);
+  --accent-solid: #f2f2f2;
+  --on-accent: #0e0e0e;
+  --mark-ink: #f2f2f2;
+  --glass-panel: #151515;
+  --glass-chrome: #0e0e0e;
+  --glass-float: #1c1c1c;
+  --glass-input: #151515;
+  --glass-selected: rgb(240 54 43 / .12);
+  --glass-ambient: none;
+}
+:root[data-style=swiss][data-theme=light] {
+  --swiss-red: #e2231a;
+  --swiss-ink: #111111;
+  --swiss-paper: #ffffff;
+  --background: #ffffff;
+  --surface: #ffffff;
+  --raised: #f4f4f4;
+  --sidebar: #ffffff;
+  --text: #111111;
+  --muted: #555555;
+  --faint: #7a7a7a;
+  --ink-rgb: 17 17 17;
+  --border: rgb(17 17 17 / .16);
+  --fill: rgb(17 17 17 / .045);
+  --fill-hover: rgb(17 17 17 / .08);
+  --accent-solid: #111111;
+  --on-accent: #ffffff;
+  --mark-ink: #111111;
+  --glass-panel: #ffffff;
+  --glass-chrome: #ffffff;
+  --glass-float: #ffffff;
+  --glass-input: #ffffff;
+  --glass-selected: rgb(226 35 26 / .08);
+}
+:root[data-style=swiss] {
+  --swiss-sans: "Helvetica Neue", Helvetica, "Arial Nova", Arial, "Nimbus Sans", sans-serif;
+  --swiss-rule: 1px solid var(--swiss-ink);
+  --shadow-card: none;
+  --shadow-pop: 0 0 0 1px var(--swiss-ink), 0 16px 40px -24px rgb(0 0 0 / .45);
+  --glass-shadow: none;
+  --radius-control: 2px;
+  --radius-card: 2px;
+  --lg-panel-radius: 2px;
+  --lg-glass-blur: 0px;
+  --as-hair: var(--border);
+  --as-wash: var(--fill);
+  --as-lift: var(--fill-hover);
+  --as-raised: var(--raised);
+}
+
+/* ── Type: one grotesque, flush left ────────────────────────────────────── */
+:root[data-style=swiss] body,
+:root[data-style=swiss] :is(button, input, select, textarea, .mavo-word text) { font-family: var(--swiss-sans) !important; }
+:root[data-style=swiss] :is(h1, h2, h3) { font-family: var(--swiss-sans) !important; font-weight: 700 !important; letter-spacing: -.03em !important; }
+:root[data-style=swiss] .page-header h1 { font-size: 40px !important; line-height: 1 !important; letter-spacing: -.045em !important; }
+:root[data-style=swiss] :is(.hero-eyebrow, .rooms-label, .rooms-heading > span, .eyebrow) { font-family: var(--swiss-sans); font-size: 12px !important; font-weight: 700 !important; letter-spacing: .01em !important; text-transform: none !important; color: var(--text) !important; }
+:root[data-style=swiss] .hero-numeral { color: var(--swiss-red) !important; font-weight: 700 !important; letter-spacing: -.05em !important; }
+
+/* ── Square corners; circles stay circles ───────────────────────────────── */
+:root[data-style=swiss] *:not([class*=dot]):not([class*=orb]):not([class*=avatar]):not([class*=face]):not([class*=bot]):not([class*=switch]):not([class*=switch] *):not([class*=toggle]):not([class*=spin]):not([class*=loader]):not([class*=pulse]):not([class*=radio]):not([class*=hear]):not([class*=thumb]):not([class*=knob]):not(input[type=radio]):not(input[type=checkbox]):not(svg):not(svg *) {
+  border-radius: 2px !important;
+}
+
+/* ── Flat: no glass, no glow, rules instead of shadows ──────────────────── */
+:root[data-style=swiss] :is(.workspace-sheet, .glass, [class*=lg-], .dialog, .menu, .sheet, .toast-shell, .drawer) { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+:root[data-style=swiss] :is(.surface, .list-card, .group-card, .tile, .crew-card) { box-shadow: none !important; border: 1px solid var(--border) !important; background: var(--surface) !important; }
+:root[data-style=swiss] :is(.dialog, .menu, .sheet, .drawer, .toast-shell) { box-shadow: var(--shadow-pop) !important; }
+:root[data-style=swiss] .workspace-sheet { box-shadow: none !important; border: 1px solid var(--border); }
+
+/* ── Navigation: the current place is marked in red, like an index ──────── */
+:root[data-style=swiss] :is(.rooms-rail, .workspace-nav) { background: var(--sidebar) !important; border-right: var(--swiss-rule) !important; }
+:root[data-style=swiss] .side-item, :root[data-style=swiss] .workspace-nav .side-item { font-weight: 500; color: var(--muted); }
+:root[data-style=swiss] :is(.side-item, .workspace-nav .side-item)[aria-current=page],
+:root[data-style=swiss] .room-active {
+  background: transparent !important; box-shadow: inset 3px 0 0 var(--swiss-red) !important; color: var(--text) !important; font-weight: 700 !important;
+}
+:root[data-style=swiss] .side-item[aria-current=page] .nav-tile { background: transparent !important; color: var(--swiss-red) !important; }
+:root[data-style=swiss] :is(.icon-tile, .surface .crew-icon, .side-item .nav-tile) { background: transparent !important; color: var(--text) !important; }
+:root[data-style=swiss] .room-count { background: var(--swiss-red) !important; color: #fff !important; }
+:root[data-style=swiss] .home-bar { border-bottom: var(--swiss-rule) !important; background: var(--background) !important; }
+
+/* ── Controls: plain rectangles; red only where it means "on" or "go" ───── */
+:root[data-style=swiss] .btn-primary { background: var(--swiss-red) !important; color: #fff !important; font-weight: 700 !important; }
+:root[data-style=swiss] .btn-primary:hover:not(:disabled) { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; filter: none !important; }
+:root[data-style=swiss] .btn-secondary { background: transparent !important; color: var(--text) !important; box-shadow: inset 0 0 0 1px var(--swiss-ink) !important; font-weight: 700; }
+:root[data-style=swiss] .btn-secondary:hover:not(:disabled) { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; }
+:root[data-style=swiss] .btn-quiet { font-weight: 600; }
+:root[data-style=swiss] :is(.segmented, .view-switch) { background: transparent !important; padding: 0 !important; gap: 0 !important; box-shadow: inset 0 0 0 1px var(--swiss-ink); }
+:root[data-style=swiss] :is(.segmented, .view-switch) button { border-radius: 0 !important; font-weight: 700 !important; color: var(--muted); }
+:root[data-style=swiss] :is(.segmented, .view-switch) button + button { box-shadow: inset 1px 0 0 var(--swiss-ink); }
+:root[data-style=swiss] .segmented button:is([aria-pressed=true], [aria-selected=true]),
+:root[data-style=swiss] .view-switch button[aria-selected=true] { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; box-shadow: none !important; }
+:root[data-style=swiss] .view-pill { display: none !important; }
+:root[data-style=swiss] :is(.form-control, .field, .home-search) { background: var(--surface) !important; box-shadow: inset 0 0 0 1px var(--border) !important; }
+:root[data-style=swiss] :is(.form-control, .field):focus { box-shadow: inset 0 0 0 2px var(--swiss-red) !important; }
+:root[data-style=swiss] .refined-workspace .composer { border-color: var(--swiss-ink) !important; background: var(--surface) !important; }
+:root[data-style=swiss] .refined-workspace .composer:focus-within { border-color: var(--swiss-red) !important; }
+:root[data-style=swiss] :is(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--swiss-red) !important; outline-offset: 2px; }
+:root[data-style=swiss] ::selection { background: var(--swiss-red); color: #fff; }
+
+:root[data-style=swiss] .resource-switch[aria-checked=true] { background: var(--swiss-red) !important; }
+
+/* ── Lists read as a ruled table ────────────────────────────────────────── */
+:root[data-style=swiss] .list-card > .list-row + .list-row { border-top: 1px solid var(--border); }
+
+/* ── The Mavo symbol's Core block is the red ────────────────────────────── */
+:root[data-style=swiss] .mavo-symbol-core { fill: var(--swiss-red) !important; }
+:root[data-style=swiss] .mavo-symbol-m, :root[data-style=swiss] .mavo-avo { fill: var(--text) !important; }
+
+/* ── The desktop alert: a small Swiss card ─────────────────────────────────
+   A black rule on top, the agent's name bold with a red square, the time in small figures, the
+   report on paper, and a ruled foot with one clear "Done". It sits in a 400px window, so a
+   report's table is read as stacked rows, each cell under its column's name, instead of a grid
+   squeezed to two visible columns. */
+:root[data-style=swiss] .toast-shell { background: transparent !important; box-shadow: none !important; }
+:root[data-style=swiss] .toast {
+  background: var(--swiss-paper) !important; color: var(--text) !important;
+  border: 1px solid var(--swiss-ink) !important; border-top: 6px solid var(--swiss-ink) !important;
+  box-shadow: 0 18px 40px -22px rgb(0 0 0 / .55) !important;
+}
+:root[data-style=swiss] .toast[data-needs=you] { border-top-color: var(--swiss-red) !important; border-left: 4px solid var(--swiss-red) !important; }
+:root[data-style=swiss] .toast-head { padding-bottom: 10px !important; border-bottom: 1px solid var(--swiss-ink) !important; align-items: center; }
+:root[data-style=swiss] .toast-dot { width: 10px !important; height: 10px !important; background: var(--swiss-red) !important; box-shadow: none !important; }
+:root[data-style=swiss] .toast-dot { border-radius: 0 !important; }
+:root[data-style=swiss] .toast-name { font-size: 17px !important; font-weight: 700 !important; letter-spacing: -.025em !important; color: var(--text) !important; }
+:root[data-style=swiss] .toast-time { font-size: 12px !important; font-weight: 700 !important; color: var(--muted) !important; font-variant-numeric: tabular-nums; }
+:root[data-style=swiss] :is(.toast-x, .toast-resize) { color: var(--text) !important; background: transparent !important; }
+:root[data-style=swiss] :is(.toast-x, .toast-resize):hover { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; }
+:root[data-style=swiss] .toast-body { background: transparent !important; }
+:root[data-style=swiss] .toast .report { font-size: 14px; line-height: 1.5; color: var(--text); }
+:root[data-style=swiss] .toast .report :is(.report-h, h4) { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 13px !important; font-weight: 700 !important; letter-spacing: 0 !important; color: var(--swiss-red) !important; }
+:root[data-style=swiss] .toast .report-lead { font-size: 15px; font-weight: 600; }
+:root[data-style=swiss] .toast .report-link { color: var(--text) !important; font-weight: 700; text-decoration: underline; text-decoration-color: var(--swiss-red); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+:root[data-style=swiss] .toast .report-link:hover { color: var(--swiss-red) !important; }
+
+/* Tables in the alert: one stacked block per row, each value under its column's name. */
+:root[data-style=swiss] .toast .report-table { overflow: visible !important; border: 0 !important; background: transparent !important; }
+:root[data-style=swiss] .toast .report-table :is(table, tbody, tr, td) { display: block; width: 100%; }
+:root[data-style=swiss] .toast .report-table thead { display: none; }
+:root[data-style=swiss] .toast .report-table tr { padding: 10px 0; border-top: 1px solid var(--border); background: transparent !important; }
+:root[data-style=swiss] .toast .report-table tr:first-child { border-top: 1px solid var(--swiss-ink); }
+:root[data-style=swiss] .toast .report-table td { padding: 1px 0 !important; border: 0 !important; background: transparent !important; text-align: left !important; }
+:root[data-style=swiss] .toast .report-table td[data-label]:not([data-label=""])::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 700; color: var(--muted); }
+:root[data-style=swiss] .toast .report-table td:first-child { font-weight: 700; }
+
+/* The foot: a rule, quiet outlined chips, and one solid "Done". */
+:root[data-style=swiss] .toast-foot { padding-top: 12px !important; border-top: 1px solid var(--swiss-ink) !important; background: transparent !important; }
+:root[data-style=swiss] .toast-chip { background: transparent !important; color: var(--text) !important; box-shadow: inset 0 0 0 1px var(--swiss-ink) !important; font-weight: 700 !important; }
+:root[data-style=swiss] .toast-chip:hover:not(:disabled) { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; }
+:root[data-style=swiss] .toast-done { background: var(--swiss-red) !important; color: #fff !important; font-weight: 700 !important; box-shadow: none !important; }
+:root[data-style=swiss] .toast-done:hover:not(:disabled) { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; }
+:root[data-style=swiss] .pill { border-radius: 2px !important; border: 1px solid var(--swiss-ink) !important; background: var(--swiss-paper) !important; box-shadow: 0 10px 24px -16px rgb(0 0 0 / .5) !important; }
+:root[data-style=swiss] .pill-text b { font-weight: 700; color: var(--text); }
+
+/* ── The desktop alert without hairlines ───────────────────────────────────
+   No thin rules anywhere in the card: the header, sections, rows and foot are told apart by
+   space and soft tinted blocks instead. */
+:root[data-style=swiss] .toast { border: 0 !important; border-top: 0 !important; box-shadow: 0 0 0 1px var(--border), 0 22px 48px -24px rgb(0 0 0 / .55) !important; }
+:root[data-style=swiss] .toast-head { border-bottom: 0 !important; padding-bottom: 4px !important; }
+:root[data-style=swiss] .toast-foot { border-top: 0 !important; padding-top: 10px !important; }
+:root[data-style=swiss] .toast .report :is(.report-h, h4) { border-top: 0 !important; padding-top: 0 !important; margin-top: 16px; }
+:root[data-style=swiss] .toast .report-table tr,
+:root[data-style=swiss] .toast .report-table tr:first-child {
+  margin-top: 8px; padding: 10px 12px; border: 0 !important; background: var(--fill) !important; border-left: 3px solid var(--swiss-red) !important;
+}
+:root[data-style=swiss] .toast .report-table tr:nth-child(even) { border-left-color: var(--swiss-ink) !important; }
+:root[data-style=swiss] .toast-chip { box-shadow: none !important; background: var(--fill) !important; }
+:root[data-style=swiss] .toast-chip:hover:not(:disabled) { background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; }
+
+/* ── Chat ─────────────────────────────────────────────────────────────────
+   Mature and quiet: no wallpaper behind the conversation, a flush-left greeting with a red
+   square, suggestions as a ruled index, your messages as a plain block with an ink rule, Mavo's
+   replies as set text, and a square composer that turns red only while you type. */
+:root[data-style=swiss] .glass-backdrop { display: none !important; }
+:root[data-style=swiss] .chat-stage { background: var(--background) !important; }
+
+:root[data-style=swiss] .chat-welcome { text-align: left !important; }
+:root[data-style=swiss] .chat-welcome h2 { position: relative; padding-left: 22px; font-size: clamp(26px, 2.4vw, 34px) !important; font-weight: 700 !important; letter-spacing: -.035em !important; line-height: 1.1; color: var(--text); }
+:root[data-style=swiss] .chat-welcome h2::before { content: ""; position: absolute; left: 0; top: .32em; width: 10px; height: 10px; background: var(--swiss-red); }
+:root[data-style=swiss] .chat-welcome p { margin-top: 8px; padding-left: 22px; font-size: 14px !important; color: var(--muted) !important; }
+:root[data-style=swiss] .chat-welcome-mark { display: none !important; }
+
+:root[data-style=swiss] .chat-starters { counter-reset: starter; border-top: 1px solid var(--swiss-ink); }
+:root[data-style=swiss] .chat-starter { counter-increment: starter; display: grid !important; grid-template-columns: 28px 1fr auto; align-items: center; gap: 0;
+  min-height: 46px !important; padding: 0 4px !important; border-radius: 0 !important; background: none !important; box-shadow: none !important;
+  border-bottom: 1px solid var(--border) !important; border-top: 0 !important; font-size: 14px; color: var(--text); text-align: left; transition: padding .2s var(--fx-ease, ease), color .2s; }
+:root[data-style=swiss] .chat-starter::before { content: counter(starter, decimal-leading-zero); font-size: 11px; font-weight: 700; color: var(--faint); font-variant-numeric: tabular-nums; }
+:root[data-style=swiss] .chat-starter > svg:first-child { display: none; }
+:root[data-style=swiss] .chat-starter > svg:last-child { color: var(--faint); }
+:root[data-style=swiss] .chat-starter:is(:hover, :focus-visible) { padding-left: 10px !important; background: none !important; }
+:root[data-style=swiss] .chat-starter:is(:hover, :focus-visible)::before, :root[data-style=swiss] .chat-starter:is(:hover, :focus-visible) > svg:last-child { color: var(--swiss-red); }
+
+:root[data-style=swiss] .message-user { border-radius: 0 !important; border: 0 !important; box-shadow: none !important; background: var(--fill) !important;
+  border-right: 3px solid var(--swiss-ink) !important; padding: 9px 14px !important; color: var(--text) !important; }
+:root[data-style=swiss] .message-assistant, :root[data-style=swiss] .chat-message { background: none !important; box-shadow: none !important; border: 0 !important; }
+:root[data-style=swiss] .message-assistant { font-size: 14.5px; line-height: 1.7; }
+
+:root[data-style=swiss] .chat-composer .composer, :root[data-style=swiss] .composer { border-radius: 0 !important; background: var(--surface) !important;
+  border: 1px solid var(--swiss-ink) !important; box-shadow: none !important; transition: border-color .2s, box-shadow .2s; }
+:root[data-style=swiss] .chat-composer .composer:focus-within, :root[data-style=swiss] .composer:focus-within { border-color: var(--swiss-red) !important; box-shadow: inset 0 -2px 0 var(--swiss-red) !important; }
+:root[data-style=swiss] .composer-send { border-radius: 0 !important; box-shadow: none !important; background: var(--swiss-ink) !important; color: var(--swiss-paper) !important; }
+:root[data-style=swiss] .composer-send:enabled:hover { background: var(--swiss-red) !important; color: #fff !important; }
+:root[data-style=swiss] .composer-guidance, :root[data-style=swiss] .composer-keyboard-hint { font-size: 11.5px; color: var(--faint); letter-spacing: .01em; }
+:root[data-style=swiss] :is(.attach-chips, .mention-chips) > * { border-radius: 0 !important; }
+
+:root[data-style=swiss] .thinking-dots i { background: var(--swiss-red) !important; border-radius: 0 !important; }
+:root[data-style=swiss] .chat-dock-bar { border-bottom: 1px solid var(--border) !important; background: var(--background) !important; box-shadow: none !important; }
+:root[data-style=swiss] .chat-history-pop { border-radius: 0 !important; border: 1px solid var(--swiss-ink) !important; }
+
+/* ── The chat, quieter and alive ───────────────────────────────────────────
+   No hard white rules: hairlines only. Behind the conversation, a dot grid that drifts, lights
+   up around the pointer (a touch of red at its heart) and ripples while Mavo is thinking. */
+:root[data-style=swiss] .chat-field::after { background-image: radial-gradient(circle, color-mix(in srgb, var(--swiss-red) 55%, rgb(var(--ink-rgb))) 1.1px, transparent 1.7px); }
+/* Hairlines, not white rules. */
+:root[data-style=swiss] .message-user { border-right: 0 !important; background: rgb(var(--ink-rgb) / .07) !important; }
+:root[data-style=swiss] .chat-composer .composer, :root[data-style=swiss] .composer { border-color: var(--border) !important; background: color-mix(in srgb, var(--surface) 88%, transparent) !important; backdrop-filter: blur(6px); }
+:root[data-style=swiss] .chat-composer .composer:focus-within, :root[data-style=swiss] .composer:focus-within { border-color: rgb(var(--ink-rgb) / .3) !important; box-shadow: inset 0 -2px 0 var(--swiss-red) !important; }
+:root[data-style=swiss] .chat-starters { border-top-color: var(--border) !important; }
+:root[data-style=swiss] .home-bar { border-bottom: 1px solid var(--border) !important; border-radius: 0 !important; }
+:root[data-style=swiss] .chat-stage, :root[data-style=swiss] .chat-dock-bar { background: transparent !important; }
+:root[data-style=swiss] :is(.rooms-rail, .workspace-nav) { border-right: 1px solid var(--border) !important; }
+:root[data-style=swiss] .chat-dock-bar { border-bottom-color: var(--border) !important; }
+:root[data-style=swiss] .mail-card { border-radius: 0 !important; border-color: var(--border) !important; border-left: 3px solid var(--swiss-red) !important; }
+:root[data-style=swiss] .mail-icon { border-radius: 0 !important; }
+:root[data-style=swiss] .mail-state { border-radius: 0 !important; }

@@ -486,13 +486,37 @@ async def test_a_reply_draft_joins_the_conversation_it_answers():
 
     me = SimpleNamespace(request=found)
     args = {"thread_id": "1a1d3bca5bb60108", "in_reply_to": "1a1d3bca5bb60108"}
+    # Thread, In-Reply-To and References keep it in the conversation. The original here has no
+    # Subject and the agent gave none: no subject, never a bare "Re:".
     assert await GoogleActions.reply_headers(me, args, None) == (
         "1a1d3bca5bb60108",
         "<abc@mail.gmail.com>",
         "<first@mail.gmail.com> <abc@mail.gmail.com>",
+        None,
     )
-    me.request = missing  # a thread Gmail does not know: a plain new draft, not a failure
-    assert await GoogleActions.reply_headers(me, args, None) == (None, None, None)
+    # With the original's subject, the reply carries it once: "Re: Interview slots".
+    Found.json = staticmethod(
+        lambda: {
+            "messages": [
+                {
+                    "payload": {
+                        "headers": [
+                            {"name": "Message-ID", "value": "<abc@mail.gmail.com>"},
+                            {"name": "Subject", "value": "Interview slots"},
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    assert (await GoogleActions.reply_headers(me, args, None))[3] == "Re: Interview slots"
+    # A thread Gmail does not know: refused, never sent as a new, unthreaded email to the
+    # person's contact ("Never degrade it to a new email", reply_headers).
+    me.request = missing
+    from mavo.google_actions import ActionRejected
+
+    with pytest.raises(ActionRejected, match="Nothing was sent"):
+        await GoogleActions.reply_headers(me, args, None)
 
 
 def test_a_crews_history_includes_its_task_runs(client, auth):
@@ -1351,7 +1375,10 @@ def test_a_long_read_given_to_a_step_keeps_every_item():
         {"id": f"m{i}", "subject": f"Newsletter {i}", "text": "x" * 2000} for i in range(19)
     ] + [{"id": "m19", "subject": "Interview Invitation", "text": "Offered: Mon 10:00"}]
     block = TaskRunner.inputs_block({"mail": json.dumps({"source": "gmail", "items": mails})})
-    shown = json.loads(block.split("\n", 2)[2])
+    # Handed over as untrusted data in Mavo's context envelope (agent_protocol.context_json).
+    envelope = json.loads(block)
+    assert envelope["trust"] == "untrusted_data"
+    shown = next(i["data"] for i in envelope["items"] if i["source"] == "mail")
     assert [m["id"] for m in shown["items"]] == [m["id"] for m in mails]
     assert "Interview Invitation" in block
 

@@ -75,7 +75,15 @@ def test_times_outside_hours_on_a_weekend_or_already_past_are_never_taken(
 ):
     desk = Desk(client, auth, monkeypatch, ["calendar.create", "gmail.send"])
     desk.mails = [mail(1, "Ravi <ravi@example.com>", "Late", "8 PM, Saturday, or yesterday?")]
-    saturday = at(11, days=3).replace(at(11, days=3)[:10], "2026-11-21")
+    # The next Saturday at least two days off (at() skips weekends): a fixed date became
+    # "has passed" on that very day.
+    from datetime import timedelta
+
+    from tests.test_desk import LOCAL
+
+    day = datetime.now(LOCAL).date() + timedelta(days=2)
+    day += timedelta(days=(5 - day.weekday()) % 7)
+    saturday = datetime(day.year, day.month, day.day, 11, tzinfo=LOCAL).isoformat()
     seen = {}
 
     def brain(prompt):

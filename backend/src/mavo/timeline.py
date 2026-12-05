@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from mavo.daily_triggers import rules_for
 from mavo.database import CrewInstance, CrewRun, ReminderEvent
+from mavo.reminders import from_removed_agent, plain_line
 
 MAX_EVENTS = 300
 STANDING = {
@@ -16,6 +17,13 @@ STANDING = {
     "tasks_changed": "Runs when your tasks change",
     "manual": "Runs when you ask it to",
 }
+
+
+def task_result(session, reminder) -> bool:
+    """A one-time task's result (sent from Mavo under the task's name): it lives in the chat that
+    asked for it, not in what the person's agents did."""
+    owner = session.get(CrewInstance, reminder.crew_id) if reminder.crew_id else None
+    return bool(owner and owner.hidden and reminder.crew_name.strip().lower() != "mavo")
 
 
 def _local(value):
@@ -40,7 +48,7 @@ def upcoming_events(crews, now, days):
                 hour, minute = map(int, rule.time.split(":"))
                 for offset in range(days + 1):
                     date = local_now.date() + timedelta(days=offset)
-                    if date.weekday() not in rule.weekdays:
+                    if not rule.fires_on(date):
                         continue
                     at = datetime.combine(date, datetime.min.time(), local_now.tzinfo).replace(
                         hour=hour, minute=minute
@@ -124,7 +132,7 @@ def build_timeline_api(get_session):
                 else run.created_at.isoformat(),
                 "kind": "run",
                 "crew_name": run.crew_name,
-                "title": (run.result or run.error or run.status)[:140],
+                "title": plain_line(run.result or run.error or run.status),
                 "status": run.status,
             }
             for run in session.scalars(
@@ -133,6 +141,8 @@ def build_timeline_api(get_session):
                 .order_by(CrewRun.created_at.desc())
                 .limit(20)
             )
+            # A deleted agent's runs go with it.
+            if not run.crew_id or session.get(CrewInstance, run.crew_id) is not None
         ] + [
             {
                 "at": reminder.scheduled_for.replace(tzinfo=UTC).isoformat()
@@ -140,7 +150,7 @@ def build_timeline_api(get_session):
                 else reminder.scheduled_for.isoformat(),
                 "kind": "reminder",
                 "crew_name": reminder.crew_name,
-                "title": reminder.message[:140],
+                "title": plain_line(reminder.message),
                 "status": reminder.status,
             }
             for reminder in session.scalars(
@@ -149,6 +159,7 @@ def build_timeline_api(get_session):
                 .order_by(ReminderEvent.scheduled_for.desc())
                 .limit(20)
             )
+            if not from_removed_agent(session, reminder) and not task_result(session, reminder)
         ]
         recent.sort(key=lambda item: item["at"], reverse=True)
         return {

@@ -46,7 +46,6 @@ def test_prefixed_environment_wins_over_dotenv_alias(tmp_path, monkeypatch):
 
 
 def test_public_bundle_excludes_client_secret(tmp_path, monkeypatch):
-    monkeypatch.setattr("mavo.firebase_auth.load_firebase_config", lambda: {})
     clear_google_env(monkeypatch)
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "publisher.apps.googleusercontent.com")
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "must-never-be-bundled")
@@ -81,21 +80,28 @@ def test_packaged_google_configuration_uses_public_gateway_not_local_secret(tmp_
         publisher_google_config(gateway_url="http://arbitrary.example")
 
 
-def test_release_bundle_rejects_local_coordinator_and_missing_identity(tmp_path, monkeypatch):
+def test_release_bundle_needs_no_sign_in_and_rejects_a_local_oauth_gateway(tmp_path, monkeypatch):
+    """No account: a release needs no Firebase or Core gateway. A Google OAuth gateway, when
+    one is set, must be public HTTPS."""
     clear_google_env(monkeypatch)
-    monkeypatch.setenv("GOOGLE_CLIENT_ID", "publisher.apps.googleusercontent.com")
-    monkeypatch.setattr(
-        "mavo.firebase_auth.load_firebase_config",
-        lambda: {"apiKey": "public-api-key", "projectId": "firebase-project"},
-    )
+    # Blank, not unset: an unset name is read from the developer's own .env.
+    for name in (
+        "MAVO_CORE_GATEWAY_URL",
+        "GOOGLE_CLIENT_ID",
+        "MAVO_GOOGLE_CLIENT_ID",
+        "MAVO_GITHUB_CLIENT_ID",
+        "MAVO_GITHUB_APP_SLUG",
+    ):
+        monkeypatch.setenv(name, "")
     output = tmp_path / "publisher.json"
+    write_public_config(output, release=True)
+    assert json.loads(output.read_text()) == {}
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "publisher.apps.googleusercontent.com")
     monkeypatch.setenv("MAVO_CORE_GATEWAY_URL", "http://127.0.0.1:8741")
-    with pytest.raises(ValueError, match="Release requires"):
+    output.unlink()
+    with pytest.raises(ValueError, match="public HTTPS"):
         write_public_config(output, release=True)
     assert not output.exists()
     monkeypatch.setenv("MAVO_CORE_GATEWAY_URL", "https://core.example.test")
     write_public_config(output, release=True)
     assert json.loads(output.read_text())["core_gateway_url"] == "https://core.example.test"
-    monkeypatch.setattr("mavo.firebase_auth.load_firebase_config", lambda: {})
-    with pytest.raises(ValueError, match="Release requires"):
-        write_public_config(output, release=True)

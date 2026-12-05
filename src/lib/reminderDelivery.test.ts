@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ALERT_PEEK_MS, ALERT_POLL_MS, ReminderDelivery, waitsOnYou } from './reminderDelivery';
+
+it('prioritizes typed permission alerts', () => {
+  expect(waitsOnYou({kind:'permission',task_step_id:'permission:request-id'})).toBe(true);
+  expect(waitsOnYou({kind:'crew_update',task_step_id:null})).toBe(false);
+});
 import type { Reminder } from '../types';
 
 const NOW = Date.parse('2026-11-09T14:00:00Z');
@@ -20,6 +25,12 @@ function fixture() {
 }
 
 describe('durable desktop alert consumer', () => {
+  it('delivers an authenticated watch snapshot immediately without fetching due again', async () => {
+    const {delivery, port} = fixture();
+    await delivery.check([alert('pushed')]);
+    expect(port.due).not.toHaveBeenCalled();
+    expect(port.show).toHaveBeenCalledWith(alert('pushed'));
+  });
   it('checks every second and displays a new alert once without dismissing it', async () => {
     expect(ALERT_POLL_MS).toBe(1000);
     const { delivery, port } = fixture();

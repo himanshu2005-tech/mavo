@@ -8,7 +8,7 @@ from datetime import timedelta
 from mavo.crew_templates import CREW_TEMPLATES_BY_ID
 from mavo.database import Conversation, CrewInstance, utcnow
 from tests.test_planner import planning, turn  # noqa: F401
-from tests.test_scenarios import checkpoint, decide, run_work
+from tests.test_scenarios import decide
 from tests.test_tasks import plan, scripted, step, wait
 
 REPORT = (
@@ -118,6 +118,25 @@ def sorter(runtime, reply: dict):
     return seen
 
 
+def test_scope_followup_keeps_the_original_request_in_this_agents_context(planning):
+    client, auth, runtime, _ = planning
+    crew = news_crew(client, auth, runtime)
+    seen = []
+
+    async def chat(provider, model, messages, system, credential_id=None):
+        seen.append(messages)
+        return json.dumps({"kind": "chat", "ack": "Please use Instructions to review the change."})
+
+    runtime.router.chat = chat
+    for question in ["Add the plan to my calendar", "For all future runs"]:
+        response = client.post(
+            f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": question}
+        )
+        assert response.status_code == 200
+    assert seen[-1][-1]["content"] == "For all future runs"
+    assert any(m["content"] == "Add the plan to my calendar" for m in seen[-1][:-1])
+
+
 def test_telling_a_crew_how_to_work_is_kept_confirmed_and_used_from_the_next_review(planning):
     """'show only jobs' was sent as a passing reply: followed a review or two, then lost, and
     nothing said it had been heard."""
@@ -136,20 +155,14 @@ def test_telling_a_crew_how_to_work_is_kept_confirmed_and_used_from_the_next_rev
     item = client.post(
         f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": "show only jobs"}
     ).json()
-    assert item["kind"] == "preference" and not item["pending"]
-    assert item["answer"] == "Got it, from now on I'll only show job emails. Checking again now."
+    assert item["kind"] == "update" and not item["pending"]
+    assert item["update_id"] and "once" in item["answer"]
     assert len(coordinator.calls) == calls  # nothing went to the chat assistant
     with runtime.factory() as session:
         stored = session.get(CrewInstance, crew)
-        assert [p["text"] for p in stored.configuration_plan["preferences"]] == [
-            "Show only job-related emails."
-        ]
-        assert stored.next_run_at <= utcnow().replace(tzinfo=stored.next_run_at.tzinfo)
-    # Its next review is told, as a standing rule, not as an old chat message.
-    chat = run_work(runtime, crew, checkpoint("Nothing new."))
-    prompt = chat.await_args_list[0].args[2][0]["content"]
-    assert "standing preferences" in prompt and "- Show only job-related emails." in prompt
-    # A later preference that contradicts it replaces it; one can be removed.
+        assert not stored.configuration_plan.get("preferences")
+        assert "Show only job-related emails." not in stored.responsibilities
+    # Natural refinements remain proposals until reviewed, never auto-run or auto-grant.
     sorter(
         runtime,
         {
@@ -165,12 +178,13 @@ def test_telling_a_crew_how_to_work_is_kept_confirmed_and_used_from_the_next_rev
     )
     client.post(f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": "shorter"})
     with runtime.factory() as session:
-        texts = [
-            p["text"] for p in session.get(CrewInstance, crew).configuration_plan["preferences"]
-        ]
-        assert texts == ["Show jobs and bank emails.", "Keep it short."]
-    left = client.delete(f"/api/v1/crew/{crew}/preferences/0", headers=auth).json()
-    assert [p["text"] for p in left["configuration_plan"]["preferences"]] == ["Keep it short."]
+        assert not session.get(CrewInstance, crew).configuration_plan.get("preferences")
+    latest = client.get(f"/api/v1/crew/{crew}/asks", headers=auth).json()[-1]
+    review = client.get(f"/api/v1/crew/{crew}/updates/{latest['update_id']}", headers=auth).json()
+    assert (
+        review["status"] == "proposed" and "Keep it short." in review["suggestion"]["instructions"]
+    )
+    assert len(coordinator.calls) == calls
     assert client.delete(f"/api/v1/crew/{crew}/preferences/5", headers=auth).status_code == 404
 
 
@@ -338,6 +352,40 @@ def test_run_now_runs_and_a_chat_reply_claims_nothing(planning):
     assert "never says it did" in SORT and "is a PREFERENCE" in SORT
 
 
+def test_targeted_run_keeps_the_original_question_with_a_stable_correlation_id(planning):
+    client, auth, runtime, _coordinator = planning
+    crew = news_crew(client, auth, runtime, name="Targeted Source Watch")
+    from mavo.crew_composition import set_composition
+    from tests.test_crew_v2 import composition, spec
+
+    with runtime.factory() as session:
+        set_composition(session, session.get(CrewInstance, crew), composition(spec("reader")))
+        session.commit()
+    sorter(runtime, {"kind": "run", "ack": "Checking the requested source."})
+    request = "Find the email from 16 November about my travel ticket"
+    response = client.post(f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": request})
+    assert response.status_code == 200, response.text
+    with runtime.factory() as session:
+        owner = session.get(CrewInstance, crew)
+        assert owner.observation["direct_requests"][-1] == {
+            "id": response.json()["id"],
+            "text": request,
+        }
+
+
+def test_legacy_targeted_request_uses_existing_reply_path_not_an_unconsumed_team_queue(planning):
+    client, auth, runtime, _ = planning
+    crew = news_crew(client, auth, runtime, name="Legacy targeted review")
+    sorter(runtime, {"kind": "run", "ack": "Checking your requested source."})
+    request = "Read the article from last week again"
+    response = client.post(f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": request})
+    assert response.status_code == 200, response.text
+    with runtime.factory() as session:
+        owner = session.get(CrewInstance, crew)
+        assert owner.observation["user_messages"][-1] == request
+        assert not owner.observation["direct_requests"]
+
+
 def test_check_now_waits_in_the_room_for_its_result_and_says_where_it_went(planning):
     """Check now ran quietly and the room showed nothing new: the request now stays in the
     conversation, and the run's result comes under it with where it was sent."""
@@ -378,3 +426,99 @@ def test_check_now_waits_in_the_room_for_its_result_and_says_where_it_went(plann
     done = client.get(f"/api/v1/crew/{crew}/asks", headers=auth).json()[-1]
     assert not done["pending"] and done["answer"] == "Start small today."
     assert done["delivered"] == ["desktop"]
+
+
+def test_a_question_that_needs_a_new_read_asks_for_it_and_allow_gives_only_that(planning):
+    """A news agent asked about mail says what it needs to read and asks; Allow gives only that
+    read (re-checked, never the model's say-so) and it answers. Never a write."""
+    client, auth, runtime, coordinator = planning
+    crew = news_crew(client, auth, runtime, name="Morning News")
+    seen = sorter(
+        runtime,
+        {
+            "kind": "access",
+            "needs": ["google:gmail:read", "google:gmail:send", "made:up"],
+            "ack": "I'd need to read your Gmail to find that. Allow it?",
+        },
+    )
+    item = client.post(
+        f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": "any mail from my professor?"}
+    ).json()
+    assert "NEEDS TO READ" in seen[-1][0] and "google:gmail:read" in seen[-1][0]
+    assert item["kind"] == "access" and item["needs"] == ["google:gmail:read"]  # no send
+    with runtime.factory() as session:
+        assert "google:gmail:read" not in session.get(CrewInstance, crew).permissions
+    # Google not connected for it: nothing changes; the room offers to connect.
+    runtime.planner.google.status = lambda: {"capabilities": []}
+    first = client.post(f"/api/v1/crew/{crew}/asks/{item['id']}/allow", headers=auth).json()
+    assert first == {"connect": ["gmail:read"]}
+    with runtime.factory() as session:
+        assert "google:gmail:read" not in session.get(CrewInstance, crew).permissions
+    runtime.planner.google.status = lambda: {"capabilities": ["gmail:read"]}
+    answered = client.post(f"/api/v1/crew/{crew}/asks/{item['id']}/allow", headers=auth).json()
+    assert answered["kind"] == "run" and answered["question"] == "any mail from my professor?"
+    with runtime.factory() as session:
+        permissions = session.get(CrewInstance, crew).permissions
+        assert "google:gmail:read" in permissions
+        assert not any(p.endswith((":send", ":write", ":modify")) for p in permissions)
+    shown = client.get(f"/api/v1/crew/{crew}/asks", headers=auth).json()
+    assert next(i for i in shown if i["id"] == item["id"])["allowed"] is True
+
+
+def test_asking_to_read_emails_also_asks_to_see_the_inbox_it_finds_them_in(planning):
+    """Live, an agent asked only for email contents; Mavo finds a message in the inbox list
+    first, so that read comes with it."""
+    client, auth, runtime, coordinator = planning
+    crew = news_crew(client, auth, runtime, name="Evening News")
+    sorter(runtime, {"kind": "access", "needs": ["google:gmail:body"], "ack": "Allow it?"})
+    item = client.post(
+        f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": "mail from my professor?"}
+    ).json()
+    assert item["needs"] == ["google:gmail:read", "google:gmail:body"]
+
+
+def test_yes_send_my_resume_answers_its_last_update_with_the_saved_files_in_view(
+    planning, tmp_path, monkeypatch
+):
+    """ "yes send my resume" was refused ("I can't send your resume"), then met with "where is
+    it?" though it was saved: the agent's chat saw neither what it last said nor the files.
+    Now it sees both, and the run it starts carries what the "yes" answers."""
+    import mavo.knowledge_files as knowledge_files
+    from mavo.crew_composition import set_composition
+    from mavo.database import ReminderEvent, utcnow
+    from tests.test_crew_v2 import composition, spec
+
+    client, auth, runtime, _ = planning
+    crew = news_crew(client, auth, runtime, name="Mail Reply Desk")
+    monkeypatch.setattr(knowledge_files, "ACTIVE", tmp_path)
+    saved = knowledge_files.add(tmp_path, "Resume-1.pdf", b"%PDF-1.4 fake")
+    knowledge_files.describe(tmp_path, saved["id"], "This is my resume")
+    update = "YugaYatra Retail asks for your updated resume. Tell me if you want me to reply."
+    with runtime.factory() as session:
+        owner = session.get(CrewInstance, crew)
+        set_composition(session, owner, composition(spec("reader")))
+        owner.permissions = [*owner.permissions, "google:gmail:send"]
+        now = utcnow()
+        session.add(
+            ReminderEvent(
+                crew_id=crew,
+                crew_name=owner.name,
+                kind="crew_update",
+                message=update,
+                scheduled_for=now,
+                local_date=now.date().isoformat(),
+                status="dismissed",
+                deduplication_key="u1",
+            )
+        )
+        session.commit()
+    seen = sorter(runtime, {"kind": "run", "ack": "On it: replying with your resume."})
+    asked = "yes send my resume"
+    response = client.post(f"/api/v1/crew/{crew}/asks", headers=auth, json={"question": asked})
+    assert response.status_code == 200, response.text
+    system, _ = seen[-1]
+    assert "AN ANSWER TO YOUR LAST UPDATE" in system
+    assert "Resume-1.pdf: This is my resume" in system
+    with runtime.factory() as session:
+        request = session.get(CrewInstance, crew).observation["direct_requests"][-1]
+    assert request["text"] == asked and request["about"] == update

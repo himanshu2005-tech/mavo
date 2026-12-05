@@ -26,6 +26,7 @@ from mavo.coordinator_contract import (
     coordinator_prompt,
     draft_refinement_hint,
     parse_decision,
+    without_invalid_team,
 )
 from mavo.core_errors import CoreHTTPError, core_error_response
 from mavo.credentials import DpapiCredentialStore
@@ -497,6 +498,13 @@ def create_gateway(settings: GatewaySettings, transport=None, verifier=None):
                             break
                         except (ValidationError, ValueError) as invalid:
                             if attempt == 2:
+                                decision = without_invalid_team(raw, invalid)
+                                if decision is not None:
+                                    logger.warning(
+                                        "Kept the decision without its invalid team reference=%s",
+                                        payload.request_id,
+                                    )
+                                    break
                                 decision = clarification_from_invalid(raw, payload.context)
                                 if decision is not None:
                                     logger.warning(
@@ -515,6 +523,11 @@ def create_gateway(settings: GatewaySettings, transport=None, verifier=None):
                                     "content": "That reply was not valid for the response "
                                     f"schema ({describe(invalid)}). Reply again with ONLY the "
                                     "corrected JSON object.\n"
+                                    # Said by Mavo's checks, not the person: a fixed design came
+                                    # back as "I've added the final email reviewer" in the chat.
+                                    "This note is from Mavo's own checks, not from the person: "
+                                    'keep "reply" written to them about their request, and '
+                                    "never mention this correction.\n"
                                     + draft_refinement_hint(payload.context),
                                 },
                             ]

@@ -1,9 +1,10 @@
+import { EmptyNote } from "../components/EmptyNote";
 import { ChevronRight, CircleAlert, LoaderCircle, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { parseTime } from "../lib/time";
 import { useAppStore } from "../store/app";
-import type { ActionRequest, CrewRun, Reminder } from "../types";
+import type { ActionRequest, CrewInstance, CrewRun, Reminder } from "../types";
 
 /** One thing that happened: an agent did something, worked, or said something. */
 export interface Happening {
@@ -21,7 +22,7 @@ const LABELS: Record<string, string> = {
   "windows.key": "Pressed a key in an app", "windows.sleep": "Put the PC to sleep", "windows.shutdown": "Shut down the PC", "windows.lock": "Locked the PC",
   "windows.volume": "Set the volume", "windows.media": "Controlled the music", "windows.speak": "Spoke aloud",
   "notes.find": "Searched notes", "notes.read": "Read a note", "notes.write": "Wrote a note", "files.list": "Looked in a folder", "files.move": "Moved a file", "files.backup": "Backed up a folder",
-  "gmail.send": "Sent an email", "gmail.draft": "Drafted an email", "gmail.archive": "Archived an email", "gmail.mark_read": "Marked an email read", "gmail.trash": "Moved an email to trash",
+  "gmail.send": "Sent an email", "gmail.draft": "Drafted an email", "gmail.archive": "Archived an email", "gmail.mark_read": "Marked an email read", "gmail.trash": "Moved an email to trash", "gmail.mark_unread": "Marked an email unread", "gmail.star": "Starred an email", "gmail.unstar": "Removed a star", "gmail.to_inbox": "Moved an email back to the inbox", "calendar.invite": "Added an event and invited them",
   "calendar.create": "Added an event", "calendar.update": "Changed an event", "calendar.delete": "Deleted an event",
   "tasks.create": "Added a task", "tasks.update": "Changed a task", "tasks.complete": "Completed a task", "tasks.delete": "Deleted a task",
   "github.create_issue": "Opened a GitHub issue", "github.comment": "Commented on GitHub", "helper.ask": "Asked a helper agent",
@@ -67,19 +68,24 @@ export function happenings(actions: ActionRequest[], runs: CrewRun[], reminders:
   return [...fromActions, ...fromRuns, ...fromReminders].sort((a, b) => parseTime(b.at).getTime() - parseTime(a.at).getTime());
 }
 
-/** What went wrong lately, one entry per agent: how many times, the latest reason, when. An
- *  agent whose latest try worked again is left out: it is fine now. */
-export function troubles(list: Happening[], now = Date.now(), days = 7) {
-  const since = now - days * 86_400_000;
-  const byAgent = new Map<string, { agentId: string | null; agent: string; count: number; reason: string; at: string; fixed: boolean }>();
-  for (const h of list) { // newest first
-    if (parseTime(h.at).getTime() < since || h.outcome === "said" || h.outcome === "waiting") continue;
-    const key = h.agentId ?? h.agent;
-    const had = byAgent.get(key);
-    if (!had) byAgent.set(key, { agentId: h.agentId, agent: h.agent, count: h.outcome === "failed" ? 1 : 0, reason: h.reason ?? "", at: h.at, fixed: h.outcome === "done" });
-    else if (h.outcome === "failed" && !had.fixed) { had.count++; if (!had.reason) had.reason = h.reason ?? ""; }
-  }
-  return [...byAgent.values()].filter(t => !t.fixed && t.count > 0);
+/** Current blockers, not a guess from audit history. An old failed/cancelled tool call is
+ *  never proof that a Crew still needs help. Likewise a successful read cannot clear a
+ *  different, still-blocked action. The runtime is authoritative, even with no recent logs. */
+export function troubles(crews: readonly CrewInstance[]) {
+  return crews.filter(c => c.status === "active" && c.is_running &&
+    (c.runtime_state === "error" || c.runtime_state === "needs_input"))
+    .map(c => ({ agentId: c.id, agent: c.name,
+      reason: firstLine(c.runtime_state === "needs_input" ? c.question : null) ||
+        firstLine(c.last_runtime_error) || firstLine(c.cycle?.question) ||
+        (c.runtime_state === "needs_input" ? "Waiting for your input" : "The current run needs attention"),
+      at: c.last_run_at ?? c.updated_at,
+    })).sort((a, b) => parseTime(b.at).getTime() - parseTime(a.at).getTime());
+}
+
+/** A current-state projection for the problem filter, not invented historical executions. */
+export function currentProblems(crews: readonly CrewInstance[]): Happening[] {
+  return troubles(crews).map(t => ({id: `current:${t.agentId}`, agentId: t.agentId,
+    agent: t.agent, what: t.reason, outcome: "failed", reason: t.reason, at: t.at}));
 }
 
 function dayOf(at: string): string {
@@ -99,24 +105,38 @@ export function ActivityView({ initial }: { initial?: Happening[] } = {}) {
   const [loading, setLoading] = useState(false);
   const [onlyProblems, setOnlyProblems] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const crews = useAppStore(s => s.crew);
+  const workspaceEpoch = useAppStore(s => s.workspaceEpoch);
+  const epochNow = useRef(workspaceEpoch);
+  epochNow.current = workspaceEpoch;
+  const mounted = useRef(false);
+  const requestId = useRef(0);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; requestId.current++; }; }, []);
   async function load() {
+    const id = ++requestId.current;
+    const epoch = epochNow.current;
+    const before = useAppStore.getState().crew;
+    const current = () => mounted.current && requestId.current === id && useAppStore.getState().workspaceEpoch === epoch;
     setLoading(true); setError(null);
     try {
-      const [actions, runs, reminders] = await Promise.all([api.actions().catch(() => []), api.crewRuns().catch(() => []), api.reminderHistory().catch(() => [])]);
+      const [actions, runs, reminders, crew] = await Promise.all([api.actions(), api.crewRuns(), api.reminderHistory(), api.crew()]);
+      if (!current()) return;
       setList(happenings(actions, runs, reminders));
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not load what happened."); }
-    finally { setLoading(false); }
+      // Never overwrite a newer live poll, a deletion, or another account's workspace.
+      if (useAppStore.getState().crew === before) useAppStore.getState().setCrew(crew);
+    } catch (reason) { if (current()) setError("Could not refresh activity and current problems. " + (reason instanceof Error ? reason.message : "Try again.")); }
+    finally { if (current()) setLoading(false); }
   }
-  useEffect(() => { if (!initial) void load(); }, [initial]);
-  const problems = useMemo(() => troubles(list ?? []), [list]);
-  const shown = (list ?? []).filter(h => !onlyProblems || h.outcome === "failed").slice(0, 200);
+  useEffect(() => { setList(initial ?? null); setOpen(null); if (!initial) void load(); }, [initial, workspaceEpoch]);
+  const problems = useMemo(() => troubles(crews), [crews]);
+  const shown = (onlyProblems ? currentProblems(crews) : list ?? []).slice(0, 200);
   const days = shown.reduce<[string, Happening[]][]>((out, h) => {
     const day = dayOf(h.at);
     if (out.length && out[out.length - 1][0] === day) out[out.length - 1][1].push(h); else out.push([day, [h]]);
     return out;
   }, []);
   // Only your own agents can be opened; one-time helpers are not on the map.
-  const yours = new Set(useAppStore(s => s.crew).map(c => c.id));
+  const yours = new Set(crews.map(c => c.id));
   const canOpen = (id: string | null): id is string => !!id && yours.has(id);
   const openAgent = (id: string | null) => { if (canOpen(id)) useAppStore.getState().openAgent(id); };
 
@@ -125,7 +145,7 @@ export function ActivityView({ initial }: { initial?: Happening[] } = {}) {
       <h3>Needs attention</h3>
       {problems.map(t => <button key={t.agentId ?? t.agent} className="trouble" onClick={() => openAgent(t.agentId)} disabled={!canOpen(t.agentId)}>
         <CircleAlert size={16} aria-hidden="true" />
-        <span className="trouble-text"><b>{t.agent}</b><span>{t.count > 1 ? `${t.count} tries failed · ` : ""}{t.reason || "Something did not work"}</span></span>
+        <span className="trouble-text"><b>{t.agent}</b><span>{t.reason}</span></span>
         <time>{dayOf(t.at) === "Today" ? clock(t.at) : dayOf(t.at)}</time>
         {canOpen(t.agentId) && <ChevronRight size={15} className="trouble-go" aria-hidden="true" />}
       </button>)}
@@ -134,13 +154,13 @@ export function ActivityView({ initial }: { initial?: Happening[] } = {}) {
     <div className="happened-bar">
       <div className="dmenu-seg" role="group" aria-label="Show">
         <button aria-pressed={!onlyProblems} onClick={() => setOnlyProblems(false)}>Everything</button>
-        <button aria-pressed={onlyProblems} onClick={() => setOnlyProblems(true)}>Only problems</button>
+        <button aria-pressed={onlyProblems} onClick={() => setOnlyProblems(true)}>Current problems</button>
       </div>
       <button className="btn-quiet" disabled={loading} onClick={() => void load()}><RefreshCw size={13} className={loading ? "animate-spin" : ""} />Refresh</button>
     </div>
     {error && <p role="alert" className="notice error-notice">{error}</p>}
     {list === null && !error && <p role="status" className="happened-empty"><LoaderCircle size={14} className="animate-spin" />Loading…</p>}
-    {list !== null && !shown.length && <p className="happened-empty">{onlyProblems ? "No problems. Everything worked." : "Nothing yet. What your agents do will show up here."}</p>}
+    {list !== null && !error && !shown.length && <EmptyNote word={onlyProblems ? "All good." : "Quiet so far."} info="Everything your agents have done: what they read, what they decided, and every change they made or asked you about." />}
 
     {days.map(([day, items]) => <section key={day} className="happened-day" aria-label={day}>
       <h3>{day}</h3>

@@ -8,19 +8,16 @@ it("an agent always gets the same bot, and agents rarely look alike", () => {
   expect(looks.size).toBeGreaterThan(30);
 });
 
-it("the orb shows what the agent is doing, in its own colours, and Mavo has its own", () => {
-  const working = renderToStaticMarkup(<AgentBot seed="a" state="working" />);
+it("an agent is a plain shape, with its actual runtime state", () => {
+  const working = renderToStaticMarkup(<AgentBot seed="Inbox Summary" state="working" />);
   expect(working).toContain('data-state="working"');
-  expect(working).toContain("agent-orb");
-  expect(renderToStaticMarkup(<AgentBot seed="a" state="needs" />)).toContain("orb-call"); // amber glow
-  expect(renderToStaticMarkup(<AgentBot seed="a" state="ready" />)).not.toContain("orb-call");
-  // Two agents mix different colours; the same agent always the same.
-  expect(orbHues("crew-1")).toEqual(orbHues("crew-1"));
-  expect(orbHues("crew-1")).not.toEqual(orbHues("crew-2"));
-  // Mavo itself: its own aurora orb, not an agent's.
-  const mavo = renderToStaticMarkup(<AgentBot seed="mavo" state="ready" />);
-  expect(mavo).toContain("mavo-orb");
-  expect(mavo).toContain("mavo-ribbons");
+  expect(working).toContain("living-identity");
+  expect(working).toContain("identity-shape");
+  expect(working).toContain("identity-orbit"); // turns only while really working
+  expect(renderToStaticMarkup(<AgentBot seed="Inbox Summary" state="ready" />)).not.toContain("identity-orbit");
+  expect(working).not.toMatch(/Gradient|<filter/);
+  expect(renderToStaticMarkup(<AgentBot seed="Inbox Summary" state="ready" />)).toContain('data-state="ready"');
+  expect(renderToStaticMarkup(<AgentBot seed="member:c1:planner" />)).toContain("<title>planner</title>");
 });
 
 it("a bot is decoration unless it is given a name", () => {

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, timedelta
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from mavo.crew_composition import CrewComposition
+from mavo.daily_triggers import DailyTrigger
 from mavo.database import (
     ConfigurationEdit,
     CrewInstance,
@@ -29,14 +31,26 @@ class PlannerSettings(BaseModel):
     route_id: str | None = Field(default=None, max_length=80)
 
 
+class InstructionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    instructions: str = Field(min_length=1, max_length=4000)
+    scope: Literal["run", "persistent"]
+    version: int = Field(ge=0)
+    request_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class ConfigurationPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     responsibilities: str | None = Field(default=None, min_length=1, max_length=4000)
     review_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
+    schedule_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    trigger_type: Literal["interval"] | None = None
     route_id: str | None = Field(default=None, max_length=80)
     prefer_local_models: bool | None = None
     composition: CrewComposition | None = None
     run_agent_keys: list[str] | None = Field(default=None, min_length=1, max_length=8)
+    # A reminder's times ("water every 3 hours"): the whole new list, replacing the old one.
+    daily_triggers: list[DailyTrigger] | None = Field(default=None, min_length=1, max_length=24)
 
 
 class ConfigurationProposal(BaseModel):
@@ -50,6 +64,8 @@ class ConfigurationProposal(BaseModel):
     @model_validator(mode="after")
     def bounded(self):
         values = self.changes.model_dump(exclude_none=True)
+        if "schedule_time" in self.changes.model_fields_set:
+            values["schedule_time"] = self.changes.schedule_time
         if not values:
             raise ValueError("A configuration change must contain a change")
         if self.scope == "global":
@@ -61,7 +77,11 @@ class ConfigurationProposal(BaseModel):
             raise ValueError(
                 "A step override can change instructions only, never schedule or model"
             )
-        if self.scope == "run" and "review_interval_minutes" in values:
+        if self.scope == "run" and set(values) & {
+            "review_interval_minutes",
+            "schedule_time",
+            "trigger_type",
+        }:
             raise ValueError("A recurring interval is a future-run setting, not a run override")
         if "composition" in values and self.scope != "persistent":
             raise ValueError(
@@ -78,8 +98,10 @@ def classify_scope(text: str) -> Scope | None:
     said = text.casefold()
     markers = {
         "step": ("only this step", "current step"),
-        "run": ("only this run", "for this run", "this run only"),
-        "persistent": ("from now on", "all future runs", "every future run", "permanently"),
+        "run": ("only this run", "for this run", "this run only", "this time", "just once",
+                "only once", "next run", "today only", "for today", "just today"),
+        "persistent": ("from now on", "all future runs", "every future run", "permanently",
+                       "from today", "going forward", "always", "every time"),
         "global": ("all future tasks", "global preference"),
     }
     found = {scope for scope, phrases in markers.items() if any(p in said for p in phrases)}
@@ -90,8 +112,11 @@ def snapshot(crew):
     return {
         "responsibilities": crew.responsibilities,
         "review_interval_minutes": crew.review_interval_minutes,
+        "schedule_time": crew.schedule_time,
+        "trigger_type": crew.trigger_type,
         "route_id": crew.route_id,
         "composition": (crew.configuration_plan or {}).get("composition"),
+        "daily_triggers": list(crew.daily_triggers or []),
     }
 
 
@@ -120,10 +145,13 @@ def record_direct_edit(session, crew, before):
 LABELS = {
     "responsibilities": "Instructions",
     "review_interval_minutes": "Check interval (minutes)",
+    "schedule_time": "Daily time (local)",
+    "trigger_type": "Trigger",
     "route_id": "Agent connection",
     "prefer_local_models": "Prefer local models",
     "composition": "Crew roles and workflow",
     "run_agent_keys": "Agents for this run only",
+    "daily_triggers": "Reminder times",
 }
 
 
@@ -135,6 +163,8 @@ def view(edit):
         "version": edit.version,
         "base_version": edit.base_version,
         "status": edit.status,
+        "target_id": edit.target_id,
+        "expires_at": edit.expires_at,
         "changes": edit.changes,
         "before": edit.before,
         "created_at": edit.created_at,
@@ -153,11 +183,22 @@ def propose(session, proposal, key, *, conversation_id=None):
     if proposal.scope != "global" and (crew is None or crew.hidden or crew.status == "draft"):
         raise ValueError("Choose an existing, verified Crew to change")
     changes = proposal.changes.model_dump(exclude_none=True)
+    if "schedule_time" in proposal.changes.model_fields_set:
+        changes["schedule_time"] = proposal.changes.schedule_time
     if "route_id" in changes and session.get(ModelRoute, changes["route_id"]) is None:
         raise ValueError("Agent connection does not exist")
-    if crew and "review_interval_minutes" in changes and crew.trigger_type != "interval":
+    if (
+        crew
+        and "review_interval_minutes" in changes
+        and crew.trigger_type != "interval"
+        and changes.get("trigger_type") != "interval"
+    ):
         raise ValueError("This Crew does not use an interval trigger")
-    if proposal.scope in {"run", "step"} and proposal.target_id:
+    if (
+        proposal.scope in {"run", "step"}
+        and proposal.target_id
+        and not (proposal.scope == "run" and proposal.target_id == "next")
+    ):
         run = session.get(CrewRun, proposal.target_id)
         member_workers = {a.worker_id for a in crew.agents if a.status == "active"}
         if run is None or run.crew_id not in {crew.id, *member_workers} or run.status != "running":
@@ -202,12 +243,17 @@ def apply_edit(session, edit, *, allow_deferred=True):
         else:
             session.add(WorkspaceSetting(key="orchestration-preferences", value=edit.changes))
     elif edit.scope in {"run", "step"}:
+        next_only = edit.scope == "run" and edit.target_id == "next"
         # Bound to the current run if one exists; otherwise consumed by the next claimed run.
         active = (
-            session.get(CrewRun, edit.target_id)
-            if edit.target_id
-            else session.scalar(
-                select(CrewRun).where(CrewRun.crew_id == crew.id, CrewRun.status == "running")
+            None
+            if next_only
+            else (
+                session.get(CrewRun, edit.target_id)
+                if edit.target_id
+                else session.scalar(
+                    select(CrewRun).where(CrewRun.crew_id == crew.id, CrewRun.status == "running")
+                )
             )
         )
         if active:
@@ -216,7 +262,7 @@ def apply_edit(session, edit, *, allow_deferred=True):
             edit.target_id = active.id
         elif edit.scope == "step":
             raise ValueError("No active Crew step exists; choose a next-run override")
-        else:
+        elif not next_only:
             from mavo.database import TaskRun
 
             task = session.scalar(
@@ -232,6 +278,8 @@ def apply_edit(session, edit, *, allow_deferred=True):
                         "changes must wait for its next run"
                     )
                 edit.target_id = task.id
+        if next_only:
+            edit.target_id = None  # Claimed by one future execution, never the active run.
         edit.expires_at = utcnow() + timedelta(hours=24)
     else:
         active = session.scalar(
@@ -245,7 +293,7 @@ def apply_edit(session, edit, *, allow_deferred=True):
         active = active or session.scalar(
             select(TaskRun.id).where(
                 TaskRun.crew_id == crew.id,
-                TaskRun.status == "running",
+                TaskRun.status.in_(["running", "needs_you"]),
             )
         )
         if active:
@@ -281,9 +329,19 @@ def apply_edit(session, edit, *, allow_deferred=True):
         if isinstance(plan.get("draft"), dict):
             plan["draft"] = {**plan["draft"], **edit.changes}
         crew.configuration_plan = plan
-        if "review_interval_minutes" in edit.changes and crew.is_running:
+        if "responsibilities" in edit.changes:
+            refresh_instruction_plan(session, crew, update_member="composition" not in edit.changes)
+        if (
+            set(edit.changes)
+            & {"review_interval_minutes", "schedule_time", "trigger_type", "daily_triggers"}
+            and crew.is_running
+        ):
             # Next boundary, never an immediate extra run or a stale old timer.
             crew.next_run_at = utcnow() + timedelta(minutes=crew.review_interval_minutes)
+            if crew.schedule_time:
+                from mavo.crew_workers import first_run_at
+
+                crew.next_run_at = first_run_at(crew, utcnow())
         edit.version = crew.config_version
     edit.status, edit.applied_at = "applied", utcnow()
     event(
@@ -294,6 +352,41 @@ def apply_edit(session, edit, *, allow_deferred=True):
         {"summary": "Configuration updated.", "edit": view(edit)},
         crew_id=edit.crew_id,
     )
+
+
+def refresh_instruction_plan(session, crew, *, update_member=True):
+    """Invalidate derived work, not grants, completed actions or private memory."""
+    plan = dict(crew.configuration_plan or {})
+    plan.pop("recipe", None)
+    plan.pop("recipe_at", None)
+    plan.pop("recipe_tested", None)
+    plan.pop("recipe_checked", None)
+    composition = plan.get("composition")
+    if update_member and isinstance(composition, dict) and len(composition.get("agents", [])) == 1:
+        # A one-agent Crew has no separate manager to translate the new goal.
+        # Keep its identity, route and restrictions; replace its old task instructions.
+        composition = {
+            **composition,
+            "agents": [
+                {
+                    **composition["agents"][0],
+                    "instructions": crew.responsibilities[:3000],
+                    "completion_criteria": "Fulfil the updated instructions and report "
+                    "verified results or blockers.",
+                }
+            ],
+        }
+        plan["composition"] = composition
+    crew.configuration_plan = plan
+    if update_member and composition and len(composition.get("agents", [])) == 1:
+        from mavo.crew_composition import set_composition
+
+        set_composition(session, crew, composition)
+    crew.observation = {
+        k: v
+        for k, v in (crew.observation or {}).items()
+        if k not in {"recipe_failed_at", "recipe_problem", "recipe_failures"}
+    }
 
 
 def apply_pending(session, crew):
@@ -376,6 +469,125 @@ def override_block(session, crew_id, run_id):
 def build_configuration_api(runtime):
     router = APIRouter()
 
+    def instruction_state(session, crew):
+        edits = list(
+            session.scalars(
+                select(ConfigurationEdit)
+                .where(
+                    ConfigurationEdit.crew_id == crew.id,
+                )
+                .order_by(ConfigurationEdit.created_at.desc())
+                .limit(100)
+            )
+        )
+        next_run = next(
+            (
+                e
+                for e in edits
+                if e.scope == "run"
+                and e.status == "applied"
+                and e.target_id is None
+                and e.expires_at
+                and e.expires_at.replace(tzinfo=e.expires_at.tzinfo or UTC) > utcnow()
+                and "responsibilities" in e.changes
+            ),
+            None,
+        )
+        pending = next(
+            (
+                e
+                for e in edits
+                if e.scope == "persistent"
+                and e.status == "deferred"
+                and "responsibilities" in e.changes
+            ),
+            None,
+        )
+        return {
+            "crew_id": crew.id,
+            "instructions": crew.responsibilities,
+            "version": crew.config_version,
+            "next_run": view(next_run) if next_run else None,
+            "pending": view(pending) if pending else None,
+        }
+
+    @router.get("/crew/{crew_id}/instructions")
+    def instructions(crew_id: str):
+        with runtime.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew or crew.hidden:
+                raise HTTPException(404, "Crew not found")
+            return instruction_state(session, crew)
+
+    @router.put("/crew/{crew_id}/instructions")
+    def update_instructions(crew_id: str, payload: InstructionUpdate):
+        with runtime.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not crew or crew.hidden:
+                raise HTTPException(404, "Crew not found")
+            request_key = f"instructions:{crew_id}:{payload.request_id}"
+            edit = session.scalar(
+                select(ConfigurationEdit).where(ConfigurationEdit.request_key == request_key)
+            )
+            changes = {"responsibilities": payload.instructions}
+            if edit:
+                if edit.changes != changes or edit.scope != payload.scope:
+                    raise HTTPException(409, "This save request belongs to different instructions")
+            else:
+                if crew.config_version != payload.version:
+                    raise HTTPException(
+                        409, "Instructions changed elsewhere. Reload before saving."
+                    )
+                try:
+                    edit = propose(
+                        session,
+                        ConfigurationProposal(
+                            crew_id=crew_id,
+                            scope=payload.scope,
+                            changes=ConfigurationPatch(**changes),
+                            target_id="next" if payload.scope == "run" else None,
+                            reason="Instructions edited in this agent's chat.",
+                        ),
+                        request_key,
+                    )
+                    apply_edit(session, edit)
+                    # A new next-run edit replaces unclaimed next-run instructions, not
+                    # an override already assigned to an execution.
+                    for older in session.scalars(
+                        select(ConfigurationEdit).where(
+                            ConfigurationEdit.crew_id == crew_id,
+                            ConfigurationEdit.id != edit.id,
+                            ConfigurationEdit.status.in_(["applied", "deferred"]),
+                        )
+                    ):
+                        if set(older.changes) == {"responsibilities"} and (
+                            older.scope == "run"
+                            and older.status == "applied"
+                            and older.target_id is None
+                            or payload.scope == "persistent"
+                            and older.scope == "persistent"
+                            and older.status == "deferred"
+                        ):
+                            older.status = "superseded"
+                    session.commit()
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from None
+                except IntegrityError:
+                    session.rollback()
+                    edit = session.scalar(
+                        select(ConfigurationEdit).where(
+                            ConfigurationEdit.request_key == request_key,
+                        )
+                    )
+                    if not edit or edit.changes != changes or edit.scope != payload.scope:
+                        raise HTTPException(
+                            409, "Instructions changed while saving. Reload before saving again."
+                        ) from None
+                    crew = session.get(CrewInstance, crew_id)
+                    if not crew or crew.hidden:
+                        raise HTTPException(404, "Crew not found") from None
+            return {**instruction_state(session, crew), "edit": view(edit)}
+
     @router.get("/orchestration/planner")
     def planner_settings():
         with runtime.factory() as session:
@@ -385,15 +597,41 @@ def build_configuration_api(runtime):
     @router.put("/orchestration/planner")
     def choose_planner(payload: PlannerSettings):
         with runtime.factory() as session:
-            if payload.route_id and payload.route_id not in {
-                r.id for r in runtime.planner.agent_routes(session)
-            }:
+            usable = {r.id: r for r in runtime.planner.agent_routes(session)}
+            if payload.route_id and payload.route_id not in usable:
                 raise HTTPException(409, "Choose a configured agent connection")
             row = session.get(WorkspaceSetting, "planning-route")
+            current = (row.value or {}).get("route_id") if row else None
+            if not payload.route_id and current in usable:
+                # Mavo Core is never left without a model while it has a working one: cleared
+                # from Settings' picker, the next check took the person back into setup.
+                raise HTTPException(409, "Mavo Core needs a model. Choose another one instead.")
             if row:
                 row.value = payload.model_dump()
             else:
                 session.add(WorkspaceSetting(key="planning-route", value=payload.model_dump()))
+            session.commit()
+            return payload.model_dump()
+
+    @router.get("/orchestration/agents-model")
+    def agents_model():
+        """The model new agents use (Mavo Core's is /orchestration/planner)."""
+        with runtime.factory() as session:
+            row = session.get(WorkspaceSetting, "agent-route")
+            return row.value if row else {"route_id": None}
+
+    @router.put("/orchestration/agents-model")
+    def choose_agents_model(payload: PlannerSettings):
+        with runtime.factory() as session:
+            if payload.route_id and payload.route_id not in {
+                r.id for r in runtime.planner.agent_routes(session)
+            }:
+                raise HTTPException(409, "Choose a configured model")
+            row = session.get(WorkspaceSetting, "agent-route")
+            if row:
+                row.value = payload.model_dump()
+            else:
+                session.add(WorkspaceSetting(key="agent-route", value=payload.model_dump()))
             session.commit()
             return payload.model_dump()
 

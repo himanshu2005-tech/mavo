@@ -575,22 +575,7 @@ class GoogleAuth:
                 update(ActionRequest)
                 .where(
                     ActionRequest.status == "pending",
-                    ActionRequest.operation.in_(
-                        [
-                            "gmail.send",
-                            "gmail.draft",
-                            "gmail.archive",
-                            "gmail.mark_read",
-                            "gmail.trash",
-                            "calendar.create",
-                            "calendar.update",
-                            "calendar.delete",
-                            "tasks.create",
-                            "tasks.update",
-                            "tasks.complete",
-                            "tasks.delete",
-                        ]
-                    ),
+                    ActionRequest.operation.in_(google_operations()),
                 )
                 .values(
                     status="rejected", error="Google was disconnected; this action was cancelled."
@@ -598,27 +583,17 @@ class GoogleAuth:
             )
             session.execute(
                 update(ActionRequest)
-                .where(
-                    ActionRequest.operation.in_(
-                        [
-                            "gmail.send",
-                            "gmail.draft",
-                            "gmail.archive",
-                            "gmail.mark_read",
-                            "gmail.trash",
-                            "calendar.create",
-                            "calendar.update",
-                            "calendar.delete",
-                            "tasks.create",
-                            "tasks.update",
-                            "tasks.complete",
-                            "tasks.delete",
-                        ]
-                    )
-                )
+                .where(ActionRequest.operation.in_(google_operations()))
                 .values(arguments={}, result=None, target_summary=None)
             )
             session.commit()
+
+
+def google_operations() -> list[str]:
+    """Every action Google carries out, from the registry (a new one is never left out)."""
+    from mavo.action_registry import ACTION_SPECS
+
+    return [op for op, spec in ACTION_SPECS.items() if spec.adapter == "google"]
 
 
 def capabilities_requested(pending):

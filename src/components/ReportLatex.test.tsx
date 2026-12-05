@@ -21,7 +21,7 @@ See \href{https://airouter.in/settings/credits}{the credits page}.`);
   expect(out).toContain("Recent activity</h4>");
   expect(out).toContain("<li>Last top-up: Nov 14 ($1.00)</li>");
   expect(out).toContain("<th>Day</th>");
-  expect(out).toContain("<td>$0.30</td>");
+  expect(out).toMatch(/<td[^>]*>\$0\.30<\/td>/);
   expect(out).toContain("the credits page</a>");
   expect(out).not.toContain("\\textbf");
   expect(out).not.toContain("\\item");

@@ -1,10 +1,11 @@
+import { EmptyNote } from "./EmptyNote";
 import { ChevronLeft, LoaderCircle, Play } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { clockTime, parseTime } from "../lib/time";
 import type { CrewInstance } from "../types";
 import { triggerLine } from "./CrewCard";
-import { AgentBot } from "./AgentBot";
+import { CrewAvatar } from "./CrewAvatar";
 import { identityColor, identityStyle } from "../lib/identityColors";
 import { runClock } from "../lib/runClock";
 import { limitOf } from "./LimitCard";
@@ -78,13 +79,13 @@ export function CrewQuickList({ onBack, onOpen, initial }: { onBack: () => void;
       {crews && <span className="dmenu-status">{crews.length}</span>}
     </header>
     {sorted === null ? <p className="dlist-empty">Loading…</p>
-      : sorted.length === 0 ? <p className="dlist-empty">No agents yet. Ask Mavo for one.</p>
+      : sorted.length === 0 ? <EmptyNote word="Zip. Nada." info="Agents are helpers that work for you in the background. Each has one job: it reads what it needs (mail, calendar, the web), plans, and acts, asking you before anything that matters. Make one by telling Mavo what you need." />
       : <ul className="dlist-rows">{sorted.map(crew => {
           const next = nextRun(crew), clock = runClock(crew);
           const state = crew.runtime_state === "working" ? "working" : next.tone === "wait" ? "needs" : next.tone === "off" ? "stopped" : "running";
           return <li key={crew.id} className="dlist-row" data-state={state}>
             <button className="dlist-open" onClick={() => onOpen(crew)} title={`Open ${crew.name} in Mavo`}>
-              <span className="dlist-line"><span className="dlist-bot" style={identityStyle(identityColor(`crew:${crew.id}`))} aria-hidden="true"><AgentBot seed={crew.id} state={state === "running" ? "ready" : state} /></span><b>{crew.name}</b></span>
+              <span className="dlist-line"><span className="dlist-bot" style={identityStyle(identityColor(`crew:${crew.id}`))} aria-hidden="true"><CrewAvatar crew={crew} state={state === "running" ? "ready" : state} /></span><b>{crew.name}</b></span>
               <span className="dlist-next" data-tone={next.tone} title={next.tone === "wait" ? needsReason(crew) : undefined}>{next.tone === "wait" ? needsReason(crew) : next.text}{clock ? ` · ${clock.every}` : ""}</span>
               {clock && <span className="dlist-bar" aria-hidden="true"><i style={{ width: `${clock.progress * 100}%` }} /></span>}
             </button>

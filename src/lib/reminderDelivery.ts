@@ -5,7 +5,7 @@ export const ALERT_POLL_MS = 1000;
 
 /** An alert that waits for the person's answer: an agent's question, or a change for their OK. */
 export const waitsOnYou = (r: Pick<Reminder, 'kind' | 'task_step_id'>) =>
-  r.kind === 'question' || (r.kind === 'approval' && !!r.task_step_id?.startsWith('action:'));
+  r.kind === 'question' || (r.kind === 'approval' && !!r.task_step_id?.startsWith('action:')) || (r.kind === 'permission' && !!r.task_step_id?.startsWith('permission:'));
 export const ALERT_PEEK_MS = 9000;
 
 interface DeliveryPort {
@@ -33,7 +33,7 @@ export class ReminderDelivery {
   constructor(private port: DeliveryPort) {}
   stop() { this.active = false; }
 
-  async check() {
+  async check(snapshot?: Reminder[]) {
     if (this.checking || !this.active) return;
     this.checking = true;
     try {
@@ -45,7 +45,7 @@ export class ReminderDelivery {
         await this.port.close();
         return;
       }
-      const [visible, reminders] = await Promise.all([this.port.pending(), this.port.due()]);
+      const [visible, reminders] = await Promise.all([this.port.pending(), snapshot ?? this.port.due()]);
       if (!this.active) return;
       const now = (this.port.now ?? Date.now)();
       const ids = new Set(reminders.map(r => r.id));

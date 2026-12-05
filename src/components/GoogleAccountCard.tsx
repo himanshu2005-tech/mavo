@@ -6,6 +6,8 @@ import { useGoogleConnection } from "../lib/useGoogleConnection";
 import { useAppStore } from "../store/app";
 import { permissionLabels } from "./PermissionPicker";
 import type { GoogleCapability } from "../types";
+import { PrivacyPolicyLink } from "./PrivacyPolicy";
+import { GoogleAccess } from "./GoogleAccess";
 
 export function GoogleAccountCard() {
   const google = useGoogleConnection();
@@ -46,18 +48,10 @@ export function GoogleAccountCard() {
       </div>
       <span className="badge" aria-label="Google connection status">{revoking ? "Disconnecting…" : !google.status ? "Checking…" : connected ? "Connected" : "Not connected"}</span>
     </div>
-    <details className="mt-4 text-xs" aria-label="Google access details">
-      <summary className="cursor-pointer text-zinc-300">{connected ? "What Mavo can access" : "Review requested access"}</summary>
-      {connected ? <ul className="mt-3 space-y-2 text-zinc-400">
-        {capabilities.map(cap => <li key={cap}>{permissionLabels[cap] ?? cap}</li>)}
-        {!capabilities.length && <li>No service permissions granted.</li>}
-      </ul> : <ul className="mt-3 space-y-2 leading-5 text-zinc-400">
-        <li>Gmail — read, draft and send email; archive, mark read or move mail to trash.</li>
-        <li>Calendar and Tasks — read, create, update and delete entries.</li>
-        <li>Drive — file names, types and links only; no document contents or changes.</li>
-        <li>Contacts — read saved names, email addresses and phone numbers.</li>
-        <li>YouTube — read subscriptions, their videos and your liked videos.</li>
-      </ul>}
+    <details className="google-access-details" aria-label="Google access details">
+      <summary>{connected ? "What Mavo can do" : "What Mavo will be able to do"}</summary>
+      <GoogleAccess granted={connected ? capabilities : undefined} />
+      <p className="google-access-note">Each agent only gets what you give it, and sending or deleting follows "How agents act". Your AI service sees only the details an agent uses. <PrivacyPolicyLink /></p>
     </details>
     <div className="mt-5 flex items-center gap-2">
       {connected ? <button className="btn-secondary" disabled={busy || google.pending} onClick={() => void revoke()}>{revoking && <LoaderCircle size={14} className="animate-spin" />}Revoke access</button>

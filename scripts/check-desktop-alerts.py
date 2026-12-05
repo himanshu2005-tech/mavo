@@ -41,8 +41,8 @@ async def main():
 
     async def respond(route):
         path = urlsplit(route.request.url).path.removeprefix("/api/v1")
-        if path == "/auth/firebase":
-            value = {"signed_in": True}
+        if path == "/session":
+            value = {"ready": True, "signed_in": True}
         elif path == "/desktop-status":
             value = {
                 "paused": False,

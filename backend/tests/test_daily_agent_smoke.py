@@ -31,11 +31,11 @@ def test_daily_crews_run_through_http_and_real_runtime_without_network_or_keys(
     smoke.main()
     report = json.loads((tmp_path / ".build" / "daily-agents-simulated.json").read_text())
     assert report["airouter_requests"] == 0
-    assert report["inference_requests"] == 5
+    assert report["inference_requests"] == 10  # each reporting agent and its Outcome Steward
     assert len(report["checks"]) == 4
     assert all(c["status"] == "passed" for c in report["checks"])
     assert report["external_writes"] == report["unexpected_tool_actions"] == 0
-    assert report["checkpoint_diagnostics"][2]["quiet_summary"]
+    assert any(d.get("quiet_summary") for d in report["checkpoint_diagnostics"])
     assert not list((tmp_path / ".build").glob("daily-agents-*/mavo.db"))
 
 

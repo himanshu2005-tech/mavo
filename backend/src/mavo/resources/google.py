@@ -256,6 +256,11 @@ class GoogleResourcePool:
                     return await self.mail_metadata(item["id"])
 
             items = await asyncio.gather(*(read(item) for item in listing.get("messages", [])))
+            # Mavo's first look at the inbox: its mail is passed on too, and each agent keeps
+            # only what arrived after it started watching (crew_workers, watching_since). A
+            # request that came in between turning an agent on and this first look was filed
+            # as "already there" and never answered.
+            events = [(item["id"], item) for item in items]
             return items, {"history_id": str(profile["historyId"])}, events
         try:
             return await self._gmail_since(cursor)
@@ -284,15 +289,24 @@ class GoogleResourcePool:
         page = None
         items = list(cursor.get("snapshot", []))
         for _ in range(5):
+            # Removals too: a message trashed, archived or deleted (by Mavo or in Gmail) left
+            # the inbox but stayed in this list, so agents and the inbox view still saw it.
             params = {
                 "startHistoryId": history_id,
-                "historyTypes": "messageAdded",
+                "historyTypes": ["messageAdded", "labelRemoved", "messageDeleted"],
                 "maxResults": 100,
             }
             if page:
                 params["pageToken"] = page
             data = await self.get("gmail", "/users/me/history", params)
             for change in data.get("history", []):
+                left = {
+                    removed.get("message", {}).get("id")
+                    for removed in change.get("labelsRemoved", [])
+                    if "INBOX" in removed.get("labelIds", [])
+                } | {gone.get("message", {}).get("id") for gone in change.get("messagesDeleted", [])}
+                if left - {None}:
+                    items = [old for old in items if old.get("id") not in left]
                 for added in change.get("messagesAdded", []):
                     message = added.get("message", {})
                     if "INBOX" not in message.get("labelIds", []):

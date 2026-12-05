@@ -1,24 +1,28 @@
-import { ArrowUp, History, LoaderCircle, PanelRightClose, Paperclip, SquarePen, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowUp, ArrowUpRight, CalendarDays, Clock3, History, LoaderCircle, Mail, PanelRightClose, Paperclip, Square, SquarePen, X } from "lucide-react";
+import { ChatField } from "../components/ChatField";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ChatDialog, ChatHistory } from "../components/ChatHistory";
 import { CrewSetupCard } from "../components/CrewSetupCard";
 import { TaskRunCard, chatTimeline, useConversationTasks } from "../components/TaskRunCard";
-import { CrewMentionMenu, MentionText, insertMention, mentionMatches, mentionQuery } from "../components/CrewMentions";
+import { CrewMentionMenu, MentionText, insertMention, mentionMatches, mentionQuery, mentionedIn } from "../components/CrewMentions";
 import { CrewGraph } from "../components/CrewGraph";
 import { api } from "../lib/api";
-import { sendCoreMessage } from "../lib/chatController";
+import { sendCoreMessage, stopCoreMessage } from "../lib/chatController";
 import { saveFiles } from "../lib/savedFiles";
 import {useCoreConnection} from '../lib/useCoreConnection';
 import { editMentions } from '../lib/orchestration';
 import {identityColor,identityStyle} from '../lib/identityColors';
 import { ConversationActivities } from '../components/ConversationActivity';
 import { ChatFailure } from '../components/ChatFailure';
-import { AgentBot } from '../components/AgentBot';
-import { AgentLife } from '../components/AgentLife';
 import { typedQuestion } from '../lib/shownText';
-import { TypedText } from '../components/TypedText';
+import { ReplyInk, TypedText } from '../components/TypedText';
 import { useAppStore } from "../store/app";
+import { useMotionSettings } from "../lib/motionPreferences";
+import { insertedLetters, type LetterFormation } from "../lib/letterFormation";
+import { ComposerText } from "../components/ComposerText";
+import { chatSetupCrews } from "../lib/chatSetup";
 import type { Conversation, CrewInstance, SavedFile } from "../types";
+import { setupCardKey } from "../lib/firstRun";
 
 const SUGGESTIONS = [
   "Summarise my important mail every morning",
@@ -26,16 +30,66 @@ const SUGGESTIONS = [
   "Plan my day tomorrow from my calendar",
 ];
 
+/** Suggestions only populate the input: they never send a prompt or grant access. */
+export function ChatStarters({ onPick }: { onPick: (text: string) => void }) {
+  const icons = [Mail, Clock3, CalendarDays];
+  return <div className="chat-starters" aria-label="Suggestions">{SUGGESTIONS.map((text, index) => {
+    const Icon = icons[index];
+    return <button key={text} type="button" className="chat-starter" onClick={() => onPick(text)}><Icon size={16} aria-hidden="true" /><span>{text}</span><ArrowUpRight size={14} aria-hidden="true" /></button>;
+  })}</div>;
+}
+
+export function ChatWelcome() {
+  // A greeting by the time of day, as a native app would; no mascot.
+  const hour = new Date().getHours();
+  const part = hour < 5 ? "evening" : hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening";
+  return <div className="chat-welcome"><h2>Good {part}.</h2><p>Ask anything, or describe an agent to make.</p></div>;
+}
+
 /** Mavo's chat: messages, and one box to type in. Docked beside the graph, its history opens
  *  from the bar. */
-export function ChatPage({ docked = false, onClose, tabs }: { docked?: boolean; onClose?: () => void; tabs?: ReactNode } = {}) {
+export function ChatPage({ docked = false, onClose, tabs, setupLayout = "adaptive" }: { docked?: boolean; onClose?: () => void; tabs?: ReactNode; setupLayout?: "adaptive"|"inline" } = {}) {
+  // Compact headers are also used in Rooms. Only the map dock forces inline setup.
+  // Mount one card, not two CSS-hidden copies that could both request workflow generation.
+  const [wideSetup, setWideSetup] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(min-width: 1100px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia?.("(min-width: 1100px)");
+    if (!media) return;
+    const changed = () => setWideSetup(media.matches);
+    changed(); media.addEventListener("change", changed);
+    return () => media.removeEventListener("change", changed);
+  }, []);
+  const setupOnRight = setupLayout !== "inline" && wideSetup;
+  const { enabled: motionEnabled } = useMotionSettings();
   const { conversations,activeConversationId,crew,setupDrafts,chatInputs,pendingChatMessages,chatErrors,chatFailures,chatRefinements }=useAppStore();
   const {core,checking,checkConnection}=useCoreConnection();
   const [loading,setLoading]=useState(true);
+  useEffect(() => {
+    let active = true;
+    async function refreshExpiry() {
+      const before = useAppStore.getState();
+      if (Object.keys(before.pendingChatMessages).length) return;
+      try {
+        const chats = await api.coreConversations();
+        const current = useAppStore.getState();
+        if (active && current.conversations === before.conversations && !Object.keys(current.pendingChatMessages).length) current.setConversations(chats);
+      } catch { /* Existing connection status presents backend availability. */ }
+    }
+    const timer = window.setInterval(refreshExpiry, 60000);
+    window.addEventListener("mavo-chat-retention", refreshExpiry);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("mavo-chat-retention", refreshExpiry); };
+  }, []);
   const [creating,setCreating]=useState(false);
   const [error,setError]=useState<string|null>(null);
   const [dialog,setDialog]=useState<{mode:"rename"|"delete";chat:Conversation}|null>(null);
   const [historyOpen,setHistoryOpen]=useState(false);
+  const historyId=useId();
+  const historyButton=useRef<HTMLButtonElement>(null);
+  const historyPanel=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(historyOpen) historyPanel.current?.querySelector<HTMLButtonElement>('.chat-history-select[aria-current="page"], button')?.focus();
+  },[historyOpen]);
+  function closeHistory(){setHistoryOpen(false);historyButton.current?.focus();}
   const refineRequest=useAppStore(s=>s.refineRequest);
   const chatFocus=useAppStore(s=>s.chatFocus);
   const [title,setTitle]=useState("");
@@ -80,7 +134,12 @@ export function ChatPage({ docked = false, onClose, tabs }: { docked?: boolean; 
   const mention=mentionQuery(input,caret);
   const crewNames=crew.filter(c=>c.status!=="draft").flatMap(c=>[c.name,...(c.agents??[]).map(a=>`${c.name}/${a.name}`)]);
   const mirror=useRef<HTMLDivElement>(null);
+  const formation = useRef<LetterFormation | null>(null);
+  const formationSequence = useRef(0);
   const mentions=mention&&mentionClosed!==input?mentionMatches(crew,mention.query):[];
+  useLayoutEffect(() => {
+    if (mentions.length) field.current?.closest("form")?.querySelector('[role="listbox"] [aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [mentionAt, mentions.length, mention?.query]);
   function pickMention(chosen:import('../components/CrewMentions').MentionTarget){
     if(!mention)return;
     const next=insertMention(input,mention.start,caret,chosen.name);
@@ -92,10 +151,14 @@ export function ChatPage({ docked = false, onClose, tabs }: { docked?: boolean; 
     requestAnimationFrame(()=>{field.current?.focus();field.current?.setSelectionRange(next.caret,next.caret);});
   }
   const current=everyCrew.find(c=>c.id===(refining??chat?.planning_crew_id));
-  const batch=refining?[]:(chat?.planning_crew_ids??[]).map(id=>everyCrew.find(c=>c.id===id)).filter((c):c is NonNullable<typeof c>=>!!c);
-  const shown=batch.length>1?batch:current?[current]:[];
+  const shown=chatSetupCrews(everyCrew,chat,refining);
   const links=shown.flatMap(c=>(c.configuration_plan?.upstream??[]).filter(id=>shown.some(s=>s.id===id)).map(id=>({from:id,to:c.id})));
   const timeline=chatTimeline(messages,runs,shown);
+  const empty = !loading && !messages.length && !pendingMessage && !failure && !shown.length;
+  function pickSuggestion(text: string) {
+    useAppStore.setState(st => ({ chatInputs: { ...st.chatInputs, [key]: text }, chatMentions: { ...st.chatMentions, [key]: [] } }));
+    field.current?.focus();
+  }
   // Replies that arrive while the chat is open type themselves out; those already there do not.
   const seenReplies=useRef<{chat:string;ids:Set<string>}|null>(null);
   if(!seenReplies.current||seenReplies.current.chat!==key)seenReplies.current={chat:key,ids:new Set(messages.map(m=>m.id))};
@@ -132,7 +195,7 @@ export function ChatPage({ docked = false, onClose, tabs }: { docked?: boolean; 
     })();
     return()=>{cancelled=true;active.current=false;};
   },[]);
-  useEffect(()=>{bottom.current?.scrollIntoView({behavior:"smooth"});},[activeConversationId,messages.length,pendingMessage,current?.id,failure]);
+  useEffect(()=>{bottom.current?.scrollIntoView({behavior:motionEnabled?"smooth":"instant"});},[activeConversationId,messages.length,pendingMessage,current?.id,failure,motionEnabled]);
   // The box grows with what is typed, up to 40% of the window, so the whole message shows.
   useLayoutEffect(()=>{const el=field.current;if(!el)return;el.style.height="auto";el.style.height=`${Math.min(el.scrollHeight,Math.round(window.innerHeight*.4))}px`;},[input,docked]);
   useEffect(()=>{
@@ -169,8 +232,10 @@ export function ChatPage({ docked = false, onClose, tabs }: { docked?: boolean; 
     const target=chat??await newChat();
     if(!target)return;
     if(!chat)useAppStore.setState(s=>({chatInputs:{...s.chatInputs,new:""},chatMentions:{...s.chatMentions,[target.id]:chosenMentions}}));
-    const ids=[...new Set(chosenMentions.filter(ref=>input.slice(ref.start,ref.end)===`@${ref.label}`).map(ref=>ref.crewId))];
-    const agentIds=[...new Set(chosenMentions.filter(ref=>ref.agentId&&input.slice(ref.start,ref.end)===`@${ref.label}`).map(ref=>ref.agentId!))];
+    // Picked from the list, or typed by hand: every whole name after @ reaches its agent.
+    const typed=mentionedIn(input,crew);
+    const ids=[...new Set([...chosenMentions.filter(ref=>input.slice(ref.start,ref.end)===`@${ref.label}`).map(ref=>ref.crewId),...typed.crewIds])];
+    const agentIds=[...new Set([...chosenMentions.filter(ref=>ref.agentId&&input.slice(ref.start,ref.end)===`@${ref.label}`).map(ref=>ref.agentId!),...typed.agentIds])];
     const sent=attached;
     setSentFiles(attached.map(f=>f.name));setAttached([]);
     await sendCoreMessage(target,message,refining,ids,agentIds,files);
@@ -205,66 +270,65 @@ export function ChatPage({ docked = false, onClose, tabs }: { docked?: boolean; 
   // wide window they sit beside the chat (not stuck between messages); on a narrow one, inline.
   const setupCards=shown.length?<>
     {links.length>0&&<CrewGraph nodes={shown.map(c=>({id:c.id,name:c.name,state:c.runtime_state,running:c.is_running,status:c.status}))} edges={links}/>}
-    {shown.map(c=><CrewSetupCard key={c.id+JSON.stringify(c.configuration_plan)} crew={c} onRefine={refine}/>)}
+    {shown.map(c=><CrewSetupCard key={setupCardKey(c)} crew={c} onRefine={refine}/>)}
   </>:null;
   const history=<ChatHistory chats={conversations} activeId={activeConversationId} pending={pendingChatMessages} disabled={loading||creating} onNew={()=>{setHistoryOpen(false);void newChat();}} onSelect={id=>{useAppStore.getState().setActiveConversation(id);setError(null);setHistoryOpen(false);}} onRename={item=>openDialog("rename",item)} onDelete={item=>openDialog("delete",item)}/>;
-  return <div className={docked?"chat-dock-inner":"flex h-screen min-h-0 flex-col"} data-docked={docked}>
+  return <div className={docked?"chat-dock-inner":"flex h-screen min-h-0 flex-col"} data-docked={docked} data-setup-layout={setupLayout}>
     <div className="chat-workspace">
       {!docked&&history}
-      <section className="chat-stage relative flex min-w-0 flex-1 flex-col" aria-label={chat?.title??"New chat"}>
-        <AgentLife crews={crew}/>
+      <section className="chat-stage relative flex min-w-0 flex-1 flex-col" data-empty={empty} aria-label={chat?.title??"New chat"}>
+        <ChatField busy={sending||creating} />
         {docked&&<header className="chat-dock-bar" aria-label="Assistant">
-          {tabs??<h1 className="min-w-0 truncate text-[13px] font-medium text-zinc-300">{chat?.title??"New chat"}</h1>}
+          {tabs??<h1 className="chat-conversation-title min-w-0 truncate text-[13px] font-medium text-zinc-300">{chat?.title??"New chat"}</h1>}
           <div className="flex-1"/>
-          <div className="relative"><button className="btn-quiet !p-1.5" aria-label="Chats" title="Chats" aria-expanded={historyOpen} onClick={()=>setHistoryOpen(o=>!o)}><History size={15}/></button>
-            {historyOpen&&<><div className="popover-scrim" onClick={()=>setHistoryOpen(false)}/><div className="chat-history-pop">{history}</div></>}</div>
-          <button className="btn-quiet !p-1.5" aria-label="New chat" title="New chat" disabled={loading||creating} onClick={()=>{useAppStore.getState().setActiveConversation(null);setError(null);field.current?.focus();}}><SquarePen size={15}/></button>
-          {onClose&&<button className="btn-quiet !p-1.5" aria-label="Hide chat" title="Hide chat" onClick={onClose}><PanelRightClose size={15}/></button>}
+          <div className="relative"><button ref={historyButton} className="chat-toolbar-button btn-quiet !p-1.5" aria-label="Chats" title="Chats" aria-controls={historyId} aria-expanded={historyOpen} onClick={()=>setHistoryOpen(o=>!o)}><History size={15}/></button>
+            {historyOpen&&<><div className="popover-scrim" onClick={closeHistory}/><div ref={historyPanel} id={historyId} className="chat-history-pop" onKeyDown={event=>{if(event.key==="Escape"){event.preventDefault();event.stopPropagation();closeHistory();}}}>{history}</div></>}</div>
+          <button className="chat-toolbar-button btn-quiet !p-1.5" aria-label="New chat" title="New chat" disabled={loading||creating} onClick={()=>{useAppStore.getState().setActiveConversation(null);setError(null);field.current?.focus();}}><SquarePen size={15}/></button>
+          {onClose&&<button className="chat-toolbar-button btn-quiet !p-1.5" aria-label="Hide chat" title="Hide chat" onClick={onClose}><PanelRightClose size={15}/></button>}
         </header>}
-        <div className={"chat-message-scroll min-h-0 flex-1 overflow-y-auto "+(docked?"px-4 py-5":"px-8 py-8")} role="log" aria-label="Conversation">
-          <div className={(docked?"":"mx-auto max-w-3xl ")+"space-y-6"}>
+
+        <div className={"chat-message-scroll min-h-0 flex-1 overflow-y-auto "+(docked?"px-4 py-5":"px-8 py-8")} role="log" aria-label="Conversation" aria-busy={loading || sending}>
+          <div className={(docked?"":"mx-auto max-w-3xl ")+"chat-reading-column space-y-6"}>
             {loading&&<p role="status" className="text-xs text-zinc-500">Loading chats...</p>}
-            {!loading&&!messages.length&&!pendingMessage&&!failure&&<div className="chat-empty">
-              <span className="chat-hello" aria-hidden="true"><AgentBot seed="mavo" state="ready"/></span>
-              <h2>What can I help with?</h2>
-              <div className="suggestions">{SUGGESTIONS.map(text=><button key={text} type="button" className="suggestion" onClick={()=>{useAppStore.setState(st=>({chatInputs:{...st.chatInputs,[key]:text}}));field.current?.focus();}}>{text}</button>)}</div>
-            </div>}
+            {empty&&<ChatWelcome />}
             {timeline.map(item=>item.kind==="message"
               ?<ChatMessage key={item.message.id} role={item.message.role} content={item.message.content} names={crewNames} mentions={item.message.mentioned_crew_ids} agentMentions={item.message.mentioned_agent_ids} fresh={item.message.role==="assistant"&&freshReply(item.message.id)}/>
               :item.kind==="task"?<TaskRunCard key={item.run.id} run={item.run}/>
-              :<div key="setup" className="space-y-6 chat-setup-inline">{setupCards}</div>)}
-            {pendingMessage&&<><ChatMessage role="user" content={pendingMessage+attachedNote} names={crewNames}/>{streaming?<div className="message-content message-assistant streaming whitespace-pre-wrap text-[14px] leading-6 text-zinc-200" aria-live="polite">{streaming}</div>:<Thinking />}</>}
+              :<div key="setup" className="space-y-6 chat-setup-inline">{!setupOnRight && setupCards}</div>)}
+            {pendingMessage&&<><ChatMessage role="user" content={pendingMessage+attachedNote} names={crewNames}/>{streaming?<div className="message-content message-assistant streaming whitespace-pre-wrap text-[14px] leading-6 text-zinc-200" aria-live="polite"><ReplyInk loading>{streaming}</ReplyInk></div>:<Thinking />}</>}
             {failure&&!pendingMessage&&<><ChatMessage role="user" content={failure.message} names={crewNames}/><ChatFailure error={failure.error} problem={failure.problem} requestId={failure.requestId} onRetry={()=>field.current?.form?.requestSubmit()} onSettings={()=>useAppStore.getState().setPage('settings')}/></>}
             <ConversationActivities key={chat?.id??'new'} conversationId={chat?.id}/>
             <div ref={bottom}/>
           </div>
         </div>
         <form onSubmit={submit} className={"chat-composer "+(docked?"px-3 pb-3":"px-8 pb-7")}>
-          <div className={docked?"":"mx-auto max-w-3xl"}>
+          <div className={"chat-composer-column "+(docked?"":"mx-auto max-w-3xl")}>
             {(!core?.connected||error||(chatErrors[key]&&!failure))&&<div className="notice mb-3" role="status"><p>{error||core?.error||chatErrors[key]||"Connecting to Mavo…"}</p>{!core?.connected&&<button type="button" className="btn-quiet mt-2" disabled={checking} onClick={()=>void checkConnection()}>{checking?'Checking…':'Try again'}</button>}</div>}
             {refining&&<div className="mb-2 flex items-center justify-between text-xs text-zinc-500"><span>Changing {current?.name}</span><button type="button" className="btn-quiet" onClick={()=>useAppStore.setState(s=>({chatRefinements:{...s.chatRefinements,[key]:""}}))}>Cancel</button></div>}
             <div className="composer relative flex items-end gap-2 p-1.5">
               {mentions.length>0&&<CrewMentionMenu crews={mentions} active={Math.min(mentionAt,mentions.length-1)} onPick={pickMention} onHover={setMentionAt}/>}
-              <button type="button" className="btn-quiet !p-2" aria-label="Attach files" title="Attach files (saved in Knowledge)" disabled={attaching||attached.length>=5} onClick={()=>picker.current?.click()}>{attaching?<LoaderCircle size={16} className="animate-spin"/>:<Paperclip size={16}/>}</button>
               <input ref={picker} type="file" multiple hidden accept=".pdf,.docx,.txt,.md,.csv,.json,.png,.jpg,.jpeg" onChange={e=>{void attach(e.target.files);e.target.value="";}}/>
-              <div className="mention-field relative min-w-0 flex-1"><div ref={mirror} aria-hidden="true" className="mention-mirror px-2 py-2 text-sm"><MentionText text={input + "\n"} names={crewNames} /></div><textarea ref={field} aria-label="Message Mavo" aria-autocomplete="list" aria-controls={mentions.length?'crew-mention-options':undefined} aria-activedescendant={mentions.length?`crew-mention-${mentions[Math.min(mentionAt,mentions.length-1)].id}`:undefined} maxLength={8000} rows={1} onScroll={e=>{if(mirror.current)mirror.current.scrollTop=e.currentTarget.scrollTop;}} className="mention-input relative block min-h-9 w-full resize-none overflow-y-auto bg-transparent px-2 py-2 text-sm outline-none" value={input} onChange={e=>{const value=e.target.value;setCaret(e.target.selectionStart??value.length);setMentionAt(0);useAppStore.setState(s=>({chatInputs:{...s.chatInputs,[key]:value},chatMentions:{...s.chatMentions,[key]:editMentions(input,value,chosenMentions)}}));}} onSelect={e=>setCaret(e.currentTarget.selectionStart??0)} placeholder="Message Mavo" disabled={sending||creating||loading} onKeyDown={e=>{
+              <div className="mention-field relative min-w-0 flex-1"><div ref={mirror} aria-hidden="true" className="mention-mirror px-2 py-2 text-sm"><ComposerText text={input} names={crewNames} formation={formation.current} /></div><textarea ref={field} aria-label="Message Mavo" aria-autocomplete="list" aria-controls={mentions.length?'crew-mention-options':undefined} aria-activedescendant={mentions.length?`crew-mention-${mentions[Math.min(mentionAt,mentions.length-1)].id}`:undefined} maxLength={8000} rows={1} onScroll={e=>{if(mirror.current)mirror.current.scrollTop=e.currentTarget.scrollTop;}} className="mention-input relative block min-h-9 w-full resize-none overflow-y-auto bg-transparent px-2 py-2 text-sm outline-none" value={input} onChange={e=>{const value=e.target.value;const native=e.nativeEvent as InputEvent;const inserted=insertedLetters(input,value,native.inputType??"",!!native.isComposing,e.target.selectionStart);formation.current=inserted?{...inserted,id:++formationSequence.current,value}:null;setCaret(e.target.selectionStart??value.length);setMentionAt(0);useAppStore.setState(s=>({chatInputs:{...s.chatInputs,[key]:value},chatMentions:{...s.chatMentions,[key]:editMentions(input,value,chosenMentions)}}));}} onSelect={e=>setCaret(e.currentTarget.selectionStart??0)} placeholder="Message Mavo" disabled={sending||creating||loading} onKeyDown={e=>{
                 if(mentions.length>0){
                   if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();setMentionAt(i=>(i+(e.key==="ArrowDown"?1:mentions.length-1))%mentions.length);return;}
                   if((e.key==="Enter"&&!e.shiftKey)||e.key==="Tab"){e.preventDefault();pickMention(mentions[Math.min(mentionAt,mentions.length-1)]);return;}
                   if(e.key==="Escape"){e.preventDefault();setMentionClosed(input);return;}
                 }
                 if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/></div>
-              <button aria-label="Send message" className="composer-send" disabled={sending||creating||loading||!input.trim()||!core?.connected}>{sending?<LoaderCircle size={16} className="animate-spin"/>:<ArrowUp size={16}/>}</button>
+              <div className="composer-toolbar"><button type="button" className="btn-quiet composer-attach" aria-label="Attach files" title="Attach files (saved in Knowledge)" disabled={attaching||attached.length>=5} onClick={()=>picker.current?.click()}>{attaching?<LoaderCircle size={16} className="animate-spin"/>:<Paperclip size={16}/>}</button><span className="composer-guidance">{crew.length ? "@ to mention an agent" : "Describe what you need"}</span>{sending&&chat?<button type="button" aria-label="Stop" title="Stop" className="composer-send composer-stop" onClick={()=>stopCoreMessage(chat.id)}><Square size={12} fill="currentColor"/></button>
+                :<button aria-label="Send message" className="composer-send" disabled={sending||creating||loading||attaching||!input.trim()||!core?.connected}>{sending?<LoaderCircle size={14} className="animate-spin"/>:<ArrowUp size={14}/>}<span className="composer-send-word">Send</span></button>}</div>
             </div>
             {!!attached.length&&<div className="attach-chips" aria-label="Attached files">{attached.map(f=><span key={f.id}><Paperclip size={11}/><b title={f.name}>{f.name}</b><button type="button" className="btn-quiet !p-0.5" aria-label={`Remove ${f.name}`} onClick={()=>setAttached(a=>a.filter(x=>x.id!==f.id))}><X size={11}/></button></span>)}</div>}
             {!!chosenMentions.length&&<div className="mention-chips" aria-label="Addressed Crew">{chosenMentions.map(ref=><button type="button" key={`${ref.crewId}:${ref.start}`} style={{...identityStyle(identityColor(`crew:${ref.crewId}`)),color:'var(--identity)',borderColor:'var(--identity)'}} title={`Remove ${crew.find(c=>c.id===ref.crewId)?.name??ref.label}`} onClick={()=>{
               const next=input.slice(0,ref.start)+input.slice(ref.end);
               useAppStore.setState(s=>({chatInputs:{...s.chatInputs,[key]:next},chatMentions:{...s.chatMentions,[key]:editMentions(input,next,chosenMentions)}}));
             }}>{crew.find(c=>c.id===ref.crewId)?.name??ref.label} ×</button>)}</div>}
+            {!empty&&<p className="composer-keyboard-hint">Enter to send <span aria-hidden="true">·</span> Shift + Enter for a new line</p>}
           </div>
         </form>
+        {empty&&<ChatStarters onPick={pickSuggestion} />}
       </section>
-      {setupCards&&<aside className="chat-side" aria-label="Agents in this chat"><p className="chat-side-head">{shown.length>1?"Agents in this chat":"Agent in this chat"}</p><div className="space-y-4">{setupCards}</div></aside>}
+      {setupOnRight&&setupCards&&<aside className="chat-side" aria-label="Agents in this chat"><p className="chat-side-head">{shown.length>1?"Agents in this chat":"Agent in this chat"}</p><div className="space-y-4">{setupCards}</div></aside>}
     </div>
     {dialog&&<ChatDialog mode={dialog.mode} chat={dialog.chat} title={title} busy={dialogBusy} error={dialogError} onTitle={setTitle} onCancel={()=>setDialog(null)} onConfirm={()=>void confirmDialog()}/>}
   </div>;
@@ -280,5 +344,5 @@ function ChatMessage({ role, content, names = [],mentions=[],agentMentions=[],fr
 const EMPTY_MENTIONS:import('../lib/orchestration').MentionRef[]=[];
 
 export function Thinking() {
-  return <div role="status" className="thinking" aria-label="Thinking"><span className="thinking-bot"><AgentBot seed="mavo" state="working"/></span><span className="thinking-dots"><i/><i/><i/></span></div>;
+  return <div role="status" className="thinking" aria-label="Mavo is writing"><span className="thinking-word">Writing</span><span className="thinking-dots"><i/><i/><i/></span></div>;
 }

@@ -1,14 +1,6 @@
 """Safe OAuth diagnostics. Never surface provider response bodies or token values."""
 
 MESSAGES = {
-    "firebase_setup": "Add the Firebase Web app configuration in backend/firebase.json first.",
-    "workspace_owner": "Use the original Google account that owns this Windows workspace.",
-    "firebase_login": "Firebase login failed. Check Web configuration and enable Google sign-in.",
-    "firebase_provider": "Enable Google in Firebase Authentication → Sign-in method, then retry.",
-    "firebase_google_client": (
-        "Firebase rejected the Google credential. In Firebase's Google sign-in provider, "
-        "allow Mavo's existing Google client ID from the external project."
-    ),
     "consent_denied": "Google access was not approved. Check the test-user account and try again.",
     "invalid_client": "Google rejected the client ID or secret. Check Desktop app credentials.",
     "invalid_grant": "Google access expired. Reconnect Google to carry on.",

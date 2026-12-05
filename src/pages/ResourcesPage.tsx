@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CrewArt, HUES } from "../components/CrewArt";
+import { CloudSun, MapPin } from "lucide-react";
 import { GoogleAccountCard } from "../components/GoogleAccountCard";
 import { ConnectorAccounts } from "../components/ConnectorAccounts";
 import { TelegramCard } from "../components/TelegramCard";
@@ -121,14 +121,15 @@ export function ResourcesPage({setup=false}:{setup?:boolean}={}) {
   </>;
 }
 
-/** A resource as a card with its own little picture; the switch is the whole decision. */
+/** Compact native resource control; the switch remains the whole access decision. */
 function ResourceTile({scene, title, description, enabled, disabled, onToggle, busy = false}: {
   scene: string; title: string; description: string; enabled: boolean;
   disabled: boolean; onToggle: () => void; busy?: boolean;
 }) {
-  return <div className="tile lift" data-on={enabled} style={{["--hue" as string]: HUES[scene]}}>
-    <div className="tile-art" aria-hidden="true"><CrewArt template={scene} /></div>
+  const Icon = scene === "home" ? MapPin : CloudSun;
+  return <div className="tile resource-tile" data-on={enabled}>
     <div className="tile-body">
+      <span className="resource-tile-icon" aria-hidden="true"><Icon size={21} strokeWidth={1.6}/></span>
       <div className="min-w-0 flex-1"><h3>{title}</h3><p role={busy ? "status" : undefined}>{description}</p></div>
       <button type="button" role="switch" aria-label={title + " access"} aria-checked={enabled} className="resource-switch" disabled={disabled} onClick={onToggle}><span /></button>
     </div>

@@ -37,8 +37,8 @@ async def main():
     async def reply(route):
         url = urlsplit(route.request.url)
         assert route.request.method == "GET"
-        if url.path.endswith("/auth/firebase"):
-            value = {
+        if url.path.endswith("/session"):
+            value = {"ready": True, 
                 "configured": True,
                 "signed_in": False,
                 "phase": "idle",

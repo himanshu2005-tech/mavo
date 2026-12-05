@@ -1,7 +1,8 @@
 import { Brain, Check, CircleAlert, ListChecks, LoaderCircle, Maximize2, Minus, Network, Plus, ShieldCheck, Timer, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import type { CrewInstance, MemoryFact } from "../types";
-import { AgentBot, type BotState } from "./AgentBot";
+import type { BotState } from "./AgentBot";
+import { CrewAvatar } from "./CrewAvatar";
 import { triggerLine } from "./CrewCard";
 import { agentStyle } from "./CrewFan";
 import { CrewMembers } from './CrewMembers';
@@ -17,6 +18,8 @@ import type { TaskOnMap } from "../lib/taskTeams";
 import {executionLabel,executionSignals,type ExecutionFeed} from '../lib/executionSignals';
 import {freshHandoff,type AgentMessage} from '../lib/orchestration';
 import {mergeConnections} from '../lib/connectionInventory';
+import { useMotionSettings } from '../lib/motionPreferences';
+import { mapLabelScale } from '../lib/mapPresentation';
 
 export type Selection = { kind: "me" } | { kind: "agent"; id: string } | {kind:'member';crewId:string;id:string} | { kind: "resource" | "action" | "handoff"; key: string } | { kind: "task"; id: string } | { kind: "route"; key: string } | null;
 /** One of Mavo's models (a route: AIRouter in the cloud, Ollama on this computer). */
@@ -111,6 +114,7 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
   inventory?:GraphNode[]; connectionsLoading?:boolean;connectionsError?:string|null;
 }) {
   const { ordered, wired, outer, talks } = useGraphModel(crews, drafts,inventory);
+  const { enabled: motionEnabled } = useMotionSettings();
   const [expandedCrew,setExpandedCrew]=useState<string|null>(null);
   const signalNow=useNow(1000);
   const signals=useMemo(()=>executionSignals(execution,signalNow),[execution,signalNow]);
@@ -212,7 +216,7 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
     return () => watch.disconnect();
   }, []);
   const free = Math.max(320, size.w - inset);
-  const connectionWidth = Math.min(228,Math.max(176,Math.floor(free*.26)));
+  const connectionWidth = Math.min(248,Math.max(184,Math.floor(free*.24)));
   const mapLeft = connectionWidth+40;
   // What should stay in sight: the picked thing and what it is connected to.
   const targetKey = JSON.stringify(selection);
@@ -331,7 +335,7 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
   }, [traceKey, layout, wired, brains, routes,signals]);
   const picked = (s: Selection) => JSON.stringify(s) === JSON.stringify(selection);
   return <div className="graph-canvas" ref={box} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; setDragging(false); }} onMouseLeave={() => point(null)} data-dragging={dragging} data-focus={!!lit} data-many={many} data-links={showLinks} data-clocks={showClocks} data-zoom={detailAt(view.k)}
-    style={{ ["--lift" as string]: Math.min(4, Math.max(1, 0.85 / view.k)), ["--clock-lift" as string]:Math.max(1,0.9/view.k), ["--live-lift" as string]: Math.max(1, 0.85 / view.k), ["--lift-soft" as string]: Math.min(2.6, Math.max(1, 0.62 / view.k)), ["--far" as string]: Math.min(2.2, Math.max(1, 0.5 / view.k)) } as CSSProperties}>
+    style={{ ["--map-label-scale" as string]: mapLabelScale(view.k, ordered.length), ["--lift" as string]: Math.min(4, Math.max(1, 0.85 / view.k)), ["--clock-lift" as string]:Math.max(1,0.9/view.k), ["--live-lift" as string]: Math.max(1, 0.85 / view.k), ["--lift-soft" as string]: Math.min(2.6, Math.max(1, 0.62 / view.k)), ["--far" as string]: Math.min(2.2, Math.max(1, 0.5 / view.k)) } as CSSProperties}>
     <div className="graph-world" style={{ width: layout.W, height: layout.H, transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
       <svg className="graph-wires" width={layout.W} height={layout.H} aria-hidden="true">
         {ordered.map(crew => { const a = layout.agents[crew.id]; return <line key={"s" + crew.id} className="wire wire-spoke" data-identity={`crew:${crew.id}`} data-state={stopped.has(crew.id)?"stopped":undefined} style={colorStyle(`crew:${crew.id}`)} data-on={!lit || lit.agents.has(crew.id)} data-flow={working.has(crew.id) ? "out" : undefined} x1={c.x} y1={c.y} x2={a.x} y2={a.y} />; })}
@@ -353,7 +357,7 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
           const a = layout.agents[from], b = layout.agents[to]; if (!a || !b) return null;
           const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, k = { x: m.x + (c.x - m.x) * 0.45, y: m.y + (c.y - m.y) * 0.45 };
           const id = `talk-${from}-${to}`, on = !lit || (lit.agents.has(from) && lit.agents.has(to));
-          const forward=freshHandoff(messages,from,to,signalNow),live=forward??freshHandoff(messages,to,from,signalNow);
+          const forward=freshHandoff(messages,from,to,signalNow),live=motionEnabled?(forward??freshHandoff(messages,to,from,signalNow)):null;
           return <g key={id} data-on={on} data-state={stopped.has(from)||stopped.has(to)?"stopped":undefined} data-identity={`crew:${to}`} style={colorStyle(`crew:${to}`)}><path id={id} className="wire wire-talk" data-identity={`crew:${to}`} data-state={stopped.has(from)||stopped.has(to)?"stopped":undefined} d={`M${a.x},${a.y} Q${k.x},${k.y} ${b.x},${b.y}`} />
             {live&&<circle key={live.id} className="wire-pulse" data-message={live.id} r={3.6}><animateMotion dur="2.4s" repeatCount="2" keyPoints={forward?'0;1':'1;0'} keyTimes="0;1" calcMode="linear"><mpath href={"#" + id} /></animateMotion></circle>}</g>;
         })}
@@ -364,7 +368,7 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
             <line className="wire wire-task" x1={c.x} y1={c.y} x2={place.hub.x} y2={place.hub.y} />
             {t.members.map((m, k) => {
               const point=place.members[k];if(!point)return null;
-              const live=messages.find(message=>(message.sender===m.id||message.recipient===m.id)&&signalNow-Date.parse(message.created_at)>=0&&signalNow-Date.parse(message.created_at)<8000);
+              const live=motionEnabled?messages.find(message=>(message.sender===m.id||message.recipient===m.id)&&signalNow-Date.parse(message.created_at)>=0&&signalNow-Date.parse(message.created_at)<8000):undefined;
               const id=`task-wire-${t.run.id}-${k}`;
               return <g key={m.id??m.name}><path id={id} className="wire wire-task-member" data-flow={m.state==='working'?'out':undefined} d={`M${place.hub.x},${place.hub.y} L${point.x},${point.y}`}/>
                 {live&&<circle className="wire-pulse" data-message={live.id} r={3}><animateMotion dur="2s" repeatCount="2" keyPoints={live.sender===m.id?'1;0':'0;1'} keyTimes="0;1" calcMode="linear"><mpath href={`#${id}`}/></animateMotion></circle>}
@@ -429,10 +433,10 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
         const liveLabel=live?`${executionLabel(live.stage)}${live.stage==='requesting'?` · ${route?.name??live.provider??'Model'}`:''}`:null;
         return <button key={crew.id} className="graph-agent" style={{ ...pos(layout.agents[crew.id]), ...agentStyle(crew), ["--i" as string]: Math.min(i + 1, 24) }} data-identity={`crew:${crew.id}`} data-state={state} data-activity={activity} data-execution={live?.stage} data-live-detail={liveDetails.has(crew.id)&&(!lit||lit.agents.has(crew.id))} data-motion={motion} data-listen={listens(crew) && state === "running"} data-dim={!!lit && !lit.agents.has(crew.id)} aria-pressed={picked(sel)}
           {...hoverable(sel)} onClick={() => onSelect(sel)} title={`${crew.name}: ${liveLabel??(activity==="waiting"?workerLabel(crew):STATE_WORD[state])}`}>
-          <span className="map-face has-bot"><AgentBot seed={crew.id} state={botState(crew, activity==="working")} />{(activity==="ready"||activity==="working")&&
+          <span className="map-face has-bot"><CrewAvatar crew={crew} state={botState(crew, activity==="working")} />{(activity==="ready"||activity==="working")&&
             <svg className="agent-state-ring" viewBox="0 0 40 40" aria-hidden="true">
-              <circle className="agent-ring-track" cx="20" cy="20" r="17"/>
-              <circle className="agent-ring-motion" cx="20" cy="20" r="17" pathLength="100"/>
+              <path className="agent-ring-track" d="M20 2Q22 2 24 4L36 16Q40 20 36 24L24 36Q20 40 16 36L4 24Q0 20 4 16L16 4Q18 2 20 2Z"/>
+              <path className="agent-ring-motion" d="M20 2Q22 2 24 4L36 16Q40 20 36 24L24 36Q20 40 16 36L4 24Q0 20 4 16L16 4Q18 2 20 2Z" pathLength="100"/>
             </svg>}</span>
           <span className="graph-agent-text"><b>{crew.name}</b>{crew.cycle?<span className="cycle-line" data-asking={!!crew.cycle.question}>
             <span>{cycleLine(crew)}</span>
@@ -476,11 +480,11 @@ export function AgentGraph({ crews, drafts, me, memory, selection, hits, inset =
       <button className="btn-quiet !p-1.5" aria-label="Show scheduled-run dots" title="Show green countdown dots for scheduled agents" aria-pressed={showClocks} onClick={()=>setShowClocks(value=>!value)}><Timer size={14}/></button>
     </div>
     <div className="graph-legend" aria-label="Graph help" style={{ maxWidth: Math.max(160, free - 200) }}>
-      <span><i className="lg-link lg-route-link"/>Model route</span>
-      <span><i className="lg-link lg-resource-link"/>Resource</span>
-      <span><i className="lg-link lg-action-link"/>Action</span>
+      <span><i className="lg-link lg-route-link"/>Thinks with</span>
+      <span><i className="lg-link lg-resource-link"/>Reads</span>
+      <span><i className="lg-link lg-action-link"/>Does</span>
       <span><i className="lg-link lg-pending-link"/>Needs access</span>
-      <span>Grey dashed: stopped</span>
+      <span><i className="lg-link lg-stopped-link"/>Stopped</span>
       <span><i className="lg-clock"/>Next scheduled run</span>
     </div>
   </div>;

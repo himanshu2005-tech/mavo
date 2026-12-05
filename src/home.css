@@ -308,10 +308,11 @@
 .handover-context summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 
 /* The chat dock's one bar: Chat or Updates, as two words. */
-.dock-tabs { display: flex; align-items: stretch; gap: 18px; height: 100%; padding-left: 6px; }
-.dock-tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 0; border-radius: 0; font-size: 13px; font-weight: 500; color: var(--faint); transition: color .12s; }
-.dock-tabs button:hover { color: var(--text); }
-.dock-tabs button[aria-selected=true] { color: var(--text); background: linear-gradient(90deg, var(--c-blue), var(--c-violet)) bottom / 100% 1.5px no-repeat; }
+.dock-tabs { display:flex; align-items:center; gap:4px; min-width:0; height:auto; padding:0; border-radius:0; background:transparent; }
+.dock-tabs button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:34px; padding:6px 12px; border:0; border-radius:3px; font-size:13px; line-height:20px; font-weight:500; white-space:nowrap; color:var(--muted); background:transparent; box-shadow:none; transition:color .12s,background-color .12s; }
+.dock-tabs button:hover { color:var(--text); background:var(--fill); }
+.dock-tabs button[aria-selected=true] { color:var(--text); background:var(--fill-hover); box-shadow:none; font-weight:600; }
+.dock-tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .dock-count { min-width: 16px; padding: 0 5px; border-radius: 4px; font-style: normal; font-size: 10.5px; line-height: 16px; text-align: center; color: var(--black-2); background: var(--warn); }
 .chat-dock .chat-dock-inner .chat-dock-bar { height: 40px; }
 

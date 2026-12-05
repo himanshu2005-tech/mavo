@@ -73,6 +73,52 @@ def message(key="m", recipients=None, **extra):
     )
 
 
+def test_structured_result_roundtrips_with_independent_recipient_delivery(store):
+    from mavo.agent_protocol import AgentContent
+
+    content = AgentContent(
+        summary="One open role",
+        data={
+            "records": [{"title": "AI Intern", "status": "open"}],
+            "coverage": {"rows_read": 20, "total_rows": 126, "complete": False},
+        },
+    )
+    with store() as session:
+        row = publish(session, message(content=content))
+        row_id = row.id
+        publish(session, message(content=content))
+        session.commit()
+    with store() as session:
+        row = session.get(AgentEnvelope, row_id)
+        assert AgentContent.model_validate(row.payload["content"]) == content
+        assert len(list(session.scalars(select(AgentDelivery)))) == 2
+        with pytest.raises(ValueError, match="Idempotency"):
+            publish(session, message(content=AgentContent(data={"different": True})))
+
+
+def test_legacy_message_retry_preserves_identity_without_rewriting_payload(store):
+    from mavo.agent_protocol import AgentContent
+
+    with store() as session:
+        row = publish(session, message())
+        row_id = row.id
+        row.payload = {k: v for k, v in row.payload.items() if k != "content"}
+        session.commit()
+    with store() as session:
+        row = publish(
+            session,
+            message(
+                content=AgentContent(
+                    summary="Checked findings",
+                    data={"extra": "new-format retry"},
+                )
+            ),
+        )
+        assert row.id == row_id
+        assert "content" not in row.payload
+        assert len(list(session.scalars(select(AgentDelivery)))) == 2
+
+
 def test_deleted_crew_requests_disappear_but_audit_and_other_updates_survive(client, auth):
     runtime = client.app.state.crew_runtime
     with runtime.factory() as session:
@@ -441,6 +487,56 @@ def test_permission_request_is_typed_and_grant_is_user_only(client, auth):
         assert "device:read" in crew.permissions
         assert "action:terminal.run" not in crew.permissions
         assert crew.runtime_state == "waiting"
+
+
+def test_permission_alerts_are_durable_deduplicated_and_closed_after_grant(client, auth):
+    from mavo.database import ReminderEvent
+
+    runtime = client.app.state.crew_runtime
+    with runtime.factory() as session:
+        crew = CrewInstance(
+            id="cleanup",
+            name="Disk Guardian",
+            template_id="computer",
+            status="active",
+            responsibilities="Clean old temp files",
+            provider="ollama",
+            model="m",
+            permissions=["device:read"],
+            runtime_state="needs_input",
+            is_running=True,
+        )
+        session.add(crew)
+        session.flush()
+        cap = MissingCapability(
+            capability="device:clean_temp",
+            risk="change",
+            setup="grant",
+            scope={"older_than_days": ["1"], "recycle_bin": ["false"]},
+            explanation="Clean old temp files only",
+        )
+        a = request_capability(session, crew, cap, run_id="first")
+        b = request_capability(session, crew, cap, run_id="next")
+        assert a.id == b.id
+        request_id = a.id
+        session.commit()
+        assert len(list(session.scalars(select(ReminderEvent)))) == 1
+    assert client.get(f"/api/v1/orchestration/events/{request_id}").status_code == 401
+    detail = client.get(f"/api/v1/orchestration/events/{request_id}", headers=auth)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["payload"]["capability"]["scope"]["recycle_bin"] == ["false"]
+    granted = client.post(
+        f"/api/v1/orchestration/events/{request_id}/answer",
+        headers=auth,
+        json={"revision": 0, "decision": "grant"},
+    )
+    assert granted.status_code == 200, granted.text
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, "cleanup")
+        assert "device:clean_temp" in crew.permissions
+        assert "action:terminal.run" not in crew.permissions
+        assert session.scalar(select(ReminderEvent)).status == "dismissed"
+        assert request_capability(session, crew, cap) is None
 
 
 def test_two_pending_questions_require_explicit_step_and_survive_no_live_future(client, auth):

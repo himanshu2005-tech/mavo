@@ -8,6 +8,7 @@ import httpx
 
 from mavo.database import CrewInstance, ReminderEvent, utcnow
 from mavo.telegram import plain
+from tests.test_planner import planning  # noqa: F401
 
 TOKEN = "123456789:" + "A" * 35
 ME = 777
@@ -110,6 +111,39 @@ def test_linking_needs_the_one_time_code_and_strangers_are_ignored(client, auth)
     assert len(tg["sent"]) == before  # nobody else gets a reply
 
 
+def test_permission_alert_grant_uses_same_authority_and_rejects_replay(client, auth):
+    from mavo.orchestration import MissingCapability, request_capability
+
+    runtime, bridge, tg = linked(client, auth)
+    crew_id = add_crew(runtime, "Space Guardian")
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        request_capability(
+            session,
+            crew,
+            MissingCapability(
+                capability="device:read",
+                setup="grant",
+                explanation="Read storage counters",
+            ),
+        )
+        session.commit()
+    asyncio.run(bridge.deliver())
+    alert = tg["sent"][-1]
+    data = alert["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    assert data.startswith("g:") and len(data.encode()) <= 64
+    query = {"id": "callback", "data": data, "message": {"chat": {"id": ME}}}
+    asyncio.run(bridge.choice({**query, "message": {"chat": {"id": 9999}}}))
+    with runtime.factory() as session:
+        assert "device:read" not in session.get(CrewInstance, crew_id).permissions
+    asyncio.run(bridge.choice(query))
+    with runtime.factory() as session:
+        assert "device:read" in session.get(CrewInstance, crew_id).permissions
+        assert "action:terminal.run" not in session.get(CrewInstance, crew_id).permissions
+    asyncio.run(bridge.choice(query))
+    assert "already resolved" in tg["sent"][-1]["text"]
+
+
 def test_a_tagged_message_talks_to_that_agent_and_a_late_answer_follows(client, auth):
     runtime, bridge, tg = linked(client, auth)
     crew_id = add_crew(runtime)
@@ -130,12 +164,19 @@ def test_a_tagged_message_talks_to_that_agent_and_a_late_answer_follows(client, 
     answers["q1"] = {"id": "q1", "answer": r"\textbf{Keep going.}", "pending": False}
     asyncio.run(bridge.tick(0))
     assert tg["sent"][-1]["text"] == "<b>Momentum Spark</b>\n<b>Keep going.</b>"
-    # Untagged, it asks which agent and lists them.
-    tg["inbox"] = [message("give me a quote")]
-    asyncio.run(bridge.tick(0))
-    assert (
-        "Which agent" in tg["sent"][-1]["text"] and "@Signal Inbox Brief" in tg["sent"][-1]["text"]
-    )
+    # Untagged messages now go to Core, without guessing an agent.
+    from unittest.mock import AsyncMock
+
+    runtime.planner.turn = AsyncMock(return_value={"reply": "A small step matters."})
+
+    async def core_turn():
+        tg["inbox"] = [message("give me a quote")]
+        await bridge.tick(0)
+        await asyncio.gather(*list(bridge.jobs))
+
+    asyncio.run(core_turn())
+    assert runtime.planner.turn.call_args.args[0].message == "give me a quote"
+    assert "small step" in tg["sent"][-1]["text"]
 
 
 def test_alerts_go_to_telegram_once_when_chosen_and_questions_answer_from_there(client, auth):
@@ -376,3 +417,324 @@ def test_remind_you_goes_where_the_person_chose(client, auth):
         session.commit()
         assert not reaches_person(workers, crew)
         assert workers.remind_user(crew, "x") == []
+
+
+def test_a_change_waiting_for_the_ok_is_answered_from_telegram_with_approve_or_deny(client, auth):
+    """An agent's reply waited for an OK nobody saw. On Telegram it comes with Approve and
+    Deny; a command is approved only in the app, where its text can be read."""
+    from mavo.database import ActionRequest
+    from mavo.reminders import approval_alert
+
+    runtime, bridge, tg = linked(client, auth)
+    crew_id = add_crew(runtime, name="Meeting Steward")
+    now = utcnow()
+
+    def held(operation, arguments):
+        with runtime.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            crew.configuration_plan = {
+                "ask_first_choice": True,
+                "ask_first": {"since": now.isoformat(), "count": 3},
+            }
+            row = ActionRequest(
+                crew_id=crew_id,
+                operation=operation,
+                arguments=arguments,
+                status="pending",
+                account_subject="local",
+                source="agent",
+                fingerprint=operation,
+                policy_revision="r",
+            )
+            session.add(row)
+            session.flush()
+            approval_alert(session, crew, row.id, f"Waiting for your OK: {operation}")
+            session.commit()
+            return row.id
+
+    def press(data):
+        before = len(tg["sent"])
+        tg["inbox"] = [
+            {
+                "update_id": 5000 + len(tg["sent"]),
+                "callback_query": {"id": "cb", "data": data, "message": {"chat": {"id": ME}}},
+            }
+        ]
+        asyncio.run(bridge.tick(0))
+        # What it said back (an alert due in the same round may go out too).
+        said = [m["text"] for m in tg["sent"][before:] if "Waiting for your OK" not in m["text"]]
+        return said[-1] if said else ""
+
+    reply = held(
+        "gmail.send",
+        {"to": "rahul@example.com", "subject": "Re: Meeting", "body": "Friday 3:30 PM works."},
+    )
+    asyncio.run(bridge.tick(0))
+    sent = [m for m in tg["sent"] if "Meeting Steward" in m["text"]][-1]
+    buttons = sent["reply_markup"]["inline_keyboard"][0]
+    assert [b["text"] for b in buttons] == ["Approve", "Deny"]
+    assert press(buttons[1]["callback_data"]) == "Denied. Nothing was done."
+    with runtime.factory() as session:
+        assert session.get(ActionRequest, reply).status == "rejected"
+    assert press(buttons[1]["callback_data"]) == "This change is no longer waiting."
+    command = held("terminal.run", {"shell": "echo hi", "folder": "C:/x"})
+    assert "approved in the Mavo app" in press(f"p:{command}:y")
+    with runtime.factory() as session:
+        assert session.get(ActionRequest, command).approved_by != "user"
+
+
+def test_on_telegram_a_waiting_change_offers_the_agents_own_answers(client, auth):
+    """The buttons are what the agent's planner expected the person to say; one that is not a
+    yes is told to the agent instead."""
+    from mavo.database import ActionRequest
+    from mavo.google_actions import keep_choices
+    from mavo.reminders import approval_alert
+
+    runtime, bridge, tg = linked(client, auth)
+    crew_id = add_crew(runtime, name="Meeting Steward")
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        row = ActionRequest(
+            crew_id=crew_id,
+            operation="calendar.create",
+            arguments={},
+            status="pending",
+            account_subject="local",
+            source="agent",
+            fingerprint="choices",
+            policy_revision="r",
+        )
+        session.add(row)
+        session.flush()
+        approval_alert(session, crew, row.id, "Waiting for your OK: Create event")
+        keep_choices(
+            crew,
+            row.id,
+            [{"say": "Yes, book it", "go": True}, {"say": "Make it Friday instead", "go": False}],
+        )
+        session.commit()
+        change = row.id
+    asyncio.run(bridge.tick(0))
+    sent = [m for m in tg["sent"] if "Meeting Steward" in m["text"]][-1]
+    rows = sent["reply_markup"]["inline_keyboard"]
+    assert [r[0]["text"] for r in rows] == ["Yes, book it", "Make it Friday instead"]
+    tg["inbox"] = [
+        {
+            "update_id": 9001,
+            "callback_query": {
+                "id": "cb",
+                "data": rows[1][0]["callback_data"],
+                "message": {"chat": {"id": ME}},
+            },
+        }
+    ]
+    asyncio.run(bridge.tick(0))
+    assert tg["sent"][-1]["text"] == "Told it: Make it Friday instead"
+    with runtime.factory() as session:
+        assert session.get(ActionRequest, change).status == "rejected"
+
+
+def test_typing_slash_lists_every_agent_and_its_command_talks_to_it(client, auth):
+    """Telegram has no list for "@" in a bot's chat; "/" lists the bot's commands, so each agent
+    is one, and "/mail_day_desk ..." talks to it."""
+    import json as _json
+
+    runtime, bridge, tg = linked(client, auth)
+    crew_id = add_crew(runtime, "Mail Day Desk")
+    sent_commands = []
+    inner = bridge.transport.handler
+
+    async def handler(request):
+        if request.url.path.endswith("/setMyCommands"):
+            sent_commands.append(_json.loads(request.content)["commands"])
+        return await inner(request)
+
+    bridge.transport = httpx.MockTransport(handler)
+    asked = []
+
+    async def ask(crew, payload):
+        asked.append((crew, payload.question))
+        return {"id": "q", "kind": "chat", "answer": "On it.", "pending": False}
+
+    runtime.ask_crew = ask
+    tg["inbox"] = [message("/mail_day_desk did Rahul reply?")]
+    asyncio.run(bridge.tick(0))
+    assert asked == [(crew_id, "did Rahul reply?")]
+    names = [c["command"] for c in sent_commands[-1]]
+    assert {"help", "agents", "fact", "new", "run", "stop"} <= set(names)
+    assert "mail_day_desk" in names
+    asyncio.run(bridge.tick(0))
+    assert len(sent_commands) == 1  # sent again only when the agents change
+
+
+def test_from_the_phone_a_fact_and_a_file_go_to_knowledge(client, auth, tmp_path, monkeypatch):
+    import mavo.knowledge_files as knowledge_files
+
+    runtime, bridge, tg = linked(client, auth)
+    monkeypatch.setattr(knowledge_files, "ACTIVE", tmp_path)
+    tg["inbox"] = [message("/fact My LinkedIn is linkedin.com/in/asha")]
+    asyncio.run(bridge.tick(0))
+    assert "Kept in Knowledge" in tg["sent"][-1]["text"]
+    facts = client.get("/api/v1/memory", headers=auth).json()
+    assert any("linkedin.com/in/asha" in f["text"] for f in facts)
+    tg["inbox"] = [message("/fact my password is hunter2-Secret!9")]
+    asyncio.run(bridge.tick(0))
+    assert "never keeps those" in tg["sent"][-1]["text"]
+    inner = bridge.transport.handler
+
+    async def handler(request):
+        if "/file/bot" in request.url.path:
+            return httpx.Response(200, content=b"%PDF-1.4 resume")
+        if request.url.path.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "docs/r.pdf"}})
+        return await inner(request)
+
+    bridge.transport = httpx.MockTransport(handler)
+    upload = message("")
+    upload["message"].pop("text")
+    upload["message"]["document"] = {"file_id": "F1", "file_name": "Resume.pdf", "file_size": 15}
+    upload["message"]["caption"] = "my resume"
+    tg["inbox"] = [upload]
+    asyncio.run(bridge.tick(0))
+    saved = knowledge_files.listing(tmp_path)
+    assert [(f["name"], f.get("about")) for f in saved] == [("Resume.pdf", "my resume")]
+    assert "Saved <b>Resume.pdf</b> in Knowledge" in tg["sent"][-1]["text"]
+
+
+def test_new_asks_mavo_core_to_make_the_agent_and_says_where_to_finish(client, auth):
+    runtime, bridge, tg = linked(client, auth)
+    asked = []
+
+    async def turn(payload):
+        asked.append(payload.message)
+        return {"reply": "I've drafted Inbox Helper for you.", "draft_id": "draft-fixture"}
+
+    runtime.planner.turn = turn
+
+    async def go():
+        tg["inbox"] = [message("/new reply to my mail and book meetings")]
+        await bridge.tick(0)
+        await asyncio.gather(*list(bridge.jobs))
+
+    asyncio.run(go())
+    assert asked == ["reply to my mail and book meetings"]
+    assert "drafted Inbox Helper" in tg["sent"][-1]["text"]
+    # Finished on the phone now, not sent to the computer.
+    assert "Open Mavo on your computer" not in tg["sent"][-1]["text"]
+
+
+def tap(data, update_id=[5000]):  # noqa: B006 - a counter
+    update_id[0] += 1
+    return {
+        "update_id": update_id[0],
+        "callback_query": {"id": f"q{update_id[0]}", "data": data, "message": {"chat": {"id": ME}}},
+    }
+
+
+def test_a_new_agent_is_made_and_turned_on_from_the_phone(planning, monkeypatch):
+    from tests.test_planner import mail_decision
+
+    client, auth, runtime, coordinator = planning
+    _, bridge, tg = linked(client, auth)
+    client.post("/api/v1/routes", headers=auth, json={"name": "Agent", "provider": "ollama", "model": "t"})
+    monkeypatch.setattr(
+        runtime.planner.google, "status", lambda: {"capabilities": ["gmail:read", "gmail:body"]}
+    )
+    coordinator.decision = mail_decision()
+
+    async def go(*updates):
+        tg["inbox"] = list(updates)
+        await bridge.tick(0)
+        await asyncio.gather(*list(bridge.jobs))
+
+    asyncio.run(go(message("/new watch my college mail")))
+    card = tg["sent"][-1]
+    assert "New agent: Important mail" in card["text"]
+    assert "It will read" in card["text"] and "Send you alerts" in card["text"]
+    buttons = [b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row]
+    on = next(b for b in buttons if b.endswith(":on"))
+    crew_id = on.split(":")[1]
+    with runtime.factory() as session:
+        assert session.get(CrewInstance, crew_id).status == "draft"  # nothing allowed yet
+    asyncio.run(go(tap(on)))
+    assert "Important mail" in tg["sent"][-1]["text"]
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        assert crew.status != "draft" or crew.configuration_plan.get("setup_confirmed")
+        assert "google:gmail:read" in crew.permissions and "google:gmail:body" in crew.permissions
+    # /setup has nothing left to turn on.
+    asyncio.run(go(message("/setup")))
+    assert "No agent is waiting" in tg["sent"][-1]["text"]
+
+
+def test_an_agent_is_deleted_from_the_phone_only_after_confirming(client, auth):
+    from tests.test_crew_v2 import seed
+
+    runtime, bridge, tg = linked(client, auth)
+    with runtime.factory() as session:
+        crew_id = seed(session).id
+        session.commit()
+
+    async def go(*updates):
+        tg["inbox"] = list(updates)
+        await bridge.tick(0)
+
+    asyncio.run(go(message("/delete Internships")))
+    assert "Delete <b>Internships</b>?" in tg["sent"][-1]["text"]
+    asyncio.run(go(tap(f"d:{crew_id}:n")))
+    with runtime.factory() as session:
+        assert session.get(CrewInstance, crew_id) is not None
+    asyncio.run(go(tap(f"d:{crew_id}:y")))
+    assert "Deleted <b>Internships</b>" in tg["sent"][-1]["text"]
+    with runtime.factory() as session:
+        assert session.get(CrewInstance, crew_id) is None
+
+
+def test_a_change_mavo_proposes_is_applied_from_the_phone(client, auth):
+    from mavo.configuration import ConfigurationProposal, propose
+    from mavo.database import ConfigurationEdit, Conversation
+    from tests.test_crew_v2 import seed
+
+    runtime, bridge, tg = linked(client, auth)
+    with runtime.factory() as session:
+        crew = seed(session)
+        chat = Conversation(title="Telegram")
+        session.add(chat)
+        session.flush()
+        crew_id, chat_id = crew.id, chat.id
+        session.commit()
+    started = utcnow() - timedelta(seconds=1)
+    with runtime.factory() as session:
+        edit = propose(
+            session,
+            ConfigurationProposal(
+                crew_id=crew_id,
+                scope="persistent",
+                changes={"review_interval_minutes": 180},
+                reason="Every 3 hours",
+            ),
+            "fixture-key",
+            conversation_id=chat_id,
+        )
+        edit_id = edit.id
+        session.commit()
+    asyncio.run(bridge.offer_changes(chat_id, started))
+    offer = tg["sent"][-1]
+    assert "Change Internships" in offer["text"] and "180" in offer["text"]
+    tg["inbox"] = [tap(f"c:{edit_id}:y")]
+    asyncio.run(bridge.tick(0))
+    assert "Changed." in tg["sent"][-1]["text"]
+    with runtime.factory() as session:
+        assert session.get(ConfigurationEdit, edit_id).status == "applied"
+        assert session.get(CrewInstance, crew_id).review_interval_minutes == 180
+
+
+def test_remember_saves_a_fact_like_fact(client, auth):
+    from mavo.shared_memory import facts
+
+    runtime, bridge, tg = linked(client, auth)
+    tg["inbox"] = [message("/remember My exams end on 20 December")]
+    asyncio.run(bridge.tick(0))
+    assert "Kept in Knowledge" in tg["sent"][-1]["text"]
+    with runtime.factory() as session:
+        assert any("exams end on 20 December" in f["text"] for f in facts(session))

@@ -6,6 +6,7 @@ Results and measured call counts are persisted on the source draft, not inferred
 
 import asyncio
 import logging
+import time
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -29,7 +30,9 @@ from mavo.verification_preview import (
 )
 
 logger = logging.getLogger(__name__)
-FIRST_RUN_TIMEOUT = 240
+# A two-member news agent reads ~40 headlines in 3-5 model calls, with room for one try again
+# in the same run: 240 seconds ran out on it.
+FIRST_RUN_TIMEOUT = 360
 BROWSER_FIRST_RUN_TIMEOUT = 420
 
 
@@ -118,6 +121,91 @@ def recover_first_runs(factory):
             )
             source.configuration_plan = {**source.configuration_plan, "first_run": record}
         session.commit()
+
+
+def show_progress(runtime, crew_id, record, adapter_id, run_id=None) -> None:
+    """While the test runs: its steps, which is going, and the latest thing it said it is doing
+    ("Reading 9 news feeds", "Trying another way"), on the setup card, so the person can see
+    it working and wait. Plain words only; never what it read."""
+    try:
+        with runtime.factory() as session:
+            query = select(TaskRun).where(TaskRun.crew_id == adapter_id)
+            if run_id:
+                query = query.where(TaskRun.id != run_id)
+            run = session.scalar(query.order_by(TaskRun.created_at.desc()))
+            steps, now = [], ""
+            if run:
+                by_id = {s["id"]: s for s in run.steps or []}
+                for planned in (run.plan or {}).get("steps") or []:
+                    done = by_id.get(planned.get("id"), {})
+                    steps.append(
+                        {
+                            "title": str(
+                                planned.get("run_text") or planned.get("title") or "Working"
+                            )[:80],
+                            "status": done.get("status") or "waiting",
+                        }
+                    )
+                    for thought in done.get("thinking") or []:
+                        text = str((thought or {}).get("text") or "").strip()
+                        if text and (thought or {}).get("tool") != "action":
+                            now = text[:120]
+            source = session.get(CrewInstance, crew_id)
+            if not source or source.runtime_generation != record.get("generation"):
+                return
+            current = dict((source.configuration_plan or {}).get("first_run") or {})
+            if current.get("status") != "running":
+                return
+            live = {"steps": steps[:8], "now": now, "second": bool(run_id)}
+            if current.get("live") == live:
+                return  # nothing new to show: the card is not touched
+            current["live"] = live
+            source.configuration_plan = {**source.configuration_plan, "first_run": current}
+            session.commit()
+    except Exception:  # noqa: BLE001 - progress is for show; the test goes on regardless
+        logger.debug("Test progress not shown for %s", crew_id, exc_info=True)
+
+
+def caught_alerts(session, adapter_id) -> list[str]:
+    """The alerts the test caught so far, from the test agent and its members."""
+    adapter = session.get(CrewInstance, adapter_id)
+    if adapter is None:
+        return []
+    crews = [adapter, *[a.worker for a in adapter.agents if a.worker and a.worker is not adapter]]
+    return [text for crew in crews for text in (crew.observation or {}).get("test_alerts", [])]
+
+
+async def run_again(runtime, crew_id, record, adapter_id, first_id) -> dict:
+    """A thorough test: once more on the same data, as its next run would be. Whether it would
+    alert the person again, and with the same words, is shown; a failure here fails it."""
+    with runtime.factory() as session:
+        before = caught_alerts(session, adapter_id)
+        adapter = session.get(CrewInstance, adapter_id)
+        adapter.observation = {**(adapter.observation or {}), "manual_run_request": "repeat"}
+        adapter.runtime_state, adapter.next_run_at = "waiting", utcnow()
+        session.commit()
+    await runtime.work(adapter_id)
+    shown_at = 0.0
+    while True:
+        if time.monotonic() - shown_at > 1:
+            shown_at = time.monotonic()
+            show_progress(runtime, crew_id, record, adapter_id, first_id)
+        with runtime.factory() as session:
+            run = session.scalar(
+                select(TaskRun)
+                .where(TaskRun.crew_id == adapter_id, TaskRun.id != first_id)
+                .order_by(TaskRun.created_at.desc())
+            )
+            if run and run.status != "running":
+                if run.status != "done":
+                    raise ValueError("Its second run failed: " + (run.error or "it did not finish"))
+                again = caught_alerts(session, adapter_id)[len(before) :]
+                return {
+                    "alert": (again[-1] if again else "")[:800],
+                    "quiet": not again,
+                    "repeated": any(a in before for a in again),
+                }
+        await asyncio.sleep(0.3)
 
 
 async def verify_once(runtime, crew_id, sample=None):
@@ -287,6 +375,12 @@ async def verify_once(runtime, crew_id, sample=None):
                     # shows it as the test's result instead of popping it up. Told "permission:
                     # False", a quote agent's test reported "Desktop Alert Unavailable" and passed.
                     "test_notifications": "notifications:show" in source.permissions,
+                    # The same three stages the agent runs with (three_stage.py).
+                    **(
+                        {"pipeline": source.configuration_plan["pipeline"]}
+                        if source.configuration_plan.get("pipeline")
+                        else {}
+                    ),
                     # A sample input Mavo wrote for this test, read instead of the inbox.
                     **({"sample_inputs": sample} if sample else {}),
                     **(
@@ -312,9 +406,17 @@ async def verify_once(runtime, crew_id, sample=None):
         # Run the same execution machinery as production, under a wall-clock ceiling. A
         # browsing Crew opens and reads several pages (20-40 s each): it gets longer.
         browsing = any(p.startswith("action:browser.") for p in source.permissions)
-        async with asyncio.timeout(BROWSER_FIRST_RUN_TIMEOUT if browsing else FIRST_RUN_TIMEOUT):
+        thorough = (source.configuration_plan or {}).get("test_level") == "thorough"
+        limit = BROWSER_FIRST_RUN_TIMEOUT if browsing else FIRST_RUN_TIMEOUT
+        record["limit_seconds"] = limit * (2 if thorough else 1)
+        record["level"] = "thorough" if thorough else "quick"  # shown: which test is running
+        shown_at = 0.0
+        async with asyncio.timeout(record["limit_seconds"]):
             await runtime.work(adapter_id)
             while True:
+                if time.monotonic() - shown_at > 1:
+                    shown_at = time.monotonic()
+                    show_progress(runtime, crew_id, record, adapter_id)
                 with runtime.factory() as session:
                     adapter = session.get(CrewInstance, adapter_id)
                     if not is_verification(session, adapter):
@@ -376,6 +478,9 @@ async def verify_once(runtime, crew_id, sample=None):
                             raise ValueError("Device metrics were not observed")
                         break
                 await asyncio.sleep(0.2)
+            if thorough and run_id and source.template_id != "computer":
+                record["repeat"] = await run_again(runtime, crew_id, record, adapter_id, run_id)
+        record.pop("live", None)
         with runtime.factory() as session:
             adapter = session.get(CrewInstance, adapter_id)
             workers = [adapter_id, *[a.worker_id for a in adapter.agents if a.worker_id]]
@@ -395,7 +500,18 @@ async def verify_once(runtime, crew_id, sample=None):
                 if check.get("scope") == run_id
             ]
             expected_sources = {c.split(":")[1] for c in required_reads & set(source.permissions)}
+            # Read by its agents, or by the gather stage's code (three_stage.py).
+            stage_reads = set()
+            run_row = session.get(TaskRun, run_id) if run_id else None
+            if run_row is not None:
+                done = {x["id"] for x in run_row.steps or [] if x.get("status") == "done"}
+                stage_reads = {
+                    x.get("source")
+                    for x in (run_row.plan or {}).get("steps") or []
+                    if x.get("kind") == "read" and x.get("id") in done
+                }
             unobserved = expected_sources - {check["resource"] for check in read_checks}
+            unobserved -= stage_reads
             if unobserved:
                 raise ValueError(
                     "The test did not read required sources: "
@@ -501,9 +617,20 @@ async def verify_once(runtime, crew_id, sample=None):
                 }
                 if any(resource_checks.values()):
                     record["resource_checks"] = resource_checks
+            adapter_plan = dict(adapter.configuration_plan or {}) if adapter else {}
             measured = cleanup_adapter(session, adapter_id)
             source = session.get(CrewInstance, crew_id)
             if source and source.runtime_generation == record.get("generation"):
+                if record.get("status") == "passed":
+                    # What it was tested doing is how it starts its first real run.
+                    from mavo.agent_life import carry_over
+
+                    carry_over(adapter_plan, source)
+                    from mavo.agent_life import routine_titles
+
+                    shown = routine_titles(adapter_plan)
+                    if shown:
+                        record["routine"] = shown
                 if reserved and source.budget_day == day:
                     source.daily_calls_used = max(
                         0, source.daily_calls_used - max(0, reserved - measured)

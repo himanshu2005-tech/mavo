@@ -105,3 +105,22 @@ describe("app store", () => {
     expect(useAppStore.getState().activeConversationId).toBeNull();
   });
 });
+
+describe("the chat the person is in", () => {
+  const chat = (id: string) => ({ id, title: id, messages: [], created_at: "now", updated_at: "now" });
+  it("is never changed by a refreshed list: a new chat being written stays open, with what was typed", () => {
+    clearWorkspace();
+    const store = useAppStore.getState();
+    store.setConversations([chat("latest"), chat("older")]);
+    expect(useAppStore.getState().activeConversationId).toBe("latest");  // the first list opens the latest
+    useAppStore.getState().startInChat("Make an agent that checks my mail");
+    useAppStore.getState().setConversations([chat("latest"), chat("older")]);
+    expect(useAppStore.getState().activeConversationId).toBeNull();  // still the new chat
+    expect(useAppStore.getState().chatInputs.new).toBe("Make an agent that checks my mail");
+    useAppStore.getState().upsertConversation(chat("just-made"));
+    useAppStore.getState().setActiveConversation("just-made");
+    useAppStore.getState().setConversations([chat("latest")]);  // a list without it yet
+    expect(useAppStore.getState().activeConversationId).toBe("just-made");
+    expect(useAppStore.getState().conversations.some(c => c.id === "just-made")).toBe(true);
+  });
+});

@@ -42,10 +42,18 @@ def agent(key, actions=(), reviews=None, depends=()):
     }
 
 
-def test_a_crew_that_emails_people_without_a_reviewer_goes_back_to_be_designed_again():
+def test_a_crew_that_emails_people_gets_its_reviewer_from_mavo_when_the_model_left_it_out():
+    """A model asked to draw the reviewer got it wrong three times running, and Core could not
+    answer: Mavo adds the same read-only reviewer itself, and what it sends still waits."""
     two = [agent("reader"), agent("closer", ["calendar.create", "gmail.send"], depends=["reader"])]
+    team = parse_decision(decision(two)).crew_proposal.composition.agents
+    added = team[-1]
+    assert [a.key for a in team] == ["reader", "closer", "closer_check"]
+    assert added.reviews == "closer" and added.depends_on == ["closer"] and added.actions == []
+    assert added.capabilities == ["google:gmail:read"]  # reads, never sends
+    full = [agent(f"a{n}") for n in range(7)] + [agent("closer", ["gmail.send"])]
     with pytest.raises(ValueError, match="'closer' emails other people"):
-        parse_decision(decision(two))
+        parse_decision(decision(full))  # no room for one more: it is designed again
     gated = [*two, agent("auditor", reviews="closer", depends=["closer"])]
     assert parse_decision(decision(gated)).crew_proposal.composition.agents[2].reviews == "closer"
     # Only calendar changes, no email to anyone: no reviewer is required.
@@ -94,6 +102,52 @@ def test_what_a_reviewed_agent_proposes_waits_for_its_review(client, auth):
         assert held_for_review(session, row)  # waits: its reviewer has not passed it
         row.operation = "browser.read"
         assert not held_for_review(session, row)  # looking is never held
+
+
+def test_automatic_outcome_steward_does_not_deadlock_browser_interactions(client, auth):
+    from mavo.database import CrewAgent, TaskRun
+
+    runtime = setup(client, auth)
+    worker(runtime)
+    action_id = proposal(runtime, 1, operation="browser.click")
+    with runtime.factory() as session:
+        steward = CrewAgent(
+            crew_id="closer-worker",
+            key="outcome",
+            name="Outcome Steward",
+            role="Evidence and quality review",
+            status="active",
+            definition={"name": "Outcome Steward", "role": "Evidence and quality review"},
+        )
+        session.add(steward)
+        session.flush()
+        run = TaskRun(
+            id="run-1",
+            title="Placements",
+            status="running",
+            plan={
+                "steps": [
+                    {"id": "reader"},
+                    {
+                        "id": "outcome",
+                        "agent_id": steward.id,
+                        "params": {"review_target": "reader"},
+                    },
+                ]
+            },
+            steps=[],
+        )
+        session.add(run)
+        crew = session.get(CrewInstance, "closer-worker")
+        crew.configuration_plan = {"held_for_review": "run-1", "task_step_id": "reader"}
+        session.flush()
+        row = session.get(ActionRequest, action_id)
+        assert not held_for_review(session, row)
+        row.operation = "gmail.send"
+        assert held_for_review(session, row)  # consequential non-browser changes still held
+        row.operation = "browser.click"
+        steward.definition = {"name": "Security Reviewer", "role": "Pre-action review"}
+        assert held_for_review(session, row)  # deliberate pre-action reviews remain intact
 
 
 @pytest.mark.asyncio

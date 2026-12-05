@@ -38,8 +38,8 @@ it("a guarded agent's run: its cards in view, its path folded under How it works
   const thoughts = [{ label: "", text: "Reading it.", tool: "read" }, ...Array.from({ length: 7 }, (_, i) => ({ label: "", text: "", tool: "gmail.send", outcome: "done", about: `To Ravi: reply ${i}` }))];
   const working = { ...crew(null), configuration_plan: { recipe }, cycle: { run_id: "r", status: "running", started_at: new Date().toISOString(), steps: [{ title: "Agent decides", status: "running" }], current: 0, done: 0, total: 1, question: null, thoughts } } as unknown as CrewInstance;
   const html = renderToStaticMarkup(<LiveCycle crew={working} />);
-  expect(html).toContain("To Ravi: reply 6");
+  expect(html).toContain("reply 6"); // drawn as a letter: To Ravi, "reply 6"
   expect(html).toContain("2 earlier steps");
-  expect(html).not.toContain("To Ravi: reply 0");
+  expect(html).not.toContain("reply 0<");
   expect(html).toContain("<summary>How it works</summary>");
 });

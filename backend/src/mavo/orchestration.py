@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
+from mavo.agent_protocol import AgentContent
 from mavo.database import (
     ActionRequest,
     AgentDelivery,
@@ -55,6 +56,7 @@ class WorkMessage(BaseModel):
     artifacts: list[str] = Field(default_factory=list, max_length=12)
     handoff_role: Literal["result", "report", "task", "revision", "person"] = "result"
     scopes: list[str] = Field(default_factory=list, max_length=100)
+    content: AgentContent | None = None
 
 
 class MissingCapability(BaseModel):
@@ -208,6 +210,11 @@ def publish(session, message: WorkMessage) -> AgentEnvelope:
         "artifacts": [p[:500] for p in message.artifacts],
         "handoff_role": message.handoff_role,
     }
+    # The durable envelope remains authoritative for sender, scopes and delivery.
+    # Keep legacy display fields; structured artifacts are additive and equally scoped.
+    payload["content"] = (message.content or AgentContent(summary=message.summary)).model_dump(
+        mode="json"
+    )
     session.execute(
         insert(AgentEnvelope)
         .values(
@@ -226,9 +233,17 @@ def publish(session, message: WorkMessage) -> AgentEnvelope:
     envelope = session.scalar(
         select(AgentEnvelope).where(AgentEnvelope.idempotency_key == message.key)
     )
+    # Old committed envelopes have no content field. Normalize in memory, without
+    # rewriting user data or treating a retried legacy message as a different delivery.
+    previous_payload = dict(envelope.payload)
+    comparison_payload = payload
+    if "content" not in previous_payload:
+        # Never upgrade an already committed delivery in place. A post-upgrade retry
+        # may carry richer data, but recipients must retain the original legacy packet.
+        comparison_payload = {k: v for k, v in payload.items() if k != "content"}
     if (
         envelope.sender != message.sender
-        or envelope.payload != payload
+        or previous_payload != comparison_payload
         or envelope.kind != message.kind
         or envelope.scopes != sorted(scopes)
         or envelope.task_id != message.task_id
@@ -344,7 +359,7 @@ def finish_messages(session, owner: str, *, consumed: bool):
 
 
 def charge_parent_task(session, crew, calls):
-    from mavo.limits import CYCLE_MAX, RUN_MAX, day_limit
+    from mavo.limits import CYCLE_MAX, RUN_HARD, day_limit
 
     task_id = (crew.configuration_plan or {}).get("task_run_id")
     if not task_id or not calls:
@@ -369,7 +384,7 @@ def charge_parent_task(session, crew, calls):
                     update(CrewAgent)
                     .where(
                         CrewAgent.id == agent.id,
-                        CrewAgent.calls_used + calls <= RUN_MAX,
+                        CrewAgent.calls_used + calls <= RUN_HARD,
                     )
                     .values(calls_used=CrewAgent.calls_used + calls)
                 ).rowcount:
@@ -433,15 +448,21 @@ def request_capability(
     agent_id=None,
 ):
     """Only called at deterministic registry/policy checks, never from model prose."""
+    effective = set(crew.permissions)
     if crew.hidden:
-        from mavo.crew_composition import execution_agent
+        from mavo.crew_composition import effective_permissions, execution_agent
 
         member = execution_agent(session, crew.id)
         if member:
+            effective &= effective_permissions(session, member)
             task_id = (crew.configuration_plan or {}).get("task_run_id")
             step_id = (crew.configuration_plan or {}).get("task_step_id")
             agent_id = member.id
             crew = session.get(CrewInstance, member.crew_id)
+    if not crew:
+        return None
+    if not capability.operation and capability.capability in effective:
+        return None  # Already allowed at the actual execution boundary: never ask again.
     for pending in session.scalars(
         select(ConversationEvent).where(
             ConversationEvent.crew_id == crew.id,
@@ -454,14 +475,17 @@ def request_capability(
             or pending.payload.get("config_version") != crew.config_version
         ):
             pending.status, pending.resolved_at = "superseded", utcnow()
-    return event(
+            close_permission_alert(session, pending.id, "cancelled")
+    requested = event(
         session,
-        f"capability:{crew.id}:{run_id or crew.runtime_generation}:"
-        f"{crew.config_version}:{capability.capability}",
+        f"capability:{crew.id}:{crew.runtime_generation}:"
+        f"{crew.config_version}:{agent_id or 'crew'}:{capability.capability}:"
+        f"{capability.operation or 'resource'}",
         "permission_request",
         f"agent:{agent_id}" if agent_id else f"crew:{crew.id}",
         {
             "summary": capability.explanation,
+            "name": crew.name,
             "capability": capability.model_dump(),
             "generation": crew.runtime_generation,
             "config_version": crew.config_version,
@@ -471,6 +495,40 @@ def request_capability(
         step_id=step_id,
         pending=True,
         private=crew.template_id in {"health", "wellbeing"},
+    )
+    from mavo.database import ReminderEvent
+
+    key = "permission:" + requested.id
+    if requested.status == "pending" and not session.scalar(
+        select(ReminderEvent.id).where(ReminderEvent.deduplication_key == key)
+    ):
+        session.add(
+            ReminderEvent(
+                crew_id=crew.id,
+                crew_name=crew.name,
+                kind="permission",
+                message=capability.explanation,
+                scheduled_for=utcnow(),
+                local_date=utcnow().astimezone().date().isoformat(),
+                status="pending",
+                deduplication_key=key,
+                task_step_id=key,
+            )
+        )
+    return requested
+
+
+def close_permission_alert(session, event_id, status="dismissed"):
+    from mavo.database import ReminderEvent
+
+    session.execute(
+        update(ReminderEvent)
+        .where(
+            ReminderEvent.task_step_id == "permission:" + event_id,
+            ReminderEvent.kind == "permission",
+            ReminderEvent.status == "pending",
+        )
+        .values(status=status, dismissed_at=utcnow())
     )
 
 
@@ -564,6 +622,19 @@ def event_view(row, session=None):
 
 def build_orchestration_api(runtime):
     router = APIRouter()
+
+    @router.get("/orchestration/events/{event_id}")
+    def get_event(event_id: str):
+        with runtime.factory() as session:
+            row = session.scalar(select(ConversationEvent).where(ConversationEvent.id == event_id))
+            crew = session.get(CrewInstance, row.crew_id) if row and row.crew_id else None
+            if (
+                not row
+                or (row.crew_id and (not crew or crew.hidden or crew.status == "deleted"))
+                or (row.task_id and session.get(TaskRun, row.task_id) is None)
+            ):
+                raise HTTPException(404, "Request is no longer available")
+            return event_view(row, session)
 
     @router.get("/orchestration/events")
     async def events(conversation_id: str | None = None, after: int = 0, before: int | None = None):
@@ -703,7 +774,10 @@ def build_orchestration_api(runtime):
                 if row.kind != "permission_request" or crew is None:
                     raise HTTPException(409, "Not an active Crew permission request")
                 cap = MissingCapability.model_validate(row.payload["capability"])
-                if not cap.operation and row.payload.get("generation") != crew.runtime_generation:
+                if not cap.operation and (
+                    row.payload.get("generation") != crew.runtime_generation
+                    or row.payload.get("config_version") != crew.config_version
+                ):
                     raise HTTPException(
                         409, "Crew configuration changed; review its current access"
                     )
@@ -751,6 +825,26 @@ def build_orchestration_api(runtime):
                         raise HTTPException(
                             409, "Crew access changed concurrently; reload this request"
                         )
+                # Only the requesting role receives this explicit grant. Parent consent and
+                # action policies remain ceilings; unrelated roles must not gain access.
+                if row.sender.startswith("agent:"):
+                    from mavo.crew_composition import CrewComposition, set_composition
+                    from mavo.database import CrewAgent
+
+                    member = session.get(CrewAgent, row.sender[6:])
+                    if not member or member.crew_id != crew.id or member.status != "active":
+                        raise HTTPException(409, "The requesting agent is no longer active")
+                    composition = CrewComposition.model_validate(
+                        crew.configuration_plan.get("composition")
+                    )
+                    spec = next((a for a in composition.agents if a.key == member.key), None)
+                    if spec is None:
+                        raise HTTPException(409, "The requesting role changed; reload its access")
+                    spec.capabilities = sorted(set(spec.capabilities) | {cap.capability})
+                    if cap.operation:
+                        spec.actions = sorted(set(spec.actions) | {cap.operation})
+                        crew.config_version += 1
+                    set_composition(session, crew, composition.model_dump())
                 # Granting a read capability never enables terminal commands or write actions.
                 if crew.is_running:
                     crew.runtime_state, crew.next_run_at = "waiting", utcnow()
@@ -784,7 +878,7 @@ def build_orchestration_api(runtime):
                         decide(session, crew, True, payload.answer)
                     else:
                         runtime.planner.queue_reply(
-                            session, crew, payload.answer, resolve_events=False
+                            session, crew, payload.answer, resolve_events=False, from_person=True
                         )
                 else:
                     raise HTTPException(409, "This event is not a pending question")
@@ -805,6 +899,8 @@ def build_orchestration_api(runtime):
             if not changed.rowcount:
                 session.rollback()
                 raise HTTPException(409, "Request was answered in another window")
+            if row.kind == "permission_request":
+                close_permission_alert(session, row.id)
             session.commit()
         if payload.decision == "answer" and row.task_id:
             runtime.task_runner.wake_answer(row.task_id, row.step_id, payload.answer)
@@ -814,4 +910,5 @@ def build_orchestration_api(runtime):
             resumed = await runtime.task_runner.retry(row.task_id)
         return {"resolved": True, "resumption": resumed}
 
+    runtime.answer_event = answer
     return router

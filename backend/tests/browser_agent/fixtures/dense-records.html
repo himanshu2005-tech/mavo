@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Dense records — synthetic fixture</title>
+<h1>Current opportunities</h1><p>240 synthetic records. This is not a live recruitment service.</p>
+<table><thead><tr><th>Company / நிறுவனம்</th><th>Role</th><th>Status</th><th>Notes</th></tr></thead><tbody></tbody></table>
+<script>
+const body=document.querySelector('tbody');
+for(let i=0;i<240;i++){
+ const row=document.createElement('tr');
+ for(const value of ['Company '+i,'Engineering Intern '+i,i%11===0?'Open For Applications':'Closed For Applications','React & Python · ₹25,000 · Remote / சென்னை']){
+  const cell=document.createElement('td');cell.textContent=value;row.append(cell);
+ }
+ body.append(row);
+}
+</script></html>

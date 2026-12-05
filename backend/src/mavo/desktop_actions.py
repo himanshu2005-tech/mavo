@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import ctypes
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import psutil
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -41,8 +43,34 @@ def kill_tree(pid: int) -> None:
             pass
 
 
+# An element on the page: e<number>, or f<frame>_e<number> inside a frame. Numbers are never
+# reused while the browser is open (see DesktopActions.snapshot), so a ref from an older read
+# either still means the very same element or is refused; it can never quietly mean another.
+REF_PATTERN = r"^(?:f[0-9]{1,2}_)?e[0-9]{1,6}$"
+REF_LIMIT = 900000  # numbering starts over (with every old ref refused) past this
+
+
 class ToolArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def blank_is_not_given(cls, data):
+        """An optional field sent empty ("find": "") means it was not given. A placement scout's
+        page reads carried "find": "" and the whole run failed as an invalid reply, after it had
+        read five pages. Required fields are untouched: an empty one is still refused."""
+        if not isinstance(data, dict):
+            return data
+        return {
+            key: value
+            for key, value in data.items()
+            if not (
+                isinstance(value, str)
+                and not value.strip()
+                and key in cls.model_fields
+                and not cls.model_fields[key].is_required()
+            )
+        }
 
 
 def sequence_script(steps: list[str]) -> str:
@@ -172,6 +200,25 @@ APP_LINK = re.compile(r"^\s*(?!https?:|javascript:)[a-z][a-z0-9+.-]*:", re.I)
 EMAIL_LABEL = re.compile(r"^\S+@\S+\.\S+$")
 
 SEARCH_HOST = "html.duckduckgo.com"
+# What a click pressed: a plain link to a page, or a button / form control that may change things.
+PRESSED = """el => {
+  const a = el.closest('a[href]');
+  const form = el.closest('form');
+  return {
+    tag: el.tagName.toLowerCase(),
+    text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 80),
+    link: !!(a && /^https?:/i.test(a.href)) && !(el.closest('button,[type=submit],[type=button]')),
+    submits: !!(el.matches('button,[type=submit],input[type=image]') && form),
+  };
+}"""
+# browser.navigate goals that move through the browser's own history instead of finding a link.
+HISTORY_GOALS = {
+    **dict.fromkeys(
+        ("back", "go back", "previous page", "previous", "back to the list", "back to list"),
+        "back",
+    ),
+    **dict.fromkeys(("forward", "go forward", "next in history"), "forward"),
+}
 
 
 class BrowserSearch(ToolArgs):
@@ -187,6 +234,18 @@ class BrowserSearch(ToolArgs):
         if any(ord(ch) < 32 for ch in value):
             raise ValueError("Search with plain words")
         return " ".join(value.split())
+
+
+def plain_query(query: str) -> str:
+    """A search's words without the operators a plain search page may not understand: OR, AND,
+    NOT, brackets, quotes and minus terms. "" when there was nothing to take out."""
+    words = re.sub(r'[()"\[\]{}]', " ", str(query or ""))
+    kept = [
+        w
+        for w in words.split()
+        if w.upper() not in {"OR", "AND", "NOT", "|", "&"} and not w.startswith("-")
+    ]
+    return " ".join(dict.fromkeys(kept))[:200]
 
 
 def search_url(query, recent=None):
@@ -215,13 +274,56 @@ class BrowserRead(ToolArgs):
     # Find text on the page instead of reading all of it: each match with the words around it
     # and the ref of what to click there (Ctrl+F, for an agent).
     find: str | None = Field(default=None, min_length=1, max_length=200)
+    format: Literal["structured", "html"] = "structured"
+    ref: str | None = Field(default=None, pattern=REF_PATTERN)
+    table_ref: str | None = Field(default=None, pattern=REF_PATTERN)
+    row_offset: int = Field(default=0, ge=0, le=100000)
+    row_limit: int = Field(default=60, ge=1, le=100)
+    filters: list[TableFilter] = Field(default_factory=list, max_length=5)
+    # A question about a picture of what is on screen (sight.py), for what the text view cannot
+    # show: a chart, a canvas, icon-only buttons. One AI call; the answer comes back in words.
+    look: str | None = Field(default=None, min_length=3, max_length=300)
+
+    @model_validator(mode="after")
+    def compatible_read(self):
+        if self.look and (self.find or self.format == "html" or self.table_ref):
+            raise ValueError("Look on its own (or with scroll), not with find or a table query")
+        if self.format == "html" and (
+            not self.ref or self.find or self.table_ref or self.filters or self.row_offset
+        ):
+            raise ValueError("HTML needs one latest-read ref, without find or table filters")
+        if self.ref and self.format != "html":
+            raise ValueError("Use format:html with ref for a targeted fragment")
+        if self.filters and not self.table_ref:
+            raise ValueError("Choose a table_ref before filtering its columns")
+        if self.find and (self.table_ref or self.filters or self.row_offset):
+            raise ValueError("Use either find or a structured table query")
+        return self
+
+
+class TableFilter(ToolArgs):
+    column: int | str = Field(description="Zero-based column index or exact, unambiguous header")
+    operator: Literal["equals", "contains"] = "equals"
+    value: str = Field(min_length=1, max_length=300)
+
+    @field_validator("column")
+    @classmethod
+    def bounded_column(cls, value):
+        if isinstance(value, int) and not 0 <= value < 40:
+            raise ValueError("Column index must be between 0 and 39")
+        if isinstance(value, str) and not 0 < len(value.strip()) <= 200:
+            raise ValueError("Give a bounded nonempty column header")
+        return value
+
+
+BrowserRead.model_rebuild()
 
 
 class BrowserElement(ToolArgs):
     """Point at something on the page: a `ref` from the latest browser.read (preferred, exact),
     or a CSS `selector` when a Crew was set up with one."""
 
-    ref: str | None = Field(default=None, pattern=r"^(?:f[0-9]{1,2}_)?e[0-9]{1,4}$")
+    ref: str | None = Field(default=None, pattern=REF_PATTERN)
     selector: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
@@ -250,7 +352,7 @@ class BrowserDrag(BrowserElement):
     """Drag the element (`ref` or `selector`) either onto another element (`to_ref` or
     `to_selector`) or by a distance in pixels (`dx`, `dy`), such as a slider handle."""
 
-    to_ref: str | None = Field(default=None, pattern=r"^(?:f[0-9]{1,2}_)?e[0-9]{1,4}$")
+    to_ref: str | None = Field(default=None, pattern=REF_PATTERN)
     to_selector: str | None = Field(default=None, min_length=1, max_length=500)
     dx: int | None = Field(default=None, ge=-3000, le=3000)
     dy: int | None = Field(default=None, ge=-3000, le=3000)
@@ -273,8 +375,16 @@ class BrowserScroll(ToolArgs):
 
 
 class BrowserWait(ToolArgs):
-    seconds: float = Field(default=2, ge=0.5, le=15)
-    text: str | None = Field(default=None, max_length=100)  # stop early once this appears
+    """Wait for something to be true instead of guessing a time: some `text` to appear, some
+    text to be `gone` (a "Loading…" spinner), the address to contain `url`, or the network to go
+    `idle`. `seconds` is then the most it waits (10 by default); alone it is a plain pause. The
+    result says whether the condition was met, never a silent pass."""
+
+    seconds: float | None = Field(default=None, ge=0.5, le=30)
+    text: str | None = Field(default=None, min_length=1, max_length=200)
+    gone: str | None = Field(default=None, min_length=1, max_length=200)
+    url: str | None = Field(default=None, min_length=1, max_length=300)
+    idle: bool = False
 
 
 class WindowTarget(ToolArgs):
@@ -566,6 +676,23 @@ TRACKING_COOKIE = re.compile(
     re.I,
 )
 # Seconds an action may take before the page is declared stuck (the rest get 80).
+# Actions whose result says what they changed (see DesktopActions.effect_of).
+EFFECT_CHECKED = {
+    "browser.click",
+    "browser.double_click",
+    "browser.hover",
+    "browser.press",
+    "browser.select",
+    "browser.drag",
+}
+# Actions on the page as a whole, captioned at the top of the page for whoever watches.
+PAGE_CAPTIONED = {
+    "browser.read",
+    "browser.scroll",
+    "browser.press",
+    "browser.wait",
+    "browser.navigate",
+}
 BROWSER_LIMITS = {"browser.open": 130, "browser.search": 130, "browser.navigate": 170}
 SESSION_ENDED = re.compile(
     r"\b(?:session|login|log-?in|sign-?in)\b[^.\n]{0,40}\b(?:timed out|time out|expired|no longer valid)\b"
@@ -586,6 +713,25 @@ SITE_ERROR = re.compile(
     r"|unable to load|try again later|temporarily unavailable",
     re.I,
 )
+
+
+async def verify_typed_field(element, text):
+    """Do not report a successful fill when a controlled form discards the value.
+
+    Never submits the form. A CAPTCHA, validation error or changed page still needs
+    an explicit subsequent read/action under the saved browser policy.
+    """
+    script = "el => el.isContentEditable ? el.textContent : el.value"
+    actual = await element.evaluate(script)
+    if actual == text:
+        return
+    await element.press("ControlOrMeta+A", timeout=5000)
+    await element.press_sequentially(text, delay=20, timeout=max(8000, len(text) * 70))
+    actual = await element.evaluate(script)
+    if actual != text:
+        raise ValueError(
+            "The form did not retain the typed value. Read the page for field validation or fresh refs before submitting. Nothing was submitted."
+        )
 
 
 class DesktopActions:
@@ -626,6 +772,114 @@ class DesktopActions:
         self.user_window_port = None  # the sign-in window's debug port while it is open
         self.login_link = ""  # that page's own "Sign in" link on the same site, if it had one
         self.login_lookup = None  # set by the app: hostname -> (username, password) | None
+        # Refs (see REF_PATTERN): the next unused number, and for every ref handed out what it
+        # was when the agent was shown it (fingerprint, page, document), to check before acting.
+        self.ref_next = 0
+        self.ref_info: dict[str, dict] = {}
+        self.snapshot_signatures: dict[str, str | None] = {}
+        self.snapshot_targets: dict[str, str] = {}
+        self.last_read: dict = {"doc": None, "refs": set()}  # for marking what is [new]
+        # Watching from the app (live_view.py): what is being done right now, in words.
+        from mavo.live_view import LiveView
+
+        self.live = LiveView(self)
+        self.doing: dict | None = None
+        # How to look at a page (observe.py): finds on one page that matched nothing in a row,
+        # and whether agents can be shown a picture of the page (browser.look) yet.
+        self.find_misses = {"url": None, "count": 0}
+        # Looking at a picture of the page (sight.py), through the agent's own model; None when
+        # nothing is wired to look with. The times each agent looked, capped per half hour.
+        self.sight = None
+        self.looks = {}
+        # Reads of a page that came back empty in a row, per agent and page: (count, last time).
+        self.blanks: dict[tuple[str, str], tuple[int, float]] = {}
+
+    # A page rests after three empty reads in a row (an empty read, then a fresh open of it, is
+    # what fixed a page that came back empty once); its whole site rests only when two of its
+    # pages are resting at once. Ten minutes either way.
+    BLANKS, BLANK_SITE, BLANK_PAUSE = 3, 2, 600
+
+    @staticmethod
+    def blank_read(result) -> bool:
+        """A read of a page that rendered nothing at all: no text, no elements, no tables."""
+        return (
+            isinstance(result, dict)
+            and "view" in result
+            and not str(result.get("text") or "").strip()
+            and not result.get("elements")
+            and not result.get("tables")
+        )
+
+    def page_of(self, operation, args) -> str:
+        """The page an action is about: the link it opens, else the page the browser is on."""
+        url = args.get("url") if operation == "browser.open" else None
+        if not url:
+            page = self.page
+            url = page.url if page is not None and not page.is_closed() else ""
+        return urlsplit(url or "")._replace(fragment="").geturl()
+
+    def site_of(self, operation, args) -> str:
+        return (urlsplit(self.page_of(operation, args)).hostname or "").lower()
+
+    def resting_pages(self, owner, site) -> list[str]:
+        """This agent's pages of this site resting now (three empty reads in a row, lately)."""
+        now, pages = time.time(), []
+        for (who, url), (count, at) in list(self.blanks.items()):
+            if who != owner or (urlsplit(url).hostname or "").lower() != site:
+                continue
+            if now - at > self.BLANK_PAUSE:
+                self.blanks.pop((who, url), None)
+            elif count >= self.BLANKS:
+                pages.append(url)
+        return pages
+
+    def resting(self, owner, operation, args) -> str | None:
+        """Why this page (or site) is not loaded now. A placement scout opened the same four
+        list pages fourteen times in two minutes once they rendered empty; loading them again
+        never helped. But one page that came back empty once was fixed by opening it again, and
+        resting the whole site for it stopped a scout at page 4 of 7."""
+        if operation not in {"browser.open", "browser.navigate", "browser.read", "browser.click"}:
+            return None
+        site = self.site_of(operation, args)
+        if not site:
+            return None
+        resting = self.resting_pages(owner, site)
+        if len(resting) >= self.BLANK_SITE:
+            return (
+                f"{site} showed empty pages again and again ({len(resting)} pages), so Mavo is "
+                "not loading it for ten minutes (it may be limiting how fast it is read). Do not "
+                "retry it now: report what you already read, and name the pages that could not "
+                "be read because they came back empty."
+            )
+        url = self.page_of(operation, args)
+        if url in resting and operation in {"browser.open", "browser.read"}:
+            return (
+                f"This page ({url}) came back empty {self.BLANKS} times in a row, so Mavo is "
+                "not loading it again for ten minutes. Go on to the next page you need, and in "
+                "your report name this page as not shown by the site."
+            )
+        return None
+
+    def note_blank(self, owner, operation, args, result):
+        if operation != "browser.read" or not isinstance(result, dict):
+            return result
+        url, site = self.page_of(operation, args), self.site_of(operation, args)
+        if not self.blank_read(result):
+            # The site shows pages: what was empty on it may show now.
+            for key in [k for k in self.blanks if k[0] == owner]:
+                if (urlsplit(key[1]).hostname or "").lower() == site:
+                    self.blanks.pop(key, None)
+            return result
+        count = self.blanks.get((owner, url), (0, 0.0))[0] + 1
+        self.blanks[(owner, url)] = (count, time.time())
+        result["blank_page"] = True
+        result["view"] = (
+            "EMPTY PAGE: nothing rendered here (no text, no elements). Open this page's link "
+            "again once (browser.open), and read it. If it is still empty, go on to the next "
+            "page you need, and in your report name this page as not shown by the site. Never "
+            "count an empty page as read.\n" + result["view"]
+        )
+        return result
 
     FILL_LOGIN = """({u, p}) => {
       const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
@@ -714,6 +968,18 @@ class DesktopActions:
         truly nothing) rather than "found nothing". Mavo never tries to get around a check."""
         results = await self.search_results()
         self.search_page = ""
+        plain = plain_query(query)
+        if not results and plain and plain != query:
+            # A query written like a database search ('(AI OR "machine learning") (intern OR
+            # "entry level")') found nothing on the plain search page; its words alone do.
+            try:
+                await self.page.goto(search_url(plain, getattr(self, "search_recent", None)))
+                results = await self.search_results()
+                if results:
+                    self.search_page = f"Searched again as: {plain}"
+                    return results
+            except Exception:  # noqa: BLE001 - the first search's page is reported below
+                pass
         if not results and query:
             try:
                 text = await self.page.locator("body").inner_text(timeout=4000)
@@ -857,6 +1123,7 @@ class DesktopActions:
         el.setAttribute('data-mavo-nav', String(i));
         const r = el.getBoundingClientRect();
         out.push({i, label, aria, href: el.getAttribute('href') || '', tag: el.tagName.toLowerCase(),
+          pagination: !!el.closest('nav,[role=navigation],[class*="paginat" i],[aria-label*="pagination" i]'),
           popup: el.hasAttribute('aria-haspopup') || el.getAttribute('aria-expanded') === 'false',
           image: el.querySelector('img,svg') ? 1 : 0, top: Math.round(r.top), left: Math.round(r.left),
           right: Math.round(window.innerWidth - r.right)});
@@ -882,9 +1149,22 @@ class DesktopActions:
             r"logout|signout|sign-out|delete|checkout|purchase", item["href"], re.I
         ):
             return 0
-        # An email address or a mailto:/tel: link only shares words with the goal ("billing@...").
         if APP_LINK.match(item["href"]) or EMAIL_LABEL.match(item["label"].strip()):
             return 0
+        page = re.search(r"\bpage\s+(\d{1,5})\b", goal, re.I)
+        if page:
+            number = page.group(1)
+            label = item.get("label", "").strip()
+            aria = item.get("aria", "")
+            # A page number is material: "Jobs page 2" must never become the Jobs menu.
+            return (
+                100
+                if (
+                    (label == number and item.get("pagination"))
+                    or re.search(rf"\bpage\s+{re.escape(number)}\b", aria, re.I)
+                )
+                else 0
+            )
         words = set(re.findall(r"[a-z0-9]+", text))
         goal_words = [w for w in re.findall(r"[a-z0-9]+", goal.lower()) if len(w) > 2]
         synonyms = (
@@ -900,6 +1180,17 @@ class DesktopActions:
         return score + (2 if score and len(item["label"]) <= 30 else 0)
 
     async def reached(self, goal):
+        page = re.search(r"\bpage\s+(\d{1,5})\b", goal, re.I)
+        if page:
+            return await self.page.evaluate(
+                """number => [...document.querySelectorAll(
+              '[aria-current="page"], [class*="paginat" i] .active, [class*="paginat" i] .selected, '
+              + '[class*="paginat" i] [aria-selected="true"], [class*="paginat" i] [aria-pressed="true"]')]
+              .some(e => { const r=e.getBoundingClientRect(); return r.width>0 && r.height>0
+                && ((e.innerText||'').trim() === number
+                || new RegExp('\\\\bpage\\\\s+'+number+'\\\\b','i').test(e.getAttribute('aria-label')||'')); })""",
+                page.group(1),
+            )
         words = [w for w in re.findall(r"[a-z0-9]+", goal.lower()) if len(w) > 2]
         try:
             heading = await self.page.evaluate(
@@ -916,6 +1207,7 @@ class DesktopActions:
         return any(w in haystack for w in words) or bool(synonyms & tokens)
 
     async def navigate(self, goal, hops=4):
+        numbered_page = bool(re.search(r"\bpage\s+\d{1,5}\b", goal, re.I))
         """Find a page by name the way a person would: look for a link, else open the account or
         menu button and look again, up to a few hops. Pure code, no model call; it never clicks
         anything that deletes, pays, signs out or submits."""
@@ -929,6 +1221,8 @@ class DesktopActions:
                 key=lambda i: -self.nav_score(goal, i),
             )
             target = ranked[0] if ranked else None
+            if numbered_page and not target:
+                break  # No guessed section/menu click for a missing pagination control.
             if not target:
                 header = [i for i in items if i["top"] < 140 and i["tag"] in {"a", "button"}][:8]
                 for candidate in header:
@@ -1005,6 +1299,8 @@ class DesktopActions:
                     "url": self.page.url,
                 }
             )
+            if numbered_page and await self.reached(goal):
+                return {"reached": True, "steps": steps}
             if self.page.url == before:
                 # A button that goes nowhere ("Get API Key" on a marketing page) is not progress:
                 # it once ended five tries on the same homepage, each told "reached".
@@ -1030,8 +1326,12 @@ class DesktopActions:
             ),
         }
 
-    SNAPSHOT = r"""(prefix) => {
+    TARGET_IDENTITY = r"""el => JSON.stringify([el.tagName,el.id,el.getAttribute('type')||'',el.getAttribute('name')||'',el.getAttribute('aria-label')||'',(el.innerText||'').replace(/\s+/g,' ').trim().slice(0,300),el.getAttribute('href')||'',(['radio','checkbox'].includes(el.type)&&el.getAttribute('value'))||''])"""
+    SNAPSHOT = r"""(opts) => {
+      opts = typeof opts === 'string' ? {prefix: opts} : (opts || {});
+      const prefix = opts.prefix || '';
       const clean = t => (t || '').replace(/\s+/g, ' ').trim();
+      const signature = el => JSON.stringify([el.tagName,el.id,el.getAttribute('type')||'',el.getAttribute('name')||'',el.getAttribute('aria-label')||'',clean(el.innerText).slice(0,300),el.getAttribute('href')||'',(['radio','checkbox'].includes(el.type)&&el.getAttribute('value'))||'']);
       const vis = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
         return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
       // Open shadow roots are part of the page: look inside them too.
@@ -1040,7 +1340,25 @@ class DesktopActions:
         for (const host of root.querySelectorAll('*')) if (host.shadowRoot) out.push(...deep(sel, host.shadowRoot));
         return out;
       };
-      deep('[data-mavo-ref]').forEach(e => e.removeAttribute('data-mavo-ref'));
+      // Which document this is: a ref is only ever healed inside the page it came from.
+      const doc = window.__mavoDoc
+        || (window.__mavoDoc = Math.random().toString(36).slice(2) + Date.now().toString(36));
+      if (opts.fresh) { deep('[data-mavo-ref]').forEach(e => e.removeAttribute('data-mavo-ref')); window.__mavoRefN = 0; }
+      // Stable refs: an element keeps the ref it was given in an earlier read, and a new element
+      // gets a number never used before in this browser (base comes from Mavo, so a new page
+      // never reuses an old page's numbers). An old ref therefore means the same element or none.
+      let n = Math.max(opts.base || 0, window.__mavoRefN || 0), made = 0;
+      const taken = new Map();
+      const ownRef = new RegExp('^' + prefix + 'e[0-9]+$');
+      const refOf = el => {
+        let ref = el.getAttribute('data-mavo-ref');
+        // A copy a framework cloned (two elements, one ref) or a ref from another frame
+        // position gets a fresh number; the original keeps its own.
+        if (ref && ownRef.test(ref) && (!taken.has(ref) || taken.get(ref) === el)) {
+          taken.set(ref, el); return ref; }
+        if (made >= 9999) return null;
+        made++; ref = prefix + 'e' + (++n); el.setAttribute('data-mavo-ref', ref); taken.set(ref, el);
+        return ref; };
       const label = el => {
         const by = el.getAttribute('aria-labelledby');
         const named = by ? clean(by.split(' ').map(i => (el.getRootNode().getElementById(i) || {}).innerText || '').join(' ')) : '';
@@ -1067,12 +1385,15 @@ class DesktopActions:
       };
       const sel = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=tab],'
         + '[role=menuitem],[role=link],[role=checkbox],[role=switch],[role=option],summary,[contenteditable=true]';
-      const elements = []; let n = 0;
-      for (const el of deep(sel)) {
+      const modals = deep('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]').filter(vis);
+      const elements = []; const refNodes = new Map();
+      const controls = deep(sel).sort((a,b) => Number(modals.some(d=>d.contains(b))) - Number(modals.some(d=>d.contains(a))));
+      for (const el of controls) {
         if (!vis(el)) continue;
-        const ref = prefix + 'e' + (++n);
-        el.setAttribute('data-mavo-ref', ref);
-        const item = { ref, role: role(el), name: label(el) };
+        const ref = refOf(el);
+        if (!ref) break;
+        refNodes.set(ref,el);
+        const item = { ref, role: role(el), name: label(el), signature:signature(el) };
         if (el.tagName === 'A') { const h = el.getAttribute('href') || ''; if (h && !h.startsWith('javascript')) item.href = h.slice(0, 140); }
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) {
           if (el.type !== 'password') item.value = (el.value || '').slice(0, 60);
@@ -1082,27 +1403,117 @@ class DesktopActions:
         if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
         if (el.getAttribute('aria-expanded')) item.expanded = el.getAttribute('aria-expanded') === 'true';
         elements.push(item);
-        if (n >= 600) break;
+        if (elements.length >= 600) break;
+      }
+      // Twenty buttons all called "Apply": say which row or card each belongs to, so the agent
+      // presses the right one. Also mark what is on screen now, which matters most when a long
+      // page has to be shortened.
+      const names = {};
+      for (const e of elements) names[e.role + '|' + e.name] = (names[e.role + '|' + e.name] || 0) + 1;
+      const nearOf = (el, name) => {
+        const box = el.closest('tr,[role=row],li,[role=listitem],article,[role=article],fieldset,[class*=card i],[class*=item i],section,form');
+        if (!box) return '';
+        for (const h of box.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading],th,td,[role=cell],[role=gridcell],label,strong,b,a')) {
+          if (h === el || el.contains(h) || h.contains(el)) continue;
+          const t = clean(h.innerText); if (t && t !== name) return t.slice(0, 70);
+        }
+        return clean((box.innerText || '').replace(el.innerText || '', '')).slice(0, 70);
+      };
+      let nearDone = 0;
+      for (const e of elements) {
+        const el = refNodes.get(e.ref);
+        if (names[e.role + '|' + e.name] > 1 && nearDone++ < 400) {
+          const near = nearOf(el, e.name); if (near && near !== e.name) e.near = near;
+        }
+        const r = el.getBoundingClientRect();
+        if (r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) e.inview = 1;
       }
       const headings = deep('h1,h2,h3,[role=heading]').filter(vis).slice(0, 14).map(h => clean(h.innerText)).filter(Boolean);
-      const cells = row => [...row.children].slice(0, 12).map(c => clean(c.innerText).slice(0, 80));
+      const safeHref = el => { try { const u = new URL(el.getAttribute('href'), document.baseURI);
+        if (!['http:', 'https:'].includes(u.protocol)) return null;
+        u.username = ''; u.password = ''; return u.href.slice(0, 2000); } catch { return null; } };
       const tables = [];
+      let tablesSeen=0;
       for (const t of deep('table,[role=table],[role=grid]')) {
-        if (!vis(t) || tables.length >= 6) continue;
-        const rows = [...t.querySelectorAll('tr,[role=row]')].filter(r => r.closest('table,[role=table],[role=grid]') === t);
-        if (rows.length < 2) continue;
-        const all = rows.map(cells).filter(r => r.some(Boolean));
-        if (all.length < 2) continue;
-        tables.push({ headers: all[0], rows: all.slice(1, 61), total_rows: all.length - 1 });
+        if (!vis(t))continue;
+        tablesSeen++;
+        if(tables.length>=6)continue;
+        const tableRef=refOf(t);
+        const rows = [...t.querySelectorAll('tr,[role=row]')].filter(r => vis(r) && r.closest('table,[role=table],[role=grid]') === t);
+        const cellsOf = row => [...row.querySelectorAll('th,td,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]')]
+          .filter(c => c.closest('tr,[role=row]') === row && vis(c)).slice(0,40);
+        const headerRows = rows.filter(r => r.closest('thead') || cellsOf(r).some(c =>
+          (c.tagName === 'TH' && !['row','rowgroup'].includes(c.getAttribute('scope'))) || c.getAttribute('role') === 'columnheader'));
+        // Row headers (<th scope=row>) are data, not a reason to discard the row.
+        const headersOnly = headerRows.filter(r => !cellsOf(r).some(c => c.tagName === 'TD' || ['cell','gridcell'].includes(c.getAttribute('role'))));
+        const dataRows = rows.filter(r => !headersOnly.includes(r));
+        if (!dataRows.length) continue;
+        const header = headersOnly.at(-1);
+        const headers = header ? cellsOf(header).map(c => clean(c.innerText).slice(0,200)) : [];
+        let tableChars=0;
+        const details = dataRows.slice(0,1000).map((row,index) => {
+          if(tableChars>=180000)return null;
+          const data=({ref:refOf(row), index, signature:signature(row),
+          cells:cellsOf(row).map(c => ({text:clean(c.innerText).slice(0,600),
+            colspan:Math.min(40,Number(c.getAttribute('colspan'))||1), rowspan:Math.min(1000,Number(c.getAttribute('rowspan'))||1),
+            links:[...c.querySelectorAll('a[href]')].filter(vis).slice(0,3).map(a=>({ref:refOf(a),text:label(a),url:safeHref(a)})).filter(a=>a.url)}))});
+          tableChars+=JSON.stringify(data).length;return data;
+        }).filter(Boolean);
+        tables.push({ref:tableRef,headers,rows:details.map(r=>r.cells.map(c=>c.text)),row_details:details,
+          total_rows:dataRows.length,extraction_truncated:dataRows.length>details.length,
+          nested_tables:!!t.querySelector('table,[role=table],[role=grid]'),
+          declared_rowcount:t.getAttribute('aria-rowcount'),
+          complex_headers:headersOnly.length>1 || details.some(r=>r.cells.some(c=>c.colspan>1||c.rowspan>1))});
       }
+      const forms = deep('form').filter(vis).slice(0,20).map(f=>({ref:refOf(f),name:label(f),method:(f.method||'get').toUpperCase(),
+        fields:[...f.querySelectorAll('input:not([type=hidden]),select,textarea,button')].filter(vis).slice(0,60)
+          .map(e=>({ref:refOf(e),role:role(e),name:label(e),type:e.type,required:!!e.required,
+            invalid:e.getAttribute('aria-invalid')==='true'||!!(e.validity&&!e.validity.valid),
+            constraints:Object.fromEntries(['pattern','min','max','minlength','maxlength','inputmode']
+              .filter(a=>e.hasAttribute(a)).map(a=>[a,e.getAttribute(a).slice(0,300)]))}))}));
+      const navigation = deep('nav,[role=navigation]').filter(vis).slice(0,15).map(el=>({ref:refOf(el),name:label(el),text:clean(el.innerText).slice(0,1500)}));
+      const dialogs = modals.slice(0,5).map(d=>({ref:refOf(d),name:label(d),text:clean(d.innerText).slice(0,1800),
+        controls:elements.filter(e=>{const el=refNodes.get(e.ref);return el&&d.contains(el);}).slice(0,30)}));
       const shadow = [];
       const walk = root => { for (const host of root.querySelectorAll('*')) if (host.shadowRoot) {
         shadow.push(clean([...host.shadowRoot.children]
-          .filter(c => !['STYLE', 'SCRIPT'].includes(c.tagName)).map(c => c.textContent).join(' ')));
+          .filter(c => vis(c) && !['STYLE', 'SCRIPT'].includes(c.tagName)).map(c => c.innerText || '').join(' ')));
         walk(host.shadowRoot); } };
       walk(document);
-      return { elements, headings, tables, shadow: shadow.filter(Boolean).join(' ') };
+      window.__mavoRefN = n;
+      return { elements, headings, tables, forms, navigation, dialogs, doc, next: n,
+        limits:{tables_omitted:Math.max(0,tablesSeen-tables.length),refs_truncated:made>=9999},
+        shadow: shadow.filter(Boolean).join(' ') };
     }"""
+
+    @staticmethod
+    def shortlist(snapshot, limit=220):
+        """A long page's elements cut to `limit`, keeping what the agent most likely needs: a
+        dialog's controls, what just appeared, what is on screen, form fields. The rest is left
+        out (and said to be), never chosen by position alone, which used to drop the middle of
+        the page, often the very list being worked on. Page order is kept."""
+        everything = snapshot["elements"]
+        if len(everything) <= limit:
+            return everything
+        in_dialog = {c["ref"] for d in snapshot.get("dialogs", []) for c in d.get("controls", [])}
+        fields = {"textbox", "select", "checkbox", "radio", "combobox", "switch", "searchbox"}
+
+        def rank(item):
+            return (
+                0
+                if item["ref"] in in_dialog
+                else 1
+                if item.get("new")
+                else 2
+                if item.get("inview")
+                else 3
+                if item["role"] in fields
+                else 4
+            )
+
+        order = sorted(range(len(everything)), key=lambda i: (rank(everything[i]), i))
+        keep = set(order[:limit])
+        return [item for i, item in enumerate(everything) if i in keep]
 
     @staticmethod
     def view_of(snapshot, url, title, text):
@@ -1110,23 +1521,43 @@ class DesktopActions:
         lines = [f"PAGE {url} — {title}"]
         if snapshot["headings"]:
             lines.append("HEADINGS: " + " | ".join(snapshot["headings"]))
+        for dialog in snapshot.get("dialogs", []):
+            lines.append("VISIBLE DIALOG (handle before covered controls): " + dialog["text"])
+            lines.extend(f"  [{e['ref']}] {e['role']} {e['name']}" for e in dialog["controls"])
         for number, table in enumerate(snapshot["tables"], 1):
             lines.append(
-                f"TABLE {number} ({table['total_rows']} rows): " + " | ".join(table["headers"])
+                f"TABLE {number} ({table['total_rows']} rows): "
+                + " | ".join(table["headers"])
+                + f" [ref={table.get('ref', '')}]"
             )
-            lines += [f"  {i}. " + " | ".join(row) for i, row in enumerate(table["rows"], 1)]
+            for i, row in enumerate(table["rows"], 1):
+                details = table.get("row_details") or []
+                ref = details[i - 1].get("ref", "") if i <= len(details) else ""
+                lines.append(
+                    f"  {i + table.get('row_offset', 0)}. "
+                    + " | ".join(row)
+                    + (f" [ref={ref}]" if ref else "")
+                )
+            if table.get("coverage"):
+                lines.append("  COVERAGE: " + str(table["coverage"]))
         everything = snapshot["elements"]
-        shown = everything if len(everything) <= 220 else everything[:150] + everything[-70:]
+        shown = DesktopActions.shortlist(snapshot)
         lines.append(
-            "ELEMENTS (act with ref):"
+            "ELEMENTS (act with ref; [new] = appeared since your last read of this page):"
             + (
-                f" showing {len(shown)} of {len(everything)}; the middle is omitted"
+                f" showing {len(shown)} of {len(everything)}: what is on screen, new or in a "
+                "dialog or form comes first. To reach one not listed, browser.read {find} its "
+                "words or browser.scroll to it"
                 if len(shown) < len(everything)
                 else ""
             )
         )
         for item in shown:
             bits = [f"[{item['ref']}]", item["role"], '"' + item["name"] + '"']
+            if item.get("near"):
+                bits.append('in "' + item["near"] + '"')
+            if item.get("new"):
+                bits.append("[new]")
             if "value" in item and item["value"]:
                 bits.append("= " + repr(item["value"]))
             if item.get("checked") is not None:
@@ -1149,17 +1580,49 @@ class DesktopActions:
         """The page and its frames as one list of elements. A frame's refs start with f<number>_,
         so an action can reach into a payment or login frame as easily as the main page."""
         self.frames = [self.page.main_frame]
-        merged = {"elements": [], "headings": [], "tables": [], "shadow": ""}
+        merged = {
+            "elements": [],
+            "headings": [],
+            "tables": [],
+            "forms": [],
+            "navigation": [],
+            "dialogs": [],
+            "shadow": "",
+            "frame_texts": [],
+            "frame_texts_omitted": 0,
+            "frames_skipped": 0,
+            "frames_omitted": max(0, len(self.page.frames) - 7),
+            "limits": [],
+        }
         for frame in [f for f in self.page.frames if f != self.page.main_frame][:6]:
             if frame.is_detached() or not frame.url.startswith(("http", "about:srcdoc")):
                 continue
             self.frames.append(frame)
+        fresh = self.ref_next >= REF_LIMIT
+        if fresh:
+            # Numbering starts over: every ref handed out so far is forgotten, so none of them
+            # can be mistaken for a new element with the same number.
+            self.ref_next = 0
+            self.ref_info.clear()
+            self.snapshot_signatures.clear()
+            self.snapshot_targets.clear()
+        docs = {}
         for index, frame in enumerate(self.frames):
             try:
-                part = await frame.evaluate(self.SNAPSHOT, "" if index == 0 else f"f{index}_")
+                part = await frame.evaluate(
+                    self.SNAPSHOT,
+                    {
+                        "prefix": "" if index == 0 else f"f{index}_",
+                        "base": self.ref_next,
+                        "fresh": fresh,
+                    },
+                )
+                self.ref_next = max(self.ref_next, int(part.get("next") or 0))
+                docs[index] = part.get("doc")
             except Exception:
                 if index == 0:
                     raise ValueError("The page could not be read right now. Try again.") from None
+                merged["frames_skipped"] += 1
                 continue  # a frame that is mid-navigation is skipped, not fatal
             label = (
                 ""
@@ -1172,10 +1635,96 @@ class DesktopActions:
                 )
             )
             for item in part["elements"]:
-                merged["elements"].append({**item, **({"frame": label} if label else {})})
+                merged["elements"].append(
+                    {**item, "doc": docs[index], **({"frame": label} if label else {})}
+                )
+            if index:
+                text_url = frame.url
+                if text_url == "about:srcdoc":
+                    text_url = frame.parent_frame.url if frame.parent_frame else ""
+                main_url, frame_url = urlsplit(self.page.url), urlsplit(text_url)
+                # Existing frame refs are preserved. Do not expand text collection to a
+                # third-party embedded origin merely because its parent was authorized.
+                if (main_url.scheme, main_url.netloc) == (
+                    frame_url.scheme,
+                    frame_url.netloc,
+                ):
+                    try:
+                        body = await frame.evaluate("document.body ? document.body.innerText : ''")
+                    except Exception:
+                        # A child can detach after its controls were scanned. Preserve the
+                        # main-page evidence and explicitly record the incomplete child read.
+                        merged["frame_texts_omitted"] += 1
+                    else:
+                        merged["frame_texts"].append(
+                            {
+                                "name": label,
+                                "url": frame.url,
+                                "text": body[:4000],
+                                "truncated": len(body) > 4000,
+                            }
+                        )
+                else:
+                    merged["frame_texts_omitted"] += 1
             merged["headings"] += part["headings"]
-            merged["tables"] += part["tables"]
+            for table in part["tables"]:
+                for row in table.get("row_details", []):
+                    row["doc"] = docs[index]
+            merged["tables"] += [{**t, "frame_url": frame.url} for t in part["tables"]]
+            merged["limits"].append({"frame_url": frame.url, **part.get("limits", {})})
+            merged["forms"] += [{**f, "frame_url": frame.url} for f in part.get("forms", [])]
+            merged["navigation"] += [
+                {**n, "frame_url": frame.url} for n in part.get("navigation", [])
+            ]
+            merged["dialogs"] += [{**d, "frame_url": frame.url} for d in part.get("dialogs", [])]
             merged["shadow"] = (merged["shadow"] + " " + part.get("shadow", "")).strip()
+        # What every ref was when this read showed it. Kept across reads (refs are stable), so
+        # a ref from an earlier read is still checked against what the agent saw then.
+        url = self.page.url
+
+        def remember(ref, signature, doc, name):
+            self.ref_info.pop(ref, None)  # re-inserted last: the oldest are pruned first
+            self.ref_info[ref] = {"signature": signature, "doc": doc, "url": url, "name": name}
+            self.snapshot_signatures[ref] = signature
+            self.snapshot_targets[ref] = name
+
+        for element in merged["elements"]:
+            remember(
+                element["ref"],
+                element.pop("signature", None),
+                element.pop("doc", None),
+                element.get("name") or element["role"],
+            )
+        for table in merged["tables"]:
+            for row in table.get("row_details", []):
+                remember(
+                    row["ref"],
+                    row.pop("signature", None),
+                    row.pop("doc", None),
+                    " · ".join(c["text"] for c in row["cells"])[:300],
+                )
+        for dialog in merged["dialogs"]:
+            for control in dialog["controls"]:
+                control.pop("signature", None)
+                control.pop("doc", None)
+        while len(self.ref_info) > 30000:
+            old = next(iter(self.ref_info))
+            del self.ref_info[old]
+            self.snapshot_signatures.pop(old, None)
+            self.snapshot_targets.pop(old, None)
+        # [new]: what appeared since the last read of this same page (a menu that opened, the
+        # rows a filter brought in). A different page is all new, so nothing is marked there.
+        main_doc = docs.get(0)
+        shown = {e["ref"] for e in merged["elements"]}
+        if main_doc and self.last_read["doc"] == main_doc and self.last_read["refs"]:
+            fresh_refs = shown - self.last_read["refs"]
+            if len(fresh_refs) < len(shown):
+                for element in merged["elements"]:
+                    if element["ref"] in fresh_refs:
+                        element["new"] = True
+        self.last_read = {"doc": main_doc, "refs": shown}
+        self.snapshot_token = str(uuid4())
+        self.snapshot_url = self.page.url
         return merged
 
     @staticmethod
@@ -1200,19 +1749,324 @@ class DesktopActions:
         selector = re.sub(r""":contains\((['"])(.*?)\1\)""", r':has-text("\2")', args["selector"])
         return self.page.locator(selector).first
 
+    def frame_of(self, ref):
+        if not ref.startswith("f"):
+            return self.page.main_frame
+        number = int(ref[1:].split("_")[0])
+        frames = getattr(self, "frames", [])
+        frame = frames[number] if number < len(frames) else None
+        return None if frame is None or frame.is_detached() else frame
+
+    HEAL = r"""({signature, ref}) => {
+      const clean = t => (t || '').replace(/\s+/g, ' ').trim();
+      const sig = el => JSON.stringify([el.tagName,el.id,el.getAttribute('type')||'',el.getAttribute('name')||'',el.getAttribute('aria-label')||'',clean(el.innerText).slice(0,300),el.getAttribute('href')||'',(['radio','checkbox'].includes(el.type)&&el.getAttribute('value'))||'']);
+      const vis = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+      const deep = (sel, root = document) => {
+        const out = [...root.querySelectorAll(sel)];
+        for (const host of root.querySelectorAll('*')) if (host.shadowRoot) out.push(...deep(sel, host.shadowRoot));
+        return out; };
+      const sel = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=tab],'
+        + '[role=menuitem],[role=link],[role=checkbox],[role=switch],[role=option],summary,'
+        + '[contenteditable=true],tr,[role=row]';
+      const found = deep(sel).filter(el => vis(el) && sig(el) === signature);
+      if (found.length !== 1) return {count: found.length, doc: window.__mavoDoc || null};
+      deep('[data-mavo-ref="' + ref + '"]').forEach(e => e.removeAttribute('data-mavo-ref'));
+      found[0].setAttribute('data-mavo-ref', ref);
+      return {count: 1, doc: window.__mavoDoc || null}; }"""
+
+    @staticmethod
+    def same_thing(was, now):
+        """Whether an element is still what the agent was shown. Generated ids (React's ":r4:")
+        may change on a redraw and are ignored; its kind, name, words and link may not."""
+        try:
+            was, now = json.loads(was), json.loads(now)
+        except (TypeError, ValueError):
+            return was == now
+        return was[:1] + was[2:] == now[:1] + now[2:]
+
+    async def element_for(self, args, verb="clicked", what="element"):
+        """The element an action is for, checked first. A ref must still be the element the agent
+        was shown in a read. If the site drew it again (a list refreshed, a framework re-render),
+        the very same element is found again by what it was; if that is impossible or ambiguous,
+        nothing happens and the agent is told why. A click therefore never lands on a different
+        row that a page reused for other data (page 2 of a list drawn in page 1's rows)."""
+        ref = args.get("ref")
+        if not ref:
+            element = self.target(args)
+            if await element.count() == 0:
+                raise ValueError(
+                    f"That {what} is gone: nothing on the page matches that selector. Nothing "
+                    f"was {verb}. Read the page again for fresh refs."
+                )
+            return element
+        info = self.ref_info.get(ref)
+        name = (info or {}).get("name") or ""
+        called = f' ("{name[:80]}")' if name else ""
+        frame = self.frame_of(ref)
+        if frame is None:
+            raise ValueError(
+                f"The frame that {what}{called} was in has gone. Nothing was {verb}. Read the "
+                "page again for fresh refs."
+            )
+        element = frame.locator(f'[data-mavo-ref="{ref}"]').first
+        if await element.count():
+            if not info or not info.get("signature"):
+                return element
+            try:
+                now = await element.evaluate(self.TARGET_IDENTITY)
+            except Exception:
+                now = None
+            if now is not None and self.same_thing(info["signature"], now):
+                return element
+        if not info or not info.get("signature"):
+            raise ValueError(
+                f"That {what} is gone. Nothing was {verb}. Read the page again for fresh refs."
+            )
+        try:
+            healed = await frame.evaluate(self.HEAL, {"signature": info["signature"], "ref": ref})
+        except Exception:
+            healed = {"count": 0, "doc": None}
+        same_page = healed.get("doc") == info.get("doc") or self.page.url == info.get("url")
+        if healed.get("count") == 1 and same_page:
+            return frame.locator(f'[data-mavo-ref="{ref}"]').first
+        if healed.get("count") == 1:
+            # It exists, but on another page than the one it was read on: refused, since the
+            # agent's plan was made for that page.
+            with contextlib.suppress(Exception):
+                await frame.evaluate(
+                    "r => document.querySelectorAll('[data-mavo-ref=\"'+r+'\"]')"
+                    ".forEach(e => e.removeAttribute('data-mavo-ref'))",
+                    ref,
+                )
+        if not same_page:
+            raise ValueError(
+                f"That {what}{called} was read on an earlier page ({info.get('url', '')[:120]}). "
+                f"Nothing was {verb}. Read this page for fresh refs."
+            )
+        if healed.get("count", 0) > 1:
+            raise ValueError(
+                f"Several {what}s now look exactly like{called or ' that one'}. Nothing was "
+                f"{verb}. Read the page again for fresh refs."
+            )
+        if await element.count():
+            raise ValueError(
+                f"That {what}{called} now shows something else. Nothing was {verb}. Read the "
+                "page again for fresh refs."
+            )
+        raise ValueError(
+            f"That {what}{called} is gone from the page. Nothing was {verb}. Read the page "
+            "again for fresh refs."
+        )
+
+    # An outline round what Mavo is about to use, and a caption saying what it does, drawn on
+    # the page for the person watching (live_view.py). In a closed shadow root outside <body>,
+    # it is invisible to the page's text, to Mavo's own reads and to the site's scripts, and it
+    # lets every click through. It removes itself after a moment.
+    POINT_AT = r"""(el, text) => {
+      const old = document.getElementById('__mavo_doing'); if (old) old.remove();
+      const host = document.createElement('div'); host.id = '__mavo_doing';
+      host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647';
+      const root = host.attachShadow({mode: 'closed'});
+      root.innerHTML = '<style>*{pointer-events:none;box-sizing:border-box}'
+        + '.b{position:fixed;border:2px solid #7c5cff;border-radius:6px;box-shadow:0 0 0 4px rgba(124,92,255,.28)}'
+        + '.c{position:fixed;background:#7c5cff;color:#fff;font:600 12px/1.4 system-ui,sans-serif;padding:3px 8px;'
+        + 'border-radius:5px;white-space:nowrap;max-width:70vw;overflow:hidden;text-overflow:ellipsis;'
+        + 'box-shadow:0 2px 8px rgba(0,0,0,.25)}</style><div class="b"></div><div class="c"></div>';
+      const box = root.querySelector('.b'), cap = root.querySelector('.c');
+      cap.textContent = text;
+      if (el && el.getBoundingClientRect) {
+        const r = el.getBoundingClientRect();
+        Object.assign(box.style, {left: (r.left - 4) + 'px', top: (r.top - 4) + 'px',
+          width: (r.width + 8) + 'px', height: (r.height + 8) + 'px'});
+        Object.assign(cap.style, {left: Math.max(4, r.left - 4) + 'px',
+          top: (r.top > 30 ? r.top - 28 : r.bottom + 8) + 'px'});
+      } else {
+        box.remove();
+        Object.assign(cap.style, {left: '50%', top: '10px', transform: 'translateX(-50%)'});
+      }
+      document.documentElement.appendChild(host);
+      setTimeout(() => host.remove(), 2600);
+    }"""
+
+    async def point_at(self, element, text):
+        """Show the person watching what is about to happen, then do it. Never fails an action;
+        it pauses a moment only while someone is actually watching."""
+        self.doing = {"text": text, "since": time.time()}
+        try:
+            if element is None:
+                await self.page.evaluate(f"text => ({self.POINT_AT})(null, text)", text)
+            else:
+                with contextlib.suppress(Exception):
+                    await element.scroll_into_view_if_needed(timeout=3000)
+                await element.evaluate(self.POINT_AT, text)
+        except Exception:  # noqa: BLE001, S110 - showing is a courtesy, never a failure
+            return
+        if self.live.watched:
+            await asyncio.sleep(0.45)
+
+    def caption(self, operation, args):
+        """What an action is, in the words a person watching would use."""
+        ref = args.get("ref")
+        name = (self.snapshot_targets.get(ref) if ref else None) or args.get("selector") or ""
+        name = " ".join(str(name).split())[:60]
+        quoted = f" “{name}”" if name else ""
+        goal = str(args.get("goal") or "").strip()
+        return {
+            "browser.click": f"Clicking{quoted}",
+            "browser.double_click": f"Double-clicking{quoted}",
+            "browser.hover": f"Pointing at{quoted}",
+            "browser.fill": f"Typing into{quoted}",
+            "browser.select": f"Choosing “{str(args.get('option', ''))[:40]}” in{quoted}",
+            "browser.upload": f"Attaching {str(args.get('file', 'a file'))[:40]} to{quoted}",
+            "browser.drag": f"Dragging{quoted}",
+            "browser.press": f"Pressing {args.get('key', 'a key')}",
+            "browser.scroll": f"Scrolling {args.get('direction', 'down')}",
+            "browser.read": "Looking for “" + str(args["find"])[:40] + "”"
+            if args.get("find")
+            else "Reading the page",
+            "browser.wait": "Waiting"
+            + (
+                f" for “{(args.get('text') or args.get('gone') or args.get('url'))[:40]}”"
+                + (" to go" if args.get("gone") and not args.get("text") else "")
+                if args.get("text") or args.get("gone") or args.get("url")
+                else ""
+            ),
+            "browser.navigate": "Going back"
+            if goal.casefold() in {"back", "go back"}
+            else f"Finding “{goal[:50]}”",
+            "browser.open": "Opening " + (urlsplit(args.get("url", "")).hostname or "a page"),
+            "browser.search": f"Searching for “{str(args.get('query', ''))[:50]}”",
+        }.get(operation, "Working in the browser")
+
+    FINGERPRINT = r"""() => {
+      const t = document.body ? document.body.innerText : '';
+      let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+      const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const a = document.activeElement;
+      return { url: location.href, doc: performance.timeOrigin, len: t.length, hash: h,
+        dialogs: [...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]')].filter(shown).length,
+        open: document.querySelectorAll('[aria-expanded=true]').length,
+        checked: [...document.querySelectorAll('input[type=checkbox],input[type=radio]')].filter(e => e.checked).length,
+        focus: a ? a.tagName + '|' + (a.getAttribute('aria-label') || a.name || a.id || '') : '' }; }"""
+
+    async def fingerprint(self):
+        """A cheap summary of the page (address, document, text, dialogs, open menus) to tell
+        afterwards whether an action did anything."""
+        try:
+            return await self.page.evaluate(self.FINGERPRINT)
+        except Exception:
+            return None
+
+    @staticmethod
+    def effect_of(before, after, new_tab=False):
+        """What an action changed, in words, so the agent knows whether it worked instead of
+        clicking the same thing again and again."""
+        if new_tab:
+            return {"changed": True, "summary": "A new tab opened; it is now the page."}
+        if not before or not after:
+            return {
+                "changed": True,
+                "summary": "The page was changing; read it to see where it is.",
+            }
+        seen = []
+        if after["doc"] != before["doc"]:
+            seen.append("a new page loaded")
+        elif after["url"] != before["url"]:
+            seen.append("the address changed")
+        if after["dialogs"] > before["dialogs"]:
+            seen.append("a dialog opened")
+        elif after["dialogs"] < before["dialogs"]:
+            seen.append("a dialog closed")
+        if after["open"] > before["open"]:
+            seen.append("a menu or section opened")
+        elif after["open"] < before["open"]:
+            seen.append("a menu or section closed")
+        if after["checked"] != before["checked"]:
+            seen.append("a checkbox or option changed")
+        if after["doc"] == before["doc"] and after["hash"] != before["hash"]:
+            seen.append(f"the page's text changed ({before['len']} → {after['len']} characters)")
+        if seen:
+            return {"changed": True, "summary": "; ".join(seen).capitalize() + "."}
+        return {
+            "changed": False,
+            "summary": (
+                "Nothing on the page changed"
+                + (" (only the focus moved)" if after["focus"] != before["focus"] else "")
+                + ". It may not have registered, it may need something else first, or it was "
+                "already in that state. Read the page before trying again; do not repeat it as is."
+            ),
+        }
+
+    WAIT_STATE = r"""({text, gone, url}) => {
+      const body = (document.body ? document.body.innerText : '').toLowerCase();
+      return { text: !text || body.includes(text.toLowerCase()),
+        gone: !gone || !body.includes(gone.toLowerCase()),
+        url: !url || location.href.toLowerCase().includes(url.toLowerCase()) }; }"""
+
+    async def wait_for(self, args):
+        """browser.wait: until each condition holds or the time is up, and says which."""
+        wanted = {k: args.get(k) for k in ("text", "gone", "url") if args.get(k)}
+        if not wanted and not args.get("idle"):
+            seconds = args.get("seconds") or 2
+            await asyncio.sleep(seconds)
+            return {"paused_seconds": seconds}
+        limit = args.get("seconds") or 10
+        start = time.monotonic()
+        idle = None
+        if args.get("idle"):
+            try:
+                await self.page.wait_for_load_state("networkidle", timeout=limit * 1000)
+                idle = True
+            except Exception:
+                idle = False
+        state = {}
+        while True:
+            self.check()
+            try:
+                state = await self.page.evaluate(
+                    self.WAIT_STATE, {k: wanted.get(k) for k in ("text", "gone", "url")}
+                )
+            except Exception:
+                state = {}  # a navigation in flight: not yet
+            if wanted and state and all(state.values()):
+                break
+            if not wanted or time.monotonic() - start >= limit:
+                break
+            await asyncio.sleep(0.25)
+        conditions = {
+            **({"idle": idle} if idle is not None else {}),
+            **{k: bool(state.get(k)) for k in wanted},
+        }
+        met = all(conditions.values())
+        return {
+            "wait": {
+                "met": met,
+                "seconds": round(time.monotonic() - start, 1),
+                "conditions": conditions,
+                **(
+                    {}
+                    if met
+                    else {
+                        "note": f"Not true after {limit:g} seconds. The page may need longer, or "
+                        "the words may differ: read the page to see what it shows."
+                    }
+                ),
+            }
+        }
+
     async def drag(self, args):
         """Drag one thing onto another, or by a distance (a slider, a resize handle, a canvas).
         Moves in small steps like a hand would, so pages that listen for movement see it."""
-        source = self.target(args)
-        if await source.count() == 0:
-            raise ValueError("That element is gone. Read the page again for fresh refs.")
+        source = await self.element_for(args, "dragged")
+        await self.point_at(source, self.caption("browser.drag", args))
         await source.scroll_into_view_if_needed(timeout=5000)
         if args.get("to_ref") or args.get("to_selector"):
-            destination = self.target(
-                {"ref": args.get("to_ref"), "selector": args.get("to_selector")}
+            destination = await self.element_for(
+                {"ref": args.get("to_ref"), "selector": args.get("to_selector")},
+                "dragged",
+                "drop target",
             )
-            if await destination.count() == 0:
-                raise ValueError("The drop target is gone. Read the page again for fresh refs.")
             await destination.scroll_into_view_if_needed(timeout=5000)
             await source.drag_to(destination, timeout=10000)
             return
@@ -1352,6 +2206,7 @@ class DesktopActions:
 
     async def goto(self, url):
         """Open a page that may be slow or briefly unreachable: two patient attempts."""
+        self.snapshot_token = None
         for attempt in range(2):
             try:
                 await self.page.goto(
@@ -1741,7 +2596,8 @@ class DesktopActions:
 
     def check(self):
         if self.guard and not self.guard():
-            raise ValueError("Desktop actions are paused or Mavo is signed out")
+            why = getattr(self, "why_blocked", None)
+            raise ValueError(why() if why else "Desktop actions are paused or Mavo is signed out")
 
     async def trace_part(self):
         """Start recording this turn, if not already (the browser is open and recording)."""
@@ -1788,6 +2644,7 @@ class DesktopActions:
         """Close Mavo's automated browser whatever state it is in. Each step is bounded: a frozen
         page cannot stop it from closing, and a browser that will not close is ended outright
         (its profile is Mavo's own) so the next launch is not blocked by a leftover process."""
+        self.snapshot_token = None
         if self.trace_open and self.context and not force:
             # Closing at the end of a turn: its recording is kept for the run to claim.
             loose = self.root / "traces" / "loose" / f"{time.time_ns()}.zip"
@@ -1980,6 +2837,51 @@ class DesktopActions:
                 await process.wait()
             self.children.discard(process)
 
+    LOOKS = 6  # pictures one agent may have looked at in half an hour: each is an AI call
+
+    async def can_look(self, owner):
+        """Can this agent look at a picture of the page: something is wired to look with, and
+        its own model takes pictures? A check that fails says no; the read goes on as text."""
+        if not self.sight:
+            return False
+        try:
+            return bool(await self.sight.can_see(owner))
+        except Exception:  # noqa: BLE001 - never stops a read
+            return False
+
+    async def look_at(self, owner, question, can_look):
+        """A question about a picture of what is on screen, answered in words by the agent's
+        own model (sight.py). Says plainly when it could not look, so nothing is guessed."""
+        asked = {"question": question, "untrusted": True}
+        if not can_look:
+            return {
+                **asked,
+                "answer": None,
+                "why": "This agent's model cannot see pictures, so only the text view was read. "
+                "Report what the text does not show as not readable; never guess it.",
+            }
+        now = time.monotonic()
+        recent = [t for t in self.looks.get(owner, []) if now - t < 1800]
+        if len(recent) >= self.LOOKS:
+            return {
+                **asked,
+                "answer": None,
+                "why": f"It already looked {len(recent)} times in the last half hour, the most "
+                "allowed. Work from what those looks and the text view showed.",
+            }
+        picture = await self.page.screenshot(type="jpeg", quality=70, timeout=15000)
+        self.looks[owner] = [*recent, now]
+        try:
+            seen = await self.sight.look(owner, picture, question)
+        except Exception as exc:  # noqa: BLE001 - a look that fails is reported, not raised
+            return {**asked, "answer": None, "why": f"The look did not work: {exc}"[:300]}
+        return {
+            **asked,
+            "answer": seen["answer"],
+            "seen_by": seen["model"],
+            "scope": "what is on screen now (one window); scroll, then look again for more",
+        }
+
     async def browser(self, operation, args, rule, owner, scope_guard=None, limit=None):
         """Run one browser action. Failures come back as a short, actionable sentence.
 
@@ -1987,9 +2889,12 @@ class DesktopActions:
         that never answers (a script stuck in a loop, a frozen tab) must not hold the browser and
         its lock for ever: it is closed, the action fails with a plain reason, and the next
         action starts from a clean browser."""
+        if why := self.resting(owner, operation, args):
+            raise ValueError(why)
         try:
             async with asyncio.timeout(limit or BROWSER_LIMITS.get(operation, 80)) as ceiling:
-                return await self._browser(operation, args, rule, owner, scope_guard)
+                result = await self._browser(operation, args, rule, owner, scope_guard)
+                return self.note_blank(owner, operation, args, result)
         except TimeoutError:
             if not ceiling.expired():
                 raise
@@ -2016,10 +2921,14 @@ class DesktopActions:
                     "browser.read instead (for example ref e12)."
                 ) from None
             raise ValueError("The page rejected that action: " + reason) from None
+        finally:
+            if self.doing is not None:
+                self.doing["finished"] = time.time()
 
     async def _browser(self, operation, args, rule, owner, scope_guard=None):
         used_saved_login = False
         navigation = None
+        before, checked, waited_for = None, False, None
         async with self.browser_lock:
             self.scope_guard = scope_guard
             self.check()
@@ -2043,8 +2952,10 @@ class DesktopActions:
                     await self.proxy.close()
                     self.proxy = None
                 return {"closed": True}
+            self.doing = {"text": self.caption(operation, args), "since": time.time()}
             searched = operation == "browser.search"
             asked_for = args.get("query", "") if searched else ""
+            self.search_recent = args.get("recent") if searched else None
             if searched:
                 # A search is an ordinary page load of the fixed engine, with the same scope,
                 # proxy and public-address checks as browser.open.
@@ -2130,6 +3041,13 @@ class DesktopActions:
                                 # Scheduled work must not pop windows over what you are doing.
                                 "--window-position=-32000,-32000",
                                 "--window-size=1366,900",
+                                # Kept off-screen, the window must still draw and run its timers:
+                                # Windows calls it hidden, and Chrome would stop painting (no live
+                                # view) and slow the page's scripts (a list that never loads).
+                                "--disable-features=CalculateNativeWinOcclusion",
+                                "--disable-backgrounding-occluded-windows",
+                                "--disable-renderer-backgrounding",
+                                "--disable-background-timer-throttling",
                             ],
                         )
 
@@ -2215,6 +3133,16 @@ class DesktopActions:
             else:
                 if not self.page or self.page.is_closed():
                     raise ValueError("Open a page in Mavo's browser first")
+                binding = getattr(scope_guard, "browser_binding", None)
+                if binding and binding.get("ref") and binding.get("signature"):
+                    original = self.target({"ref": binding["ref"]})
+                    if (
+                        not await original.count()
+                        or await original.evaluate(self.TARGET_IDENTITY) != binding["signature"]
+                    ):
+                        raise ValueError(
+                            "The approved browser element changed. Nothing was clicked. Read the page again and confirm a fresh action."
+                        )
                 if not self.active_unrestricted and not host_allowed(
                     self.page.url, self.active_domains
                 ):
@@ -2224,6 +3152,10 @@ class DesktopActions:
                         else "The current page is outside the approved scope"
                     )
                 navigation = None
+                if operation in PAGE_CAPTIONED:
+                    await self.point_at(None, self.caption(operation, args))
+                if operation in EFFECT_CHECKED:
+                    before, checked = await self.fingerprint(), True
                 if operation in {
                     "browser.navigate",
                     "browser.click",
@@ -2231,25 +3163,39 @@ class DesktopActions:
                     "browser.drag",
                 }:
                     self.open_redirected = False
-                if operation == "browser.navigate":
+                came_from = self.page.url
+                said = " ".join(str(args.get("goal") or "").casefold().split())
+                history = HISTORY_GOALS.get(said) or (
+                    "back" if said.startswith(("back to ", "go back to ", "return to ")) else None
+                )
+                if operation == "browser.navigate" and history:
+                    # Back to the page before (the jobs list after a listing), or forward again:
+                    # the browser's own history, so the list is as it was, page and filters. An
+                    # agent that opened one listing could not get back to the other nineteen.
+                    moved = await (
+                        self.page.go_back(wait_until="domcontentloaded", timeout=15000)
+                        if history == "back"
+                        else self.page.go_forward(wait_until="domcontentloaded", timeout=15000)
+                    )
+                    if moved is None and self.page.url == came_from:
+                        raise ValueError(
+                            f"There is no page to go {history} to. Open the page by its address."
+                        )
+                    await self.settle(6, quiet=0.7, empty_hold=2.5)
+                    navigation = {"reached": True, "how": history, "from": came_from}
+                elif operation == "browser.navigate":
                     navigation = await self.navigate(args["goal"])
                 elif operation == "browser.hover":
-                    element = self.target(args)
-                    if await element.count() == 0:
-                        raise ValueError(
-                            "That element is gone. Read the page again for fresh refs."
-                        )
+                    element = await self.element_for(args, "hovered over")
+                    await self.point_at(element, self.caption(operation, args))
                     await element.hover(timeout=8000)
                     await self.settle(3, quiet=0.5, empty_hold=1.5)
                 elif operation == "browser.drag":
                     await self.drag(args)
                     await self.settle(6, quiet=0.7, empty_hold=2.5)
                 elif operation in {"browser.click", "browser.double_click"}:
-                    element = self.target(args)
-                    if await element.count() == 0:
-                        raise ValueError(
-                            "That element is gone. Read the page again for fresh refs."
-                        )
+                    element = await self.element_for(args, "clicked")
+                    await self.point_at(element, self.caption(operation, args))
                     if await element.evaluate(self.OPENS_APP):
                         raise ValueError(
                             "That link opens another program (such as email), not a page. "
@@ -2258,12 +3204,23 @@ class DesktopActions:
                     await element.evaluate(
                         "el => el.tagName === 'A' && el.removeAttribute('target')"
                     )
-                    await self.press_on(element, double=operation == "browser.double_click")
+                    # What was pressed, so a plain link that opened a page (a listing) is known
+                    # from a button that may have submitted something (Apply).
+                    self.last_pressed = await element.evaluate(PRESSED)
+                    double = operation == "browser.double_click"
+                    try:
+                        await self.press_on(element, double=double)
+                    except Exception:
+                        # Drawn again by the site while being clicked (it is no longer there,
+                        # so the click did not happen): found again by what it was, once.
+                        if not args.get("ref") or await element.count():
+                            raise
+                        element = await self.element_for(args, "clicked")
+                        await self.press_on(element, double=double)
                     await self.settle(6, quiet=0.7, empty_hold=2.5)
                 elif operation == "browser.fill":
-                    element = self.target(args)
-                    if await element.count() == 0:
-                        raise ValueError("That field is gone. Read the page again for fresh refs.")
+                    element = await self.element_for(args, "typed", "field")
+                    await self.point_at(element, self.caption(operation, args))
                     if (await element.get_attribute("type") or "").lower() in {"password", "file"}:
                         raise ValueError("Enter passwords and choose files yourself in the browser")
                     if await element.evaluate(self.RICH_EDITOR):
@@ -2286,6 +3243,7 @@ class DesktopActions:
                             # as a person would, then type.
                             await self.clear_overlays()
                             await element.fill(args["text"], timeout=5000)
+                    await verify_typed_field(element, args["text"])
                 elif operation == "browser.upload":
                     from mavo.knowledge_files import find
 
@@ -2296,9 +3254,8 @@ class DesktopActions:
                             "files saved in Mavo (Knowledge, or attached in the chat) can be "
                             "attached."
                         )
-                    element = self.target(args)
-                    if await element.count() == 0:
-                        raise ValueError("That field is gone. Read the page again for fresh refs.")
+                    element = await self.element_for(args, "attached", "field")
+                    await self.point_at(element, self.caption(operation, args))
                     if (await element.get_attribute("type") or "").lower() != "file":
                         # Job sites hide the real file field behind an "Upload résumé" button:
                         # the field inside what was pointed at, or the page's only one.
@@ -2315,9 +3272,8 @@ class DesktopActions:
                     await element.set_input_files(str(found[1]), timeout=15000)
                     await self.settle(4, quiet=0.7, empty_hold=2.5)
                 elif operation == "browser.select":
-                    element = self.target(args)
-                    if await element.count() == 0:
-                        raise ValueError("That list is gone. Read the page again for fresh refs.")
+                    element = await self.element_for(args, "chosen", "list")
+                    await self.point_at(element, self.caption(operation, args))
                     await element.select_option(label=args["option"], timeout=8000)
                     await self.settle(4, quiet=0.7, empty_hold=2.5)
                 elif operation == "browser.press":
@@ -2333,20 +3289,20 @@ class DesktopActions:
                     await self.page.evaluate(f"() => {script}")
                     await asyncio.sleep(1)
                 elif operation == "browser.wait":
-                    if args.get("text"):
-                        try:
-                            await self.page.wait_for_function(
-                                "t => document.body && document.body.innerText.includes(t)",
-                                arg=args["text"],
-                                timeout=args["seconds"] * 1000,
-                            )
-                        except Exception:  # noqa: S110 - waiting is best effort
-                            pass
-                    else:
-                        await asyncio.sleep(args["seconds"])
+                    waited_for = await self.wait_for(args)
             opened_tab = await self.follow_new_tab()
             await self.wait_out_redirects()
             self.check()
+            effect = None
+            if checked:
+                after = await self.fingerprint()
+                effect = self.effect_of(before, after, bool(opened_tab))
+                if not effect["changed"]:
+                    # A slow single-page app answers a moment later: look once more before
+                    # saying nothing happened.
+                    await asyncio.sleep(1.5)
+                    after = await self.fingerprint()
+                    effect = self.effect_of(before, after)
             if operation != "browser.read":
                 return {
                     "url": self.page.url,
@@ -2360,6 +3316,26 @@ class DesktopActions:
                     ),
                     **({"signed_in_with_saved_login": True} if used_saved_login else {}),
                     **({"navigation": navigation} if navigation else {}),
+                    **({"effect": effect} if effect else {}),
+                    **(waited_for or {}),
+                    **(
+                        {
+                            "came_from": came,
+                            "to_return": 'browser.navigate {"goal": "back"} (or browser.open '
+                            "came_from) returns to that page as it was",
+                        }
+                        if operation
+                        in {"browser.click", "browser.double_click", "browser.navigate"}
+                        and (came := locals().get("came_from"))
+                        and came != self.page.url
+                        else {}
+                    ),
+                    **(
+                        {"pressed": self.last_pressed}
+                        if operation in {"browser.click", "browser.double_click"}
+                        and getattr(self, "last_pressed", None)
+                        else {}
+                    ),
                     **({"results": await self.found(asked_for)} if searched else {}),
                     **(
                         {"search_page": self.search_page}
@@ -2387,18 +3363,65 @@ class DesktopActions:
                 await self.autoscroll()
                 waited += await self.settle(4)
             page_text = await self.page.locator("body").inner_text()
+            if args.get("format") == "html":
+                from mavo.page_projection import HTML_FRAGMENT
+
+                element = self.target({"ref": args["ref"]})
+                if not await element.count():
+                    raise ValueError(
+                        "The requested fragment is gone. Read the page for fresh refs."
+                    )
+                fragment = await element.evaluate(HTML_FRAGMENT)
+                return {
+                    "url": self.page.url,
+                    "title": await self.page.title(),
+                    "ref": args["ref"],
+                    "format": "html",
+                    "untrusted": True,
+                    **fragment,
+                }
             snapshot = await self.snapshot()
+            from mavo.page_projection import evidence_hash, project_tables
+
+            for frame in snapshot.get("frame_texts", []):
+                page_text += f"\nFRAME {frame['name']} ({frame['url']}):\n{frame['text']}"
+                if frame["truncated"]:
+                    page_text += "\n[Frame text truncated; use a focused read.]"
+            page_hash = evidence_hash(self.page.url, snapshot["tables"], page_text)
+            snapshot = project_tables(snapshot, args, url=self.page.url)
             if snapshot["shadow"]:
                 page_text += "\n" + snapshot["shadow"]
             url, title = self.page.url, await self.page.title()
+            # How to look at this page (observe.py): the text view, unless what matters is drawn
+            # as pictures. Measured in the page, no model call; a page it cannot measure is read
+            # as text, as before.
+            from mavo.observe import VISUAL_SIGNS, advise
+
+            try:
+                signs = await self.page.evaluate(VISUAL_SIGNS)
+            except Exception:  # noqa: BLE001 - a measurement never stops a read
+                signs = None
+            can_look = await self.can_look(owner)
             if args.get("find"):
                 # Only the matches, each with its surroundings and what to click: a 2,000-item
                 # results page answered in a few lines instead of 12,000 characters.
                 found = await self.page.evaluate(self.FIND, args["find"])
+                misses = self.find_misses
+                if found["matches"]:
+                    misses.update(url=url, count=0)
+                else:
+                    misses.update(count=misses["count"] + 1 if misses["url"] == url else 1, url=url)
+                advice = advise(signs, page_text, misses["count"], can_look=can_look)
                 return {
+                    **({"observe": advice} if advice else {}),
                     "url": url,
                     "title": title,
                     "find": {"text": args["find"], **found},
+                    "content_hash": page_hash,
+                    "coverage": {
+                        "scope": "text matches on current rendered DOM only",
+                        "all_pages_checked": False,
+                    },
                     "untrusted": True,
                     "note": (
                         "Matches only, first one scrolled into view; act on a match's ref, or "
@@ -2409,10 +3432,20 @@ class DesktopActions:
                     ),
                     **({"sign_in_required": wall} if (wall := await self.sign_in_wall()) else {}),
                 }
+            advice = advise(signs, page_text, can_look=can_look)
+            view = self.view_of(snapshot, url, title, page_text)
+            looked = await self.look_at(owner, args["look"], can_look) if args.get("look") else None
+            if looked:
+                said = looked.get("answer") or looked["why"]
+                view = f"LOOKED AT A PICTURE OF THE PAGE ({args['look']}): {said}\n{view}"
+            elif advice:
+                view = f"NOT ALL IN TEXT: {advice['why']} {advice['next']}\n{view}"
             return {
+                **({"observe": advice} if advice else {}),
+                **({"look": looked} if looked else {}),
                 "url": url,
                 "title": title,
-                "view": self.view_of(snapshot, url, title, page_text),
+                "view": view,
                 "text": page_text[:12000],
                 "untrusted": True,
                 "waited_seconds": waited,
@@ -2422,11 +3455,19 @@ class DesktopActions:
                     else {}
                 ),
                 "tables": snapshot["tables"],
-                "elements": (
-                    snapshot["elements"]
-                    if len(snapshot["elements"]) <= 220
-                    else snapshot["elements"][:150] + snapshot["elements"][-70:]
-                ),
+                "forms": snapshot["forms"],
+                "dialogs": snapshot["dialogs"],
+                "navigation": snapshot["navigation"],
+                "coverage": {
+                    "scope": "current rendered DOM only",
+                    "frames_skipped": snapshot["frames_skipped"],
+                    "frames_omitted": snapshot["frames_omitted"],
+                    "frame_texts_omitted": snapshot.get("frame_texts_omitted", 0),
+                    "limits": snapshot["limits"],
+                    "all_pages_checked": False,
+                },
+                "content_hash": page_hash,
+                "elements": self.shortlist(snapshot),
                 "elements_total": len(snapshot["elements"]),
                 **self.take_dialogs(),
                 **({"sign_in_required": wall} if (wall := await self.sign_in_wall()) else {}),
@@ -2591,6 +3632,11 @@ class DesktopActions:
             if action.operation.startswith(("notes.", "files.")):
                 from mavo import local_files
 
+                place = getattr(getattr(self, "projects", None), "default_root", None)
+                if place and not (rule or {}).get("folders"):
+                    # Allowed with no folder of its own: the workplace chosen in setup, and only
+                    # there. A note ("save the dates as a note") had nowhere it could go.
+                    rule = {**(rule or {}), "mode": "restricted", "folders": [str(place)]}
                 return await asyncio.to_thread(
                     local_files.perform, action.operation, action.arguments, rule
                 )

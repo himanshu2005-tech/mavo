@@ -1,0 +1,38 @@
+/* Mavo's chat as a written exchange, not an AI chat window: no bubbles, no glow. Each turn
+   has its name over it (You, Mavo), one column flush left, square boxes, and a Send button that says Send. Same in the map's dock.
+   Loaded after the Swiss look. */
+:root .chat-reading-column { --turn-rule: rgb(var(--ink-rgb) / .16); --turn-you: var(--swiss-red, #f0362b); }
+
+/* One column: your turns sit on the left too. */
+:root .chat-reading-column > div:has(> .message-user) { align-items: stretch !important; }
+:root .chat-reading-column .message-content { position: relative; max-width: 100% !important; padding: 0 !important; }
+:root .chat-reading-column .message-content::before {
+  display: block; margin: 0 0 3px; font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; white-space: normal;
+}
+:root .chat-reading-column .message-user { background: none !important; border: 0 !important; box-shadow: none !important; color: var(--text) !important; font-weight: 500; }
+:root .chat-reading-column .message-user::before { content: "You"; color: var(--turn-you); }
+:root .chat-reading-column .message-assistant { color: var(--text) !important; }
+:root .chat-reading-column .message-assistant::before { content: "Mavo"; color: var(--muted); }
+:root .chat-reading-column > * + * { margin-top: 22px; }
+
+/* Writing… instead of bouncing dots. */
+:root .thinking { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; color: var(--muted); }
+:root .thinking-word { font-size: 13px; }
+:root .thinking .thinking-dots { gap: 3px; margin: 0; }
+:root .thinking .thinking-dots i { width: 3px; height: 3px; border-radius: 0 !important; background: var(--muted); }
+
+/* The box to type in: square, a hairline, darker while typing. */
+:root .chat-composer .composer { border-radius: 2px !important; border: 1px solid rgb(var(--ink-rgb) / .2) !important; background: var(--background) !important; box-shadow: none !important; }
+:root .chat-composer .composer:focus-within { border-color: var(--text) !important; }
+:root .chat-composer .composer-send { display: inline-flex; align-items: center; gap: 6px; width: auto !important; height: 32px; padding: 0 12px !important; border-radius: 2px !important;
+  font-size: 12.5px; font-weight: 700; letter-spacing: .02em; background: var(--text) !important; color: var(--background) !important; }
+:root .chat-composer .composer-send:disabled { background: rgb(var(--ink-rgb) / .12) !important; color: var(--faint) !important; }
+:root .composer-keyboard-hint { font-size: 11px; color: var(--faint); }
+
+/* Starters: a plain list of lines to pick, not glowing cards. */
+:root .chat-starters { gap: 0 !important; border-top: 1px solid rgb(var(--ink-rgb) / .12) !important; }
+:root .chat-starter { border: 0 !important; border-bottom: 1px solid rgb(var(--ink-rgb) / .12) !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; }
+:root .chat-starter:hover { background: var(--fill) !important; }
+
+/* The agent beside the chat: a plain square card. */
+:root .chat-side-head { font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }

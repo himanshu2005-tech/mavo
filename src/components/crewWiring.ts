@@ -13,7 +13,8 @@ const ACTIONS: Record<string, [string, string, string]> = {
   // operation: [map key, label, icon]
   "gmail.send": ["gmail.send", "Send mail", "send"],
   "gmail.draft": ["gmail.draft", "Draft mail", "draft"],
-  "gmail.archive": ["gmail.tidy", "Tidy mail", "mail"], "gmail.mark_read": ["gmail.tidy", "Tidy mail", "mail"], "gmail.trash": ["gmail.tidy", "Tidy mail", "mail"],
+  "gmail.archive": ["gmail.tidy", "Tidy mail", "mail"], "gmail.mark_read": ["gmail.tidy", "Tidy mail", "mail"], "gmail.trash": ["gmail.tidy", "Tidy mail", "mail"], "gmail.mark_unread": ["gmail.tidy", "Tidy mail", "mail"], "gmail.star": ["gmail.tidy", "Tidy mail", "mail"], "gmail.unstar": ["gmail.tidy", "Tidy mail", "mail"], "gmail.to_inbox": ["gmail.tidy", "Tidy mail", "mail"],
+  "calendar.invite": ["calendar.invite", "Add & invite", "calendarPlus"],
   "calendar.create": ["calendar.edit", "Change calendar", "calendarPlus"], "calendar.update": ["calendar.edit", "Change calendar", "calendarPlus"], "calendar.delete": ["calendar.edit", "Change calendar", "calendarPlus"],
   "tasks.create": ["tasks.edit", "Change tasks", "tasks"], "tasks.update": ["tasks.edit", "Change tasks", "tasks"], "tasks.complete": ["tasks.edit", "Change tasks", "tasks"], "tasks.delete": ["tasks.edit", "Change tasks", "tasks"],
   "windows.sleep": ["windows.sleep", "Sleep the PC", "moon"],

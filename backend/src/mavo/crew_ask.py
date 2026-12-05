@@ -33,6 +33,113 @@ from mavo.schemas import CrewView
 KEEP = 20  # questions kept per Crew
 MAX_PREFERENCES = 12
 
+# Reading an agent may be allowed from its room, in one click, when a question needs it: only
+# reading. Anything that sends, books or changes goes through an update or a new agent.
+GOOGLE_READS = {
+    "google:gmail:read": "see who emailed you and the subject",
+    "google:gmail:body": "read your emails",
+    "google:calendar:read": "see your calendar",
+    "google:tasks:read": "see your to-do list",
+    "google:drive:read": "see your Google Drive file names",
+    "google:contacts:read": "see your contacts",
+    "google:youtube:read": "see new videos from channels you follow",
+}
+ACCESS_SORT = (
+    "\nNEEDS TO READ: when the person's question or request could be answered by this Crew "
+    "only by READING something it cannot read yet, and that reading is in this list of what it "
+    "may be allowed to read: {could}, it is not an update, beyond or off its job: reply "
+    '{{"kind": "access", "needs": [<the exact ids from that list it needs, as few as will do>], '
+    '"ack": "<one short first-person sentence: what you need to read and why, ending by asking '
+    "to allow it, e.g. I'd need to read your Gmail to find that. Allow it?>\"}}. Only for "
+    "reading: sending, booking or changing anything stays as above."
+)
+
+
+def last_update(session, crew_id: str) -> str:
+    """What this agent last told the person (its latest alert): "yes, send my résumé" answers
+    it, and was refused as out of its job when the agent could not see what it had said."""
+    from sqlalchemy import select
+
+    from mavo.database import ReminderEvent
+
+    said = session.scalar(
+        select(ReminderEvent.message)
+        .where(
+            ReminderEvent.crew_id == crew_id,
+            ReminderEvent.kind.in_(["crew_update", "question", "approval"]),
+        )
+        .order_by(ReminderEvent.scheduled_for.desc())
+        .limit(1)
+    )
+    return str(said or "")[:2000]
+
+
+def can_do(crew) -> set[str]:
+    """Its access and the actions its setup asked for."""
+    asked = ((crew.configuration_plan or {}).get("draft") or {}).get("requested_actions", [])
+    return {p for p in crew.permissions if p != "model:invoke"} | {
+        a.get("operation", "") for a in asked
+    }
+
+
+def could_read(session, crew) -> dict[str, str]:
+    """What this agent may be allowed to read and cannot yet: {permission id: plain words}."""
+    granted = set(crew.permissions or [])
+    could = {k: v for k, v in GOOGLE_READS.items() if k not in granted}
+    feeds = session.get(WorkspaceSetting, "public-feeds")
+    for source in (feeds.value or {}).get("sources", []) if feeds else []:
+        code = f"feeds:{source}:read"
+        if code not in granted:
+            could[code] = f"read news from {source}"
+    if "weather:read" not in granted:
+        could["weather:read"] = "check the weather"
+    return could
+
+
+def grant_reads(session, crew, needs: list[str]) -> None:
+    """Gives the agent these reads, kept from now on: its permissions, its setup (so a later
+    settings save keeps them), and the members that read for it (its first stage)."""
+    from mavo.crew_composition import CrewComposition, set_composition, working_agents
+
+    crew.permissions = sorted({*crew.permissions, *needs})
+    google = [n[7:] for n in needs if n.startswith("google:")]
+    crew.resources = sorted({*crew.resources, *("google:" + g.split(":")[0] for g in google)})
+    plan = dict(crew.configuration_plan or {})
+    draft = dict(plan.get("draft") or {})
+    if draft:
+        draft["requested_google_capabilities"] = sorted(
+            {*draft.get("requested_google_capabilities", []), *google}
+        )
+        draft["requested_google_resources"] = sorted(
+            {*draft.get("requested_google_resources", []), *(g.split(":")[0] for g in google)}
+        )
+        draft["requested_connector_capabilities"] = sorted(
+            {
+                *draft.get("requested_connector_capabilities", []),
+                *(n for n in needs if n.startswith("feeds:")),
+            }
+        )
+        if "weather:read" in needs:
+            draft["requested_weather"] = True
+        plan["draft"] = draft
+    composition = plan.get("composition")
+    crew.configuration_plan = plan
+    if composition and composition.get("agents"):
+        agents = working_agents(composition["agents"])
+        readers = [a for a in agents if not a.get("depends_on")] or agents
+        keys = {a.get("key") for a in readers}
+        composition = {
+            **composition,
+            "agents": [
+                {**a, "capabilities": sorted({*a.get("capabilities", []), *needs})}
+                if a.get("key") in keys
+                else a
+                for a in composition["agents"]
+            ],
+        }
+        set_composition(session, crew, CrewComposition.model_validate(composition))
+
+
 # What the person types may be a question, or how the Crew should work from now on ("show only
 # jobs"). Sent as a chat reply, "show only jobs" was followed for a review or two and then lost, and
 # nothing said it had been heard. A preference is kept with the Crew and confirmed.
@@ -77,9 +184,16 @@ SORT = (
     "a question about yourself, what you do and what you can be asked; for nonsense, say you "
     'did not follow and give one example of what to ask>"}}. A chat reply never says it did, '
     "sent, changed, scheduled or saved anything: it does nothing.\n"
+    "AN ANSWER TO YOUR LAST UPDATE ('yes', 'yes send my resume', 'reply to them', 'book it') "
+    "is RUN: do it now, within your job. Never refuse it as beyond, or ask where a file is, "
+    "when it is among the saved files listed below: a reply you send can carry them.\n"
     "RUN NOW: when the person asks it to do its job now ('run', 'run task', 'check now', 'go', "
     "'send one now', 'do it'), reply "
     '{{"kind": "run", "ack": "<a few words, e.g. On it: checking now.>"}}.\n'
+    "Also use run for a specific request within its job to search mail by sender or date, "
+    "fetch a ticket/email, inspect a calendar day, or update a plan from those sources. "
+    "An already-seen email is still valid for this explicit request. Do not classify an "
+    "instruction to investigate now as a standing note or preference.\n"
     "How it should work from now on, even said in few words ('just morning motivation for "
     "now', 'only urgent ones', 'shorter') is a PREFERENCE (or a SCHEDULE when it is about "
     "when it runs), never small talk.\n"
@@ -93,6 +207,25 @@ SORT = (
     'All your agents will know.>"}}.\n'
     "Current preferences:\n{current}\n"
     "Known facts:\n{known}"
+)
+UPDATE_SORT = (
+    "\nPRIORITY: Changes to this Crew's responsibilities, capabilities, or compound requests "
+    "(e.g. add the plan to my calendar AND run daily at 9:20 PM), including output format, "
+    "tone, language, length and focus, are UPDATE proposals, "
+    "not schedule, preference or beyond. Never say changes are already saved. "
+    "Return kind:update with update:{instructions:<the complete new Crew job, preserving "
+    "relevant existing responsibilities>,capabilities:[exact registered capability IDs],"
+    "operations:[exact registered action IDs],schedule_time:<HH:MM local time or null>,"
+    "every_minutes:<5..1440 or null>}. Include every requested behaviour, not just timing. "
+    "use only supported operations and capabilities, never claim connected accounts or grants. "
+    "Mavo will ask Once or Every time, show authoritative access controls, and save only after "
+    "Update Crew. A permission suggestion is never authority to execute.\n"
+    "REDESIGN: when the change is to WHAT this Crew does or how it is built, and not only for "
+    "its next run (new duties, a new kind of email or reply to send, new sources to read, new "
+    "actions, files to send, a different trigger, model or team), it is redesigned whole by "
+    "Mavo Core, the designer that made it: reply "
+    '{"kind": "core"}. Keep kind:update for a change only for the next run, or one that '
+    "only rewords its job (tone, format, length, focus)."
 )
 JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
@@ -154,6 +287,11 @@ LOOK_IT_UP = (
 )
 
 
+class ShownPage(BaseModel):
+    url: str = Field(pattern=r"^https?://", max_length=2000)
+    title: str = Field(default="", max_length=500)
+
+
 def build_ask_api(runtime):
     router = APIRouter()
     factory = runtime.factory
@@ -165,7 +303,16 @@ def build_ask_api(runtime):
         return value
 
     def save(session, crew_id: str, value: dict) -> None:
-        value = {**value, "items": value["items"][-KEEP:]}
+        earlier = []
+        for item in value["items"][:-KEEP]:
+            proposal = (
+                session.get(WorkspaceSetting, "crew-update:" + item["update_id"])
+                if item.get("update_id")
+                else None
+            )
+            if item.get("pending") or proposal and proposal.value.get("status") == "proposed":
+                earlier.append(item)
+        value = {**value, "items": [*earlier, *value["items"][-KEEP:]]}
         saved = session.get(WorkspaceSetting, key(crew_id))
         if saved:
             saved.value = value
@@ -214,14 +361,32 @@ def build_ask_api(runtime):
             rows = session.scalars(
                 select(model).where(model.crew_id == crew_id).order_by(model.created_at.desc())
             ).all()
-            return next((r for r in rows if as_utc(r.created_at) >= since), None)
+            return next(
+                (
+                    r
+                    for r in rows
+                    if as_utc(r.created_at) >= since
+                    and (
+                        model is not TaskRun
+                        or not item.get("direct_request_id")
+                        or (
+                            (r.plan or {}).get("trigger_context", {}).get("user_request") or {}
+                        ).get("id")
+                        == item["direct_request_id"]
+                    )
+                ),
+                None,
+            )
 
-        task, plain_run = after(TaskRun), after(CrewRun)
+        task = after(TaskRun)
+        plain_run = None if item.get("direct_request_id") else after(CrewRun)
         if task is not None:
+            item["run_id"] = task.id
             status, result, error = task.status, task.result, task.error
             done = status in {"done", "failed", "stopped", "needs_you"}
             good = status == "done"
         elif plain_run is not None:
+            item["run_id"] = plain_run.id
             status, result, error = plain_run.status, plain_run.result, plain_run.error
             done = status != "running"
             good = status == "completed"
@@ -259,9 +424,12 @@ def build_ask_api(runtime):
         item["delivered"], item["pending"] = sent, False
         return True
 
-    def start_run(crew_id: str, question: str, ack: str) -> dict:
+    def start_run(crew_id: str, question: str, ack: str, *, targeted=True) -> dict:
         """Run it now, as the person asked (Check now, or "run task" in its room): the request
         stays in the conversation, its steps show under it, then its result and where it went."""
+        entry_id, requested_at = str(uuid4()), utcnow().isoformat()
+        direct_id = None
+        legacy_request = None
         with factory() as session:
             crew = found(session, crew_id)
             pending = False
@@ -272,8 +440,43 @@ def build_ask_api(runtime):
             else:
                 crew.runtime_state, crew.last_runtime_error = "waiting", None
                 crew.next_run_at = utcnow()
+                requests = list((crew.observation or {}).get("direct_requests", []))
+                if targeted and question.strip().casefold() not in {
+                    "check now",
+                    "run task",
+                    "run",
+                    "go",
+                    "do it",
+                }:
+                    if len(requests) >= 8:
+                        raise HTTPException(409, "This Crew already has eight pending requests")
+                    if crew.configuration_plan.get("composition"):
+                        direct_id = entry_id
+                        # With what it last said, which a "yes" or "send it" answers.
+                        about = last_update(session, crew_id)
+                        requests.append(
+                            {
+                                "id": direct_id,
+                                "text": question[:1000],
+                                **({"about": about} if about else {}),
+                            }
+                        )
+                    else:
+                        legacy_request = question[:1000]
                 crew.observation = {
                     **(crew.observation or {}),
+                    "direct_requests": requests,
+                    **({"manual_run_request": entry_id} if not targeted else {}),
+                    **(
+                        {
+                            "user_messages": [
+                                *(crew.observation or {}).get("user_messages", []),
+                                legacy_request,
+                            ][-8:]
+                        }
+                        if legacy_request
+                        else {}
+                    ),
                     "failures": 0,
                     "run_failures": 0,
                     "automation_steps": 0,
@@ -283,16 +486,17 @@ def build_ask_api(runtime):
         return remember(
             crew_id,
             {
-                "id": str(uuid4()),
+                "id": entry_id,
                 "kind": "run",
                 "question": question,
                 "answer": answer,
                 "pending": pending,
                 "task_id": None,
                 "crew_id": crew_id,
-                "since": utcnow().isoformat(),
+                "since": requested_at,
+                "direct_request_id": direct_id,
                 "delivered": [],
-                "at": utcnow().isoformat(),
+                "at": requested_at,
             },
         )
 
@@ -312,7 +516,11 @@ def build_ask_api(runtime):
             "task_id",
             "kind",
             "prompt",
+            "update_id",
             "delivered",
+            "run_id",
+            "needs",
+            "allowed",
         )
         return {k: item.get(k) for k in keys}
 
@@ -348,29 +556,51 @@ def build_ask_api(runtime):
             system = SORT.format(
                 today=f"{now.date().isoformat()} ({now:%A}, {now:%H:%M} local time)",
                 name=crew.name,
-                job=crew.responsibilities[:600],
+                job=crew.responsibilities,
                 current="\n".join(f"{n}. {p['text']}" for n, p in enumerate(current, 1))
                 or "(none)",
                 known="\n".join(f"{n}. {f['text']}" for n, f in enumerate(memory, 1)) or "(none)",
-                can=", ".join(
-                    sorted(
-                        {p for p in crew.permissions if p != "model:invoke"}
-                        | {
-                            a.get("operation", "")
-                            for a in ((crew.configuration_plan or {}).get("draft") or {}).get(
-                                "requested_actions", []
-                            )
-                        }
-                    )
-                )
-                or "reading and reporting only",
+                can=", ".join(sorted(can_do(crew))) or "reading and reporting only",
             )
             call = (route.provider, route.model, route.credential_id)
+            could = could_read(session, crew)
+            current_job = crew.responsibilities
+            # Follow-up answers such as "for all future runs" refer to the preceding
+            # request in this room, not to a new unrelated question. Prior assistant
+            # replies are context only; they cannot grant a missing capability.
+            recent = state(session, crew_id)["items"][-4:]
+            context = []
+            if update := last_update(session, crew_id):
+                context.append({"role": "assistant", "content": "My last update:\n" + update})
+            sends = {"gmail.send", "gmail.draft", "google:gmail:send"} & set(can_do(crew))
+            if sends:
+                import mavo.knowledge_files as knowledge_files
+
+                files = knowledge_files.files_block(knowledge_files.ACTIVE, text)
+                system += files or "\nThe person has saved no files yet (Knowledge page)."
+            for item in recent:
+                context.append({"role": "user", "content": str(item.get("question") or "")})
+                if item.get("answer"):
+                    context.append({"role": "assistant", "content": str(item["answer"])[:1000]})
             session.commit()
         try:
             raw = await asyncio.wait_for(
                 runtime.router.chat(
-                    call[0], call[1], [{"role": "user", "content": text}], system, call[2]
+                    call[0],
+                    call[1],
+                    [*context, {"role": "user", "content": text}],
+                    system
+                    + UPDATE_SORT
+                    + (
+                        ACCESS_SORT.format(
+                            could=", ".join(f"{k} ({v})" for k, v in list(could.items())[:40])
+                        )
+                        if could
+                        else ""
+                    )
+                    + "\nSupported operation IDs: "
+                    + ", ".join(runtime.actions.models),
+                    call[2],
                 ),
                 timeout=60,
             )
@@ -385,8 +615,45 @@ def build_ask_api(runtime):
             if isinstance(n, int) and 0 < n <= len(memory)
         ]
         kind = data.get("kind")
+        if kind == "core":
+            return {"kind": "core", "facts": told, "facts_replace": corrects, "replaces": []}
+        if kind == "update" or isinstance(data.get("update"), dict):
+            from mavo.crew_updates import UpdateSuggestion
+
+            try:
+                suggestion = UpdateSuggestion.model_validate(data.get("update"))
+            except ValueError:
+                # A change the agent cannot write as its own update (its time, its model, a new
+                # trigger) goes to Mavo Core, the designer that made it, in Mavo's chat: "run at
+                # 8:20 PM" once ended in "I could not validate that update".
+                return {"kind": "core", "facts": [], "facts_replace": [], "replaces": []}
+            return {
+                "kind": "update",
+                "update": suggestion.model_dump(),
+                "facts": [],
+                "facts_replace": [],
+                "replaces": [],
+            }
         rule = str(data.get("rule") or "").strip()
         ack = str(data.get("ack") or "").strip()
+        if kind == "preference" and rule:
+            # Older classifiers may still use their supported preference contract.
+            # Keep it a reviewed job change, never an implicit permission or auto-run.
+            suffix = (
+                "\nUpdated behaviour (supersedes conflicting wording, never security policy):\n"
+                + rule[:1000]
+            )
+            return {
+                "kind": "update",
+                "update": {
+                    "instructions": current_job[: 4000 - len(suffix)] + suffix,
+                    "capabilities": [],
+                    "operations": [],
+                },
+                "facts": [],
+                "facts_replace": [],
+                "replaces": [],
+            }
         if kind == "schedule":
             every = data.get("every_minutes")
             at = str(data.get("at") or "").strip()
@@ -422,6 +689,20 @@ def build_ask_api(runtime):
                 "kind": "beyond",
                 "ack": ack[:300],
                 "prompt": str(data["prompt"]).strip()[:1500],
+                "replaces": [],
+                "facts": told,
+                "facts_replace": corrects,
+            }
+        needs = [n for n in data.get("needs") or [] if isinstance(n, str) and n in could]
+        if "google:gmail:body" in needs and "google:gmail:read" in could:
+            # Mavo reads an email's contents only after finding it in the inbox list: asked
+            # live for contents alone, the agent could not have found the professor's mail.
+            needs.insert(0, "google:gmail:read")
+        if kind == "access" and ack and needs:
+            return {
+                "kind": "access",
+                "ack": ack[:300],
+                "needs": list(dict.fromkeys(needs))[:4],
                 "replaces": [],
                 "facts": told,
                 "facts_replace": corrects,
@@ -594,7 +875,9 @@ def build_ask_api(runtime):
             value = state(session, crew_id)
             if settle(session, value["items"]):
                 save(session, crew_id, value)
-                session.commit()
+            session.commit()
+            return [public(i) for i in value["items"]]
+            session.commit()
             return [public(i) for i in value["items"]]
 
     @router.delete("/crew/{crew_id}/asks", status_code=204)
@@ -610,7 +893,47 @@ def build_ask_api(runtime):
     @router.post("/crew/{crew_id}/run-now")
     def run_now(crew_id: str):
         """Check now: the same as asking it to run, without a model to sort the words."""
-        return start_run(crew_id, "Check now", "On it: checking now.")
+        return start_run(crew_id, "Check now", "On it: checking now.", targeted=False)
+
+    @router.post("/crew/{crew_id}/read-page")
+    def read_page(crew_id: str, payload: ShownPage):
+        """Let me drive: the person went to this page and pressed Read. The agent opens exactly
+        it (with their sign-in, now kept) and reports from it alone."""
+        title = " ".join(payload.title.split())[:160]
+        request = (
+            f"Read only this page, which I opened for you: {title or 'the page'} ({payload.url}). "
+            "Open that exact address with browser.open, read it once, and report from it alone. "
+            "Do not go to any other page or follow links."
+        )
+        return start_run(crew_id, request[:1000], "Reading the page you showed me.")
+
+    @router.post("/crew/{crew_id}/asks/{item_id}/allow")
+    def allow_and_answer(crew_id: str, item_id: str):
+        """The person pressed Allow on what an agent asked to read: it gets just that (reading
+        only, re-checked here, never the model's say-so), keeps it, and answers the question.
+        When Google is not connected for it yet: {"connect": [...]} and nothing is changed."""
+        with factory() as session:
+            crew = found(session, crew_id)
+            value = state(session, crew_id)
+            item = next((i for i in value["items"] if i.get("id") == item_id), None)
+            if item is None or item.get("kind") != "access":
+                raise HTTPException(404, "That request is gone. Ask again.")
+            question = str(item.get("question") or "")
+            could = could_read(session, crew)
+            needs = [n for n in item.get("needs") or [] if n in could]
+            already = [n for n in item.get("needs") or [] if n in crew.permissions]
+            if not needs and not already:
+                raise HTTPException(409, "It can't be allowed that from here. Ask again.")
+            google = [n[7:] for n in needs if n.startswith("google:")]
+            connected = set(runtime.planner.google.status().get("capabilities", []))
+            if set(google) - connected:
+                return {"connect": sorted(set(google) - connected)}
+            if needs:
+                grant_reads(session, crew, needs)
+            item["allowed"] = True
+            save(session, crew_id, value)
+            session.commit()
+        return start_run(crew_id, question, "Thanks. Looking now.")
 
     @router.post("/crew/{crew_id}/asks")
     async def ask(crew_id: str, payload: AskCrew):
@@ -628,6 +951,53 @@ def build_ask_api(runtime):
                     f"above: approve it or send it back (your message goes with it as a note).",
                 )
         sorted_ = await sort(crew_id, payload.question)
+        if sorted_ and sorted_["kind"] == "update":
+            from mavo.crew_updates import suggest
+
+            with factory() as session:
+                try:
+                    identifier = suggest(
+                        session, found(session, crew_id), sorted_["update"], payload.question
+                    )
+                    session.commit()
+                except ValueError:
+                    # The change does not fit the team as it is (a send given to its reviewer
+                    # ended in a raw validation error): Mavo Core redesigns it whole instead.
+                    session.rollback()
+                    identifier = None
+            if identifier is None:
+                sorted_ = {**sorted_, "kind": "core"}
+        else:
+            identifier = None
+        if sorted_ and sorted_["kind"] == "core":
+            return remember(
+                crew_id,
+                {
+                    "id": str(uuid4()),
+                    "kind": "core",
+                    "question": payload.question,
+                    "answer": "Mavo is changing this for you, in its chat.",
+                    "prompt": payload.question,
+                    "pending": False,
+                    "task_id": None,
+                    "at": utcnow().isoformat(),
+                },
+            )
+        if sorted_ and sorted_["kind"] == "update":
+            return remember(
+                crew_id,
+                {
+                    "id": str(uuid4()),
+                    "kind": "update",
+                    "question": payload.question,
+                    "answer": "Should this apply once, or every time? Review the access "
+                    "below, then choose Update Crew.",
+                    "update_id": identifier,
+                    "pending": False,
+                    "task_id": None,
+                    "at": utcnow().isoformat(),
+                },
+            )
         if sorted_ and sorted_["facts"]:
             keep_facts(crew_id, sorted_["facts"], sorted_["facts_replace"])
         if sorted_ and sorted_["kind"] == "fact":
@@ -682,6 +1052,21 @@ def build_ask_api(runtime):
                     "kind": "chat",
                     "question": payload.question,
                     "answer": sorted_["ack"],
+                    "pending": False,
+                    "task_id": None,
+                    "at": utcnow().isoformat(),
+                },
+            )
+        if sorted_ and sorted_["kind"] == "access":
+            # It asks for just what it needs to read; Allow below gives it and answers.
+            return remember(
+                crew_id,
+                {
+                    "id": str(uuid4()),
+                    "kind": "access",
+                    "question": payload.question,
+                    "answer": sorted_["ack"],
+                    "needs": sorted_["needs"],
                     "pending": False,
                     "task_id": None,
                     "at": utcnow().isoformat(),

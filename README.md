@@ -14,6 +14,7 @@
     <a href="#run-the-desktop-app">Get started</a> ·
     <a href="ARCHITECTURE.md">Architecture</a> ·
     <a href="SECURITY.md">Security</a> ·
+    <a href="PRIVACY.md">Privacy</a> ·
     <a href="docs/roadmap.md">Roadmap</a>
   </p>
 </div>
@@ -27,6 +28,19 @@ dependency execution, durable member handoffs, expandable member graphs and `@Cr
 It reuses existing runtimes and preserves legacy Crew. This remains a developer preview; the V2
 guide distinguishes tested behavior from live-provider verification and outstanding release work.
 
+[Flexible Google reads](docs/google-read-tools.md) let guarded agents search mail by
+date/sender, fetch specific messages or threads, inspect calendar ranges, and query
+task lists under existing grants. Explicit requests can revisit previously seen mail.
+
+[Adaptive task workflows](docs/adaptive-workflows.md) let new AI Crew roles plan each
+run and adjust their approach from real results without rewriting saved access or schedules.
+Existing single-agent task-only approaches and legacy recurring recipes remain supported.
+The existing guarded tools, permission checks, checkpoints and action receipts remain
+authoritative; the workflow view shows actual progress and revision reasons.
+
+[Assistant workflow checks](docs/testing-assistant-workflows.md) document everyday
+scenarios, real-browser fixtures, fault injection and the limits of simulated testing.
+
 On first sign-in, a guided setup walks through **Welcome → Providers → Resources** before
 opening the workspace. Add named model routes, connect only the resources you need, or
 explicitly skip optional setup. Progress resumes on this device; nothing is connected or
@@ -34,7 +48,23 @@ granted automatically.
 
 The goal is not simply to answer messages. It is to make agent-based automation understandable: what an agent can read, which model it uses, when it runs, and what actually happened.
 
+The desktop uses a restrained smoke-glass material built on
+[Glassy UI](https://github.com/alexburlis/glassyui): dark and light palettes,
+compositional Crew identities, and a Solid alternative in Settings. Motion and
+reduced-transparency preferences remain under the user's control. See
+[material architecture](docs/decisions/0044-smoke-glass-desktop-material.md) and
+[third-party notices](THIRD_PARTY_NOTICES.md).
+
 > **Project status:** active developer preview and portfolio showcase. The desktop application, backend, workers, and integrations are implemented, but this repository is not a ready-to-use hosted service. Production distribution still requires publisher infrastructure, provider authorization review, release testing, and installer signing.
+
+The separate [React download site](website/README.md) introduces Mavo without connecting
+to a user's workspace. Install its dependencies once with `npm ci --prefix website`,
+then run `npm start` from the repository root. Its Windows download
+button remains unavailable until a signed installer is actually published and verified;
+it never offers a fabricated release.
+
+[Private download-site preview](https://mavo-desktop-downloads.social-sage-2835.chatgpt.site)
+is available to its owner. It is not a public installer release.
 
 ![Mavo workspace with a radial agent graph and grouped connections](docs/assets/workspace.png)
 
@@ -119,7 +149,7 @@ Mavo uses a **modular monolith**, not a separate model process for every agent.
 - **Local backend:** FastAPI, Pydantic, SQLAlchemy 2, Alembic, and SQLite with WAL.
 - **Execution:** bounded Crew workers, typed actions, resource adapters, and application-level permission checks.
 - **Model routing:** one shared provider interface for local and user-configured cloud routes.
-- **Coordinator:** a separate authenticated publisher gateway for normal chat and Crew planning.
+- **Mavo Core:** chat and Crew planning on the model the user chooses for it in setup; no account or hosted coordinator.
 
 ```text
 src/                     React workspace, graph, chat, and settings
@@ -173,42 +203,21 @@ From the cloned repository in PowerShell:
 
 This installs locked frontend dependencies and creates the backend environment at `backend/.venv`.
 
-### 2. Configure identity and the coordinator
+### 2. Optional configuration
 
-The current application requires Firebase Google login. Normal chat and Crew setup use the publisher coordinator; installing Ollama alone does not replace that service.
-
-Create local configuration files without overwriting existing settings:
+Mavo has no account and no sign-in. Copy the environment template if you want to change limits
+or connect Google or GitHub for your agents:
 
 ```powershell
 if (!(Test-Path .env)) {
     Copy-Item .env.example .env
 }
-if (!(Test-Path backend/firebase.json)) {
-    Copy-Item backend/firebase.example.json backend/firebase.json
-}
-if (!(Test-Path publisher/.env)) {
-    Copy-Item publisher/.env.example publisher/.env
-}
 ```
 
-Follow the guides for:
+- [Google connectors](docs/google-setup.md): register a Desktop OAuth client only if agents should use Gmail, Calendar and other Google services.
+- [GitHub connection](docs/github-app-setup.md): register a GitHub App only if agents need repository access.
 
-- [Firebase login](docs/firebase-setup.md): paste the Firebase public Web configuration into `backend/firebase.json` and configure Google sign-in.
-- [Publisher coordinator](publisher/README.md): configure the Firebase project, coordinator model, data directory, and spending limits.
-- [Google connectors](docs/google-setup.md): register the Desktop OAuth application if Google services are needed.
-- [GitHub connection](docs/github-app-setup.md): register the publisher GitHub App if repository access is needed.
-
-For local coordinator development, save its AIRouter key once through the hidden prompt:
-
-```powershell
-./scripts/publisher.ps1 -SetKey
-```
-
-The development gateway binds to `127.0.0.1:8741`. Keep `MAVO_CORE_GATEWAY_URL` pointed at that local address in the root `.env`.
-The development desktop starts and supervises this service automatically. A separate
-publisher terminal is no longer required; `publisher.ps1` is still available for standalone server development.
-
-Do not commit real `.env` files, Firebase deployment configuration, credentials, or application databases. Public desktop users should never be asked for the publisher's shared key.
+Do not commit real `.env` files, credentials, or application databases.
 
 ### 3. Start Mavo
 
@@ -218,7 +227,13 @@ Use this single command:
 ./scripts/start-mavo.ps1
 ```
 
-Sign in, add an agent model route in **Settings**, and describe your first Crew. Local Ollama routes need no cloud API key; cloud routes use the user's own provider credentials and credits.
+On first start, setup asks for two models and then a few questions about you:
+
+1. **Mavo Core** talks with you and plans your agents. Choose a provider (AIRouter, OpenAI, Anthropic, OpenRouter or a local Ollama model), the model, and its API key.
+2. **Your agents** do the everyday work. Untick *Same as Mavo Core* to give them a different provider and key, often a lighter model.
+3. **About you**: your name (required) and optionally your role, city, preferred tone, hours and language. Mavo and every agent use these.
+
+Each model gets one short test message when added. Keys are stored encrypted on this computer, and each provider bills your own account. Then describe your first Crew in the chat.
 
 If a previous development instance still owns the executable:
 
@@ -228,7 +243,7 @@ If a previous development instance still owns the executable:
 
 Restart interrupts active work. Closing the window can leave Mavo in the tray; use **Quit** to exit completely.
 
-For a public installation, configure a deployed HTTPS coordinator and complete provider verification before distributing a build. A local developer gateway is not a public service.
+For a public installation, complete Google/GitHub connector verification (if you ship those connectors) and sign the installer before distributing a build.
 
 ## Security and privacy
 
@@ -241,7 +256,7 @@ For a public installation, configure a deployed HTTPS coordinator and complete p
 - Cloud fallback for local agents is **off by default** and requires an explicit route selection.
 - Runtime activity signals contain metadata, not prompts, credentials, or model output.
 
-**Local-first does not mean fully offline.** Firebase identity and the configured coordinator use network services. Connected resources and selected cloud models receive the data necessary for their authorized requests.
+**Local-first does not mean fully offline.** Cloud model providers chosen for Mavo Core or agents use network services. Connected resources and selected cloud models receive the data necessary for their authorized requests.
 
 [Read the security policy and release considerations](SECURITY.md).
 
@@ -270,13 +285,13 @@ Isolated browser regressions cover graph interactions, provider-request indicato
 
 ## Build an installer
 
-After configuring publisher identity and a public HTTPS coordinator:
+No sign-in or coordinator configuration is needed:
 
 ```powershell
 npm run tauri build
 ```
 
-The build packages the Python backend before producing the Windows installer. Release guards reject incomplete publisher configuration. Installer signing and public distribution remain publisher responsibilities.
+The build packages the Python backend before producing the Windows installer. Release guards reject a non-HTTPS Google OAuth gateway when one is configured. Installer signing and public distribution remain publisher responsibilities.
 
 ## Current boundaries
 

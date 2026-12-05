@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
@@ -26,6 +26,8 @@ from mavo.resources.device_config import (
 from mavo.task_plan import TaskPlan
 
 ProviderId = Literal["ollama", "openai", "anthropic", "openrouter", "airouter"]
+# Providers that need no API key: a local Ollama.
+KEYLESS = {"ollama"}
 AutonomyMode = Literal["reactive", "proactive", "continuous"]
 CrewStatus = Literal["active", "paused"]
 TriggerType = Literal[
@@ -148,6 +150,16 @@ class ModelRouteUpdateRequest(BaseModel):
     provider: ProviderId | None = None
     model: str | None = Field(default=None, min_length=1, max_length=160)
     api_key: SecretStr | None = Field(default=None, min_length=8, max_length=512)
+    # "" or null switches the cheaper model for simple steps off.
+    step_model: str | None = Field(default=None, max_length=160)
+
+    @field_validator("step_model")
+    @classmethod
+    def plain_step_model(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if any(ord(character) < 32 for character in value):
+            raise ValueError("Invalid model name")
+        return value or None
 
     @model_validator(mode="before")
     @classmethod
@@ -177,6 +189,8 @@ class ModelRouteView(BaseModel):
     has_credential: bool
     created_at: datetime
     updated_at: datetime
+    # A cheaper model on this connection for an agent's simple steps (step_models.py).
+    step_model: str | None = None
 
 
 class CrewTemplateManifest(BaseModel):
@@ -406,12 +420,25 @@ class ReminderView(BaseModel):
     task_step_id: str | None = None
     # An agent's question: the answers it offers as buttons (a box for the person's own too).
     choices: list[str] = []
+    # From Mavo itself (its hidden helper), not one of the person's agents: a reply to it goes
+    # to Mavo's chat, since there is no agent to ask ("Crew not found").
+    from_mavo: bool = False
+    # An update's changes still waiting for the person's OK, by id: shown as cards under it.
+    waiting: list[str] = []
 
     model_config = {"from_attributes": True}
 
 
 class ReminderAnswer(BaseModel):
     answer: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("answer")
+    @classmethod
+    def non_empty_answer(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("An answer cannot be blank")
+        return value
 
 
 class CrewRunRequest(BaseModel):
@@ -520,6 +547,10 @@ class SuggestedAction(BaseModel):
     apps: list[str] = Field(default_factory=list, max_length=20)
     recipients: list[str] = Field(default_factory=list, max_length=20)
     repositories: list[str] = Field(default_factory=list, max_length=10)
+    # Ask me first, for an action that cannot be undone or reaches other people (sending mail,
+    # deleting, inviting): chosen by Mavo Core from what the person said ("no need to ask me" is
+    # False), True when they did not say. None for an action that can simply be undone.
+    ask: bool | None = None
 
     @field_validator("operation")
     @classmethod
@@ -529,6 +560,22 @@ class SuggestedAction(BaseModel):
         if value not in CATALOG:
             raise ValueError("Unsupported action")
         return value
+
+    @model_validator(mode="after")
+    def ask_only_where_it_matters(self):
+        from mavo.action_registry import get_action
+
+        consequential = get_action(self.operation).consequential
+        # Unless Core chose: clicking through a site's pages is how an agent reads it, so it is
+        # not asked about by default (a job-portal agent asked once per page and never finished);
+        # typing into a form or attaching a file is.
+        moves = self.operation.startswith("browser.") and self.operation not in {
+            "browser.fill",
+            "browser.upload",
+        }
+        default = not moves
+        self.ask = (default if self.ask is None else self.ask) if consequential else None
+        return self
 
 
 SEARCH_ENGINES = re.compile(
@@ -629,6 +676,8 @@ class CrewDraft(BaseModel):
     _no_search_engine_sites = field_validator("requested_actions")(
         lambda cls, value: searched_not_opened(value)
     )
+    # What Mavo's design critic found (crew_planner.critique): set by Mavo, never the planner.
+    critique: dict | None = None
     requested_notifications: bool = False
     # Its alerts also go to the person's own Telegram bot (Resources > Telegram).
     requested_telegram: bool = False
@@ -681,6 +730,30 @@ class CrewDraft(BaseModel):
 
     @model_validator(mode="after")
     def supported_resource_requirements(self):
+        # A service listed only because the agent acts on it (sends mail, books an event) is
+        # not one it reads: a listed resource means read access, so a mail-sending agent kept
+        # "Read inbox headers" through every redesign, and the critic faulted it each time.
+
+        acted = {
+            a.operation.split(".")[0]
+            for a in self.requested_actions
+            if provider_for(a.operation) == "google"
+        }
+        read_asked = {
+            c.split(":")[0]
+            for c in self.requested_google_capabilities
+            if c.endswith((":read", ":body"))
+        }
+        woken_by = {
+            "gmail_message": "gmail",
+            "calendar_changed": "calendar",
+            "tasks_changed": "tasks",
+        }.get(self.trigger_type)
+        self.requested_google_resources = [
+            r
+            for r in self.requested_google_resources
+            if r not in acted or r in read_asked or r == woken_by
+        ]
         if (
             self.composition
             and len(self.composition.agents) == 1
@@ -724,9 +797,13 @@ class CrewDraft(BaseModel):
                 for op in sorted({op for a in self.composition.agents for op in a.actions})
                 if op not in operations
             ]
+            # Real Google access only: "google:user:write" is Mavo's own reminder utility
+            # (action_registry user.remind), and copied here as "user:write" it failed the
+            # draft's next check, a 502 for "remind me every 5 minutes to stretch".
+            google = set(get_args(GoogleCapability))
             self.requested_google_capabilities = sorted(
                 set(self.requested_google_capabilities)
-                | {c[7:] for c in capabilities if c.startswith("google:")}
+                | {c[7:] for c in capabilities if c.startswith("google:") and c[7:] in google}
             )
             self.requested_notifications |= "notifications:show" in capabilities
             self.requested_weather |= "weather:read" in capabilities
@@ -840,16 +917,24 @@ class CrewDraft(BaseModel):
             "tasks_changed": "tasks:read",
         }.get(self.trigger_type)
         capabilities = set(self.requested_google_capabilities)
+        # Real Google access only: user.remind is "google" by its old grant spelling
+        # (google:user:write) but is Mavo's own reminder, and "user:write" here failed the
+        # draft's next check, a 502 for a plain Telugu water reminder.
         capabilities.update(
-            action_grant(action.operation)[7:]
+            grant[7:]
             for action in self.requested_actions
             if provider_for(action.operation) == "google"
+            and (grant := action_grant(action.operation))[7:] in get_args(GoogleCapability)
         )
         if required:
             capabilities.add(required)
         if "gmail:body" in capabilities:
             capabilities.add("gmail:read")
         self.requested_google_capabilities = sorted(capabilities)
+        if self.composition and self.trigger_type != "daily" and self.template_id != "computer":
+            from mavo.crew_composition import with_outcome_specialist
+
+            self.composition = with_outcome_specialist(self.composition)
         return self
 
     @model_validator(mode="before")

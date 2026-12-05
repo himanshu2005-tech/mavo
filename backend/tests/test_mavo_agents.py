@@ -17,7 +17,7 @@ from mavo.site_skills import (
     web_read,
 )
 from tests.test_planner import planning, turn  # noqa: F401
-from tests.test_tasks import allow_browser, scripted, wait
+from tests.test_tasks import scripted, wait
 
 
 def test_a_message_to_an_agent_becomes_its_fixed_task_and_anything_else_is_left_alone():
@@ -199,13 +199,13 @@ def test_gather_reports_nothing_came_back_rather_than_an_empty_answer(monkeypatc
         GatherParams(query="x", sources=["http://evil"])
 
 
-def test_a_web_task_needs_the_browser_actions_turned_on(client, auth):
+def test_a_web_task_needs_nothing_turned_on_first(client, auth):
+    """A one-time web task is the person asking now: it has the browser and web search for that
+    task, with nothing to turn on in Actions first."""
     from tests.test_tasks import setup, start
 
     setup(client, auth)
     plan = decision_for("@web cats").task.model_dump(mode="json")
-    blocked = wait(client, auth, start(client, auth, plan))
-    assert blocked["status"] == "needs_you" and "Turn on in Actions" in blocked["error"]
-    allow_browser(client, auth)  # search still has to be on
-    again = wait(client, auth, start(client, auth, plan))
-    assert again["status"] == "needs_you" and "Search the web" in again["error"]
+    ran = wait(client, auth, start(client, auth, plan))
+    assert "Turn on in Actions" not in (ran.get("error") or "")
+    assert all("Turn on in Actions" not in str(s.get("question") or "") for s in ran["steps"])

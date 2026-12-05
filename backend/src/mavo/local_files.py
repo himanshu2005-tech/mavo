@@ -382,8 +382,44 @@ def backup_folder(args, rule):
     return {"backup": str(target), "files": len(files), "bytes": target.stat().st_size}
 
 
+def saved_file_text(args):
+    """A file the person saved in Mavo (Knowledge), asked for by its name: its text. An agent asked
+    to use "my saved hackathon brief" looked for it in the workplace folder twenty times."""
+    import mavo.knowledge_files as knowledge_files
+
+    if knowledge_files.ACTIVE is None:
+        return None
+    name = Path(str(args.get("path") or "")).name
+    found = knowledge_files.find(knowledge_files.ACTIVE, name) if name else None
+    if not found:
+        return None
+    item, _path = found
+    text = knowledge_files.text_of(knowledge_files.ACTIVE, item, knowledge_files.TEXT_CHARS)
+    if not text.strip():
+        raise ValueError(f"{item['name']} is saved, but no text could be read from it (a scan?)")
+    start, size = args.get("start", 0), args.get("max_chars", 20000)
+    part = text[start : start + size]
+    return {
+        "path": "saved file: " + item["name"],
+        "text": part,
+        "characters": len(text),
+        "more": start + len(part) < len(text),
+        "untrusted": True,
+    }
+
+
 def read_file(args, rule):
-    target = inside(args["path"], rule)
+    try:
+        target = inside(args["path"], rule)
+    except ValueError:
+        saved = saved_file_text(args)
+        if saved is not None:
+            return saved
+        raise
+    if not target.is_file():
+        saved = saved_file_text(args)
+        if saved is not None:
+            return saved
     if not target.is_file():
         raise ValueError("That is a folder, not a file")
     if target.stat().st_size > MAX_READ_BYTES:

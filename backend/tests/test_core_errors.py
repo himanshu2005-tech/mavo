@@ -10,10 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mavo.coordinator_client import CoordinatorClient, CoordinatorUnavailable
-from mavo.coordinator_contract import GatewayTurn, PlannerContext
-from mavo.core_errors import problem
-from mavo.credentials import MemoryCredentialStore
+from mavo.coordinator_client import CoordinatorUnavailable
 from mavo.publisher_gateway import GatewaySettings, create_gateway
 from tests.test_publisher_gateway import Identity, payload
 
@@ -93,72 +90,6 @@ def test_empty_and_truncated_answers_do_not_trigger_a_second_bill(tmp_path, cont
     assert len(calls) == 1
 
 
-def desktop_client(handler):
-    credentials = MemoryCredentialStore()
-    credentials.set("firebase-tokens", json.dumps({"id_token": "private-account-token"}))
-    firebase = SimpleNamespace(
-        refresh=AsyncMock(), status=lambda: {"signed_in": True}, credentials=credentials
-    )
-    return CoordinatorClient(
-        SimpleNamespace(core_gateway_url="https://gateway.example"),
-        firebase,
-        httpx.MockTransport(handler),
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "status,code",
-    [
-        (401, "core_sign_in_required"),
-        (422, "core_protocol_mismatch"),
-        (504, "core_timeout"),
-        (502, "core_gateway_failed"),
-    ],
-)
-async def test_old_gateways_get_honest_safe_status_diagnoses(status, code):
-    client = desktop_client(
-        lambda request: httpx.Response(
-            status, json={"detail": "private-account-token arbitrary error"}
-        )
-    )
-    turn = GatewayTurn(
-        request_id=str(uuid4()),
-        messages=[{"role": "user", "content": "Hello"}],
-        context=PlannerContext(local_time="now"),
-    )
-    with pytest.raises(CoordinatorUnavailable) as failure:
-        await client.complete(turn)
-    assert failure.value.problem["code"] == code
-    assert failure.value.problem["request_id"] == turn.request_id
-    assert "private-account-token" not in str(failure.value)
-
-
-@pytest.mark.asyncio
-async def test_known_gateway_code_survives_desktop_but_untrusted_message_does_not():
-    client = desktop_client(
-        lambda request: httpx.Response(
-            503,
-            json={
-                "error": {
-                    **problem("core_provider_credits"),
-                    "message": "private-account-token",
-                    "action": "leak me",
-                }
-            },
-        )
-    )
-    turn = GatewayTurn(
-        request_id=str(uuid4()),
-        messages=[{"role": "user", "content": "Hello"}],
-        context=PlannerContext(local_time="now"),
-    )
-    with pytest.raises(CoordinatorUnavailable) as failure:
-        await client.complete(turn)
-    assert failure.value.problem["code"] == "core_provider_credits"
-    assert "private-account-token" not in str(failure.value) and "leak me" not in str(failure.value)
-
-
 def test_typed_problem_reaches_authenticated_local_api(client, auth):
     runtime = client.app.state.crew_runtime
     runtime.planner.coordinator = SimpleNamespace(
@@ -183,3 +114,61 @@ def test_selected_planning_route_failure_is_not_called_a_setup_conflict(client, 
     )
     assert result.status_code == 503 and result.json()["error"]["code"] == "core_planning_route"
     assert "private provider content" not in result.text
+
+
+def test_an_answer_whose_only_fault_is_its_team_is_kept_without_the_team():
+    """A good brief and question were lost to "Core could not answer" when the model drew a
+    reviewer that also sends, three times. Only the team is dropped; anything else wrong still
+    fails."""
+    from pydantic import ValidationError
+
+    from mavo.coordinator_contract import parse_decision, without_invalid_team
+
+    def agent(key, **extra):
+        return {
+            "key": key,
+            "name": key.title(),
+            "role": key,
+            "instructions": "Do the job.",
+            "completion_criteria": "Done.",
+            **extra,
+        }
+
+    decision = {
+        "reply": "I'll set up an inbox assistant that asks you before attachments.",
+        "questions": [],
+        "crew_proposal": {
+            "template_id": "communication",
+            "name": "Inbox Reply Desk",
+            "responsibilities": "I'll reply to routine mail and ask you before attachments.",
+            "trigger_type": "gmail_message",
+            "requested_google_capabilities": ["gmail:read", "gmail:body", "gmail:send"],
+            "requested_google_resources": ["gmail"],
+            "requested_actions": [{"operation": "gmail.send", "reason": "Reply"}],
+            "requested_notifications": True,
+            "composition": {
+                "agents": [
+                    agent("reader", capabilities=["google:gmail:read"]),
+                    agent(
+                        "delivery_reviewer",
+                        actions=["gmail.send"],
+                        depends_on=["reader"],
+                        reviews=["reader"],
+                    ),
+                ]
+            },
+        },
+    }
+    raw = json.dumps(decision)
+    with pytest.raises(ValidationError) as broken:
+        parse_decision(raw)
+    kept = without_invalid_team(raw, broken.value)
+    assert kept is not None
+    assert kept.reply.startswith("I'll set up an inbox assistant")
+    assert kept.crew_proposal.composition is None
+    assert kept.crew_proposal.name == "Inbox Reply Desk"
+    worse = json.loads(raw)
+    worse["crew_proposal"]["trigger_type"] = "whenever"
+    with pytest.raises(ValidationError) as both:
+        parse_decision(json.dumps(worse))
+    assert without_invalid_team(json.dumps(worse), both.value) is None

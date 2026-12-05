@@ -1,4 +1,3 @@
-import { MotionConfig } from "motion/react";
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -8,7 +7,7 @@ import { useAppStore } from "./store/app";
 import { SessionGate } from "./components/SessionGate";
 import { OnboardingGate } from './components/OnboardingGate';
 import {validRuntimeSnapshot} from './lib/executionSignals';
-import {OPEN_PAGE,takeOpenPage} from './lib/openCrew';
+import {OPEN_ASK,OPEN_PAGE,takeOpenAsk,takeOpenPage} from './lib/openCrew';
 
 function WorkspaceApp() {
   useEffect(() => {
@@ -17,8 +16,18 @@ function WorkspaceApp() {
   }, []);
   // An alert's "Set up Telegram": the alert window asks, this window opens the page.
   useEffect(() => {
-    const take = () => { const page = takeOpenPage(); if (page === "resources") useAppStore.getState().setPage("resources"); };
-    const onStorage = (e: StorageEvent) => { if (e.key === OPEN_PAGE && e.newValue) take(); };
+    const take = () => {
+      const page = takeOpenPage(); if (page === "resources") useAppStore.getState().setPage("resources");
+      // Something typed on one of Mavo's own alerts: sent to Mavo, in a new chat, as typed.
+      const ask = takeOpenAsk();
+      if (ask) void api.createCoreConversation().then(async chat => {
+        const store = useAppStore.getState();
+        store.upsertConversation(chat); store.setActiveConversation(chat.id); store.setPage("home");
+        const { sendCoreMessage } = await import("./lib/chatController");
+        await sendCoreMessage(chat, ask);
+      }).catch(() => useAppStore.getState().startInChat(ask));
+    };
+    const onStorage = (e: StorageEvent) => { if ((e.key === OPEN_PAGE || e.key === OPEN_ASK) && e.newValue) take(); };
     take();
     window.addEventListener("storage", onStorage); window.addEventListener("focus", take);
     return () => { window.removeEventListener("storage", onStorage); window.removeEventListener("focus", take); };
@@ -61,7 +70,7 @@ function WorkspaceApp() {
     return () => { active = false; window.clearInterval(timer); };
   }, []);
   // Every animation follows the person's Windows setting: with reduced motion, things just appear.
-  return <MotionConfig reducedMotion="user"><div className="app-shell h-screen overflow-hidden text-zinc-200"><ErrorBoundary><Home /></ErrorBoundary></div></MotionConfig>;
+  return <div className="app-shell h-screen overflow-hidden text-zinc-200"><ErrorBoundary><Home /></ErrorBoundary></div>;
 }
 
 export default function App() { return <SessionGate><OnboardingGate><WorkspaceApp /></OnboardingGate></SessionGate>; }

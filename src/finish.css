@@ -1,0 +1,441 @@
+/* ───────────────────────────── Finish ─────────────────────────────
+   Loaded after every other stylesheet. Minimal to look at, and alive to use: nothing slides
+   across from one side any more (rows that filled in from the left, a sheen that swept over the
+   main buttons, a drawer that slid in from the edge). Things fade, rise a few pixels, lift, or
+   scale from their own centre instead, so the eye never has to follow motion across the screen.
+   Every animation here only runs with Motion on, and none with the system's reduced motion. */
+
+:root {
+  --fx-fast: 140ms;
+  --fx-mid: 220ms;
+  --fx-slow: 360ms;
+  --fx-ease: cubic-bezier(.2, .8, .2, 1);
+  --fx-spring: cubic-bezier(.34, 1.4, .64, 1);
+  --fx-radius: 8px;
+  --fx-lift: 0 1px 2px rgb(0 0 0 / .06), 0 8px 24px -12px rgb(0 0 0 / .28);
+  --fx-hover-fill: rgb(var(--ink-rgb) / .06);
+}
+
+/* ── Minimal surfaces: one corner size, hairline edges, no resting shadows ─────────────── */
+:root :is(.surface, .list-card, .group-card, .tile, .crew-card, .dialog, .sheet, .menu, .toast-shell) {
+  border-radius: var(--fx-radius);
+}
+:root :is(.surface, .list-card, .group-card, .tile, .crew-card) { box-shadow: 0 0 0 1px var(--border); }
+:root :is(.btn-primary, .btn-secondary, .btn-quiet, .form-control, .field) { border-radius: calc(var(--fx-radius) - 2px); }
+
+/* ── No more left-to-right: rows and menu items fade their fill in ─────────────────────── */
+:root[data-motion=on] :is(.room-row, .workspace-nav .side-item, .nav-menu li button, .library-list > li, .list-card > .list-row, .model-saved li, .room-new, .room-overview, .ob-steps li) {
+  background-image: none !important;
+  background-size: auto !important;
+  transition: background-color var(--fx-mid) var(--fx-ease), color var(--fx-mid) var(--fx-ease), transform var(--fx-mid) var(--fx-ease) !important;
+}
+:root[data-motion=on] :is(.room-row, .workspace-nav .side-item, .nav-menu li button, .library-list > li, .list-card > .list-row, .model-saved li, .room-new, .room-overview, .ob-steps li):is(:hover, :focus-visible) {
+  background-color: var(--fx-hover-fill) !important;
+}
+/* Their icons answer the pointer from where they are. */
+:root[data-motion=on] :is(.workspace-nav .side-item, .room-row) :is(.nav-tile, svg:first-child) { transition: transform var(--fx-mid) var(--fx-spring); }
+:root[data-motion=on] :is(.workspace-nav .side-item, .room-row):hover :is(.nav-tile, svg:first-child) { transform: scale(1.08); }
+
+/* ── Main buttons: no sweeping sheen; they lift, glow softly, and press in ──────────────── */
+:root[data-motion=on] :is(.btn-primary, .critique-fix)::after { content: none !important; }
+:root[data-motion=on] :is(.btn-primary, .btn-secondary, .critique-fix) {
+  transition: background-color var(--fx-fast) var(--fx-ease), color var(--fx-fast) var(--fx-ease), box-shadow var(--fx-mid) var(--fx-ease), transform var(--fx-mid) var(--fx-spring), opacity var(--fx-fast) !important;
+}
+:root[data-motion=on] :is(.btn-primary, .btn-secondary, .critique-fix):hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--fx-lift); }
+:root[data-motion=on] :is(.btn-primary, .btn-secondary, .btn-quiet, .critique-fix, .bar-button):active:not(:disabled) { transform: scale(.97); box-shadow: none; transition-duration: 60ms !important; }
+
+/* ── Cards lift a little toward the pointer ───────────────────────────────────────────── */
+:root[data-motion=on] :is(.crew-card, .tile, .group-card, .file-card, .surface.interactive, a.list-card, button.list-card) {
+  transition: transform var(--fx-mid) var(--fx-ease), box-shadow var(--fx-mid) var(--fx-ease), background-color var(--fx-mid) var(--fx-ease);
+}
+:root[data-motion=on] :is(.crew-card, .tile, .group-card, .file-card, .surface.interactive, a.list-card, button.list-card):hover {
+  transform: translateY(-2px); box-shadow: 0 0 0 1px var(--border), var(--fx-lift);
+}
+
+/* ── What appears, rises in from just below and fades, one after another ─────────────────── */
+@keyframes fx-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes fx-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fx-pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+:root[data-motion=on] :is(.tile-grid > *, .tiles > *, .list-card, .group-card) { animation: fx-rise var(--fx-slow) var(--fx-ease) both; }
+:root[data-motion=on] :is(.tile-grid, .tiles) > :nth-child(2) { animation-delay: 30ms; }
+:root[data-motion=on] :is(.tile-grid, .tiles) > :nth-child(3) { animation-delay: 60ms; }
+:root[data-motion=on] :is(.tile-grid, .tiles) > :nth-child(4) { animation-delay: 90ms; }
+:root[data-motion=on] :is(.tile-grid, .tiles) > :nth-child(n+5) { animation-delay: 120ms; }
+
+/* Items that used to enter from the left (an agent's needs, a review's checks) rise instead. */
+:root .setup-enter .needs-list li { animation-name: fx-rise !important; }
+:root .critique-ok li { animation-name: fx-rise !important; }
+/* The details panel beside a chat fades in where it is, instead of sliding in from the side. */
+:root .room-simple .room-details { animation: fx-fade var(--fx-mid) var(--fx-ease) both !important; }
+
+/* ── Drawers, dialogs, sheets and menus open from their own centre ───────────────────────── */
+:root .drawer { animation: fx-pop var(--fx-slow) var(--fx-ease) backwards !important; transform-origin: 70% 50%; }
+:root[data-motion=on] :is(.dialog, .menu, .sheet, .toast-shell, .toast-chip) { animation: fx-pop var(--fx-mid) var(--fx-ease) backwards; }
+:root[data-motion=on] :is(.sheet-backdrop, .popover-scrim, .modal-layer, .menu-layer) { animation: fx-fade var(--fx-mid) var(--fx-ease) backwards; }
+
+/* ── Loading: a gentle breathing glow, not a shine running across ────────────────────────── */
+@keyframes fx-breathe { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+:root .testing-note::after { background: rgb(var(--ink-rgb) / .04) !important; background-size: auto !important; animation: fx-breathe 1.8s ease-in-out infinite !important; }
+:root .la-bar i::after { background: rgb(255 255 255 / .35) !important; transform: none !important; animation: fx-breathe 1.4s ease-in-out infinite !important; }
+
+/* ── Small things that make it feel alive ─────────────────────────────────────────────── */
+/* Switches spring between their two sides. */
+:root[data-motion=on] :is(.switch, .toggle), :root[data-motion=on] :is(.switch, .toggle) > *, :root[data-motion=on] :is(.switch, .toggle)::before, :root[data-motion=on] :is(.switch, .toggle)::after { transition-timing-function: var(--fx-spring) !important; transition-duration: var(--fx-mid) !important; }
+/* Focus rings ease in instead of snapping. */
+:root[data-motion=on] :is(button, a, input, select, textarea, summary):focus-visible { transition: outline-offset var(--fx-fast) var(--fx-ease); outline-offset: 3px; }
+/* Opening details reveal their content softly. */
+:root[data-motion=on] details[open] > :not(summary) { animation: fx-rise var(--fx-mid) var(--fx-ease) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root *, :root *::before, :root *::after { animation: none !important; transition: none !important; }
+}
+
+/* ── The Mavo symbol: the M in the text colour, its Core block in Mavo's violet ─────────── */
+:root .mavo-symbol-m { fill: var(--mark-ink, var(--text)); }
+:root .mavo-symbol-core { fill: #a69dc4; }
+:root[data-theme=light] .mavo-symbol-core { fill: #6a5d99; }
+:root .mavo-symbol { flex: none; display: inline-block; vertical-align: middle; }
+
+/* ── What a key is, under the key field ─────────────────────────────────────────────── */
+:root .key-help { display: block; margin: 2px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); font-weight: 400; }
+
+/* ── Moments of delight ─────────────────────────────────────────────────────────────────
+   Small, quick animations at the moments that matter: arriving in setup, choosing where Mavo
+   works, a page opening, an alert arriving, pressing the main button. They rise, settle, draw
+   or bloom from their own centre; nothing slides across the screen. Only with Motion on. */
+@keyframes fx-settle { 0% { opacity: 0; transform: translateY(14px) scale(.98); filter: blur(4px); } 60% { opacity: 1; filter: blur(0); } 100% { opacity: 1; transform: none; } }
+@keyframes fx-drop { 0% { opacity: 0; transform: translateY(-9px); } 55% { opacity: 1; transform: translateY(1.5px); } 75% { transform: translateY(-1px); } 100% { opacity: 1; transform: none; } }
+@keyframes fx-pop { 0% { transform: scale(.4); opacity: 0; } 65% { transform: scale(1.18); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes fx-reveal-up { from { clip-path: inset(100% 0 0 0); transform: translateY(6px); } to { clip-path: inset(0 0 0 0); transform: none; } }
+@keyframes fx-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); } 100% { box-shadow: 0 0 0 12px transparent; } }
+@keyframes fx-bloom { from { transform: scale(0); opacity: .35; } to { transform: scale(2.6); opacity: 0; } }
+
+/* The Mavo mark: its Core block drops into place above the M whenever the mark appears. */
+:root[data-motion=on] .mavo-symbol-core { transform-box: fill-box; transform-origin: center; animation: fx-drop 700ms var(--fx-spring) 120ms both; }
+
+/* Setup: each step's heading, words and fields settle in one after another; the big step
+   number rises out of a soft blur; a finished step's tick pops. */
+:root[data-motion=on] .onboarding .ob-column > * { animation: fx-settle 560ms var(--fx-ease) both; }
+:root[data-motion=on] .onboarding .ob-column > :nth-child(2) { animation-delay: 60ms; }
+:root[data-motion=on] .onboarding .ob-column > :nth-child(3) { animation-delay: 120ms; }
+:root[data-motion=on] .onboarding .ob-column > :nth-child(4) { animation-delay: 180ms; }
+:root[data-motion=on] .onboarding .ob-column > :nth-child(n+5) { animation-delay: 240ms; }
+:root[data-motion=on] .onboarding .ob-numeral { animation: fx-settle 900ms var(--fx-ease) both; }
+:root[data-motion=on] .ob-steps li[data-state=done] > span svg { animation: fx-pop 420ms var(--fx-spring) both; }
+:root[data-motion=on] .ob-steps li[data-state=now] > span { animation: fx-ring 1.6s var(--fx-ease) 400ms 2; }
+
+/* Where Mavo works: the folder card settles in, its folder lifts when pointed at, and a newly
+   chosen folder's name rises into place. */
+:root .ob-workplace { margin-top: 28px; }
+:root .ob-workplace h2 { margin: 0 0 6px; font-size: 18px; }
+:root[data-motion=on] .workplace-folder { animation: fx-settle 520ms var(--fx-ease) 200ms both; }
+:root[data-motion=on] .workplace-icon { transition: transform 360ms var(--fx-spring); }
+:root[data-motion=on] .workplace-folder:hover .workplace-icon { transform: translateY(-3px) rotate(-6deg) scale(1.06); }
+:root[data-motion=on] .workplace-path { animation: fx-reveal-up 420ms var(--fx-ease) both; }
+:root[data-motion=on] .workplace-rules li { animation: fx-rise 420ms var(--fx-ease) both; }
+:root[data-motion=on] .workplace-rules li:nth-child(1) { animation-delay: 320ms; }
+:root[data-motion=on] .workplace-rules li:nth-child(2) { animation-delay: 380ms; }
+:root[data-motion=on] .workplace-rules li:nth-child(3) { animation-delay: 440ms; }
+:root[data-motion=on] .workplace-note[role=status] svg { animation: fx-pop 420ms var(--fx-spring) both; }
+
+/* A page opening: its title is revealed from below, like a line being printed. */
+:root[data-motion=on] .page-header h1 { animation: fx-reveal-up 520ms var(--fx-ease) both; }
+:root[data-motion=on] .page-header .hero-numeral { animation: fx-settle 700ms var(--fx-ease) 80ms both; }
+
+/* An alert arriving: the card settles up into place and its marker pops once. */
+:root[data-motion=on] .toast { animation: fx-settle 460ms var(--fx-ease) both; transform-origin: bottom right; }
+:root[data-motion=on] .toast-dot { animation: fx-pop 520ms var(--fx-spring) 180ms both; }
+:root[data-motion=on] .toast .alert-changes { animation: fx-rise 380ms var(--fx-ease) 200ms both; }
+:root[data-motion=on] .decision-options li { animation: fx-rise 320ms var(--fx-ease) both; }
+:root[data-motion=on] .decision-options li:nth-child(2) { animation-delay: 50ms; }
+:root[data-motion=on] .decision-options li:nth-child(3) { animation-delay: 100ms; }
+:root[data-motion=on] .decision-options li:nth-child(n+4) { animation-delay: 150ms; }
+
+/* Pressing the main button: a soft ring blooms out from its centre. */
+:root[data-motion=on] .btn-primary { position: relative; overflow: hidden; isolation: isolate; }
+:root[data-motion=on] .btn-primary::before { content: ""; position: absolute; z-index: -1; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; background: currentColor; opacity: 0; pointer-events: none; }
+:root[data-motion=on] .btn-primary:active:not(:disabled)::before { animation: fx-bloom 520ms var(--fx-ease); }
+
+/* Something saved or done says so with a small pop. */
+:root[data-motion=on] [role=status] > svg:first-child { animation: fx-pop 380ms var(--fx-spring) both; }
+
+/* ── When agents act: three plain rows under the models ─────────────────────────────── */
+:root .action-asks { margin-top: 18px; display: grid; gap: 8px; }
+:root .action-asks h3 { margin: 0 0 2px; font-size: 14px; font-weight: 650; color: var(--text); }
+:root .action-asks-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--text); }
+:root .action-asks-note { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+:root[data-motion=on] .action-asks-row { animation: fx-rise 360ms var(--fx-ease) both; }
+:root[data-motion=on] .action-asks-row:nth-child(3) { animation-delay: 50ms; }
+:root[data-motion=on] .action-asks-row:nth-child(4) { animation-delay: 100ms; }
+
+/* ── The theme switch on setup's first screen ───────────────────────────────────────── */
+:root .theme-switch { display: inline-flex; }
+:root .theme-switch button { display: grid; place-items: center; width: 30px; height: 26px; padding: 0 !important; }
+:root[data-motion=on] .theme-switch button svg { transition: transform var(--fx-mid) var(--fx-spring); }
+:root[data-motion=on] .theme-switch button[aria-pressed=true] svg { transform: rotate(-12deg) scale(1.1); }
+@media (max-width: 720px) {
+  /* Setup's rail is a top bar here: its foot is hidden, but the theme switch stays, at the end. */
+  :root .ob-rail-foot { display: flex !important; margin: 0 0 0 auto; flex-direction: row; }
+  :root .ob-rail-foot > :not(.theme-switch) { display: none; }
+}
+
+/* ── Welcome: the first screen, before any setup ────────────────────────────────────── */
+:root .ob-welcome { position: relative; min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; padding: 20px 28px; background: var(--background); color: var(--text); }
+:root .ob-welcome-top { display: flex; justify-content: flex-end; }
+:root .ob-welcome-body { align-self: center; justify-self: center; width: min(560px, 100%); display: grid; gap: 18px; }
+:root .ob-welcome-body h1 { margin: 6px 0 0; font-size: clamp(36px, 5vw, 56px); font-weight: 700; line-height: 1.02; letter-spacing: -.035em; }
+:root .ob-welcome-lead { margin: 0; font-size: 18px; line-height: 1.5; color: var(--muted); }
+:root .ob-welcome-points { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+:root .ob-welcome-points li { display: grid; gap: 2px; padding-left: 14px; box-shadow: inset 3px 0 0 var(--accent); }
+:root .ob-welcome-points b { font-size: 15px; font-weight: 650; }
+:root .ob-welcome-points span { font-size: 14px; color: var(--muted); }
+:root .ob-welcome-note { margin: 4px 0 0; font-size: 13px; color: var(--faint); }
+:root .ob-welcome-go { justify-self: start; display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 10px 20px; font-size: 15px; }
+:root .ob-welcome-foot { display: flex; justify-content: center; font-size: 12px; color: var(--muted); }
+:root[data-motion=on] .ob-welcome-body > * { animation: fx-settle 620ms var(--fx-ease) both; }
+:root[data-motion=on] .ob-welcome-body > :nth-child(2) { animation-delay: 80ms; }
+:root[data-motion=on] .ob-welcome-body > :nth-child(3) { animation-delay: 160ms; }
+:root[data-motion=on] .ob-welcome-body > :nth-child(4) { animation-delay: 240ms; }
+:root[data-motion=on] .ob-welcome-body > :nth-child(n+5) { animation-delay: 320ms; }
+:root[data-motion=on] .ob-welcome-points li { animation: fx-rise 420ms var(--fx-ease) both; }
+:root[data-motion=on] .ob-welcome-points li:nth-child(1) { animation-delay: 300ms; }
+:root[data-motion=on] .ob-welcome-points li:nth-child(2) { animation-delay: 380ms; }
+:root[data-motion=on] .ob-welcome-points li:nth-child(3) { animation-delay: 460ms; }
+@media (max-width: 640px) { :root .ob-welcome { padding: 14px 16px; } :root .ob-welcome-lead { font-size: 16px; } }
+
+/* ── What Mavo can do with Google: one row per service, its abilities as tags ───────── */
+:root .google-access-details { margin-top: 16px; }
+:root .google-access-details > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text); list-style-position: inside; }
+:root .google-access { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; border-top: 1px solid var(--border); }
+:root .google-access > li { display: grid; grid-template-columns: 32px 1fr; gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--border); }
+:root .google-access-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; background: var(--fill); color: var(--text); }
+:root .google-access-body { display: grid; gap: 6px; min-width: 0; }
+:root .google-access-body b { font-size: 13.5px; font-weight: 650; color: var(--text); }
+:root .google-access-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+:root .google-access-tags span { padding: 2px 8px; border-radius: 4px; background: var(--fill); font-size: 12px; color: var(--muted); }
+:root .google-access-body small { font-size: 12px; color: var(--faint); }
+:root .google-access-note, :root .google-access-empty { margin: 12px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); }
+:root[data-motion=on] .google-access-details[open] .google-access > li { animation: fx-rise 320ms var(--fx-ease) both; }
+:root[data-motion=on] .google-access-details[open] .google-access > li:nth-child(2) { animation-delay: 40ms; }
+:root[data-motion=on] .google-access-details[open] .google-access > li:nth-child(3) { animation-delay: 80ms; }
+:root[data-motion=on] .google-access-details[open] .google-access > li:nth-child(n+4) { animation-delay: 120ms; }
+
+/* ── A run, live: a pulse that works, the step in words, a segment per step ────────────── */
+:root .la-head { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; }
+:root .la-head-text { display: grid; gap: 2px; min-width: 0; }
+:root .la-head .la-now { font-size: 14px; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root .la-sub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+:root .la-sub .la-clock { font-size: inherit; color: inherit; }
+:root .la-pulse { display: inline-flex; align-items: flex-end; justify-content: center; gap: 3px; width: 28px; height: 28px; padding: 6px 5px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+:root .la-pulse i { width: 4px; height: 100%; border-radius: 2px; background: var(--accent); transform-origin: bottom; transform: scaleY(.35); }
+:root .la-pulse[data-state=running] i { animation: la-wave 1.1s ease-in-out infinite; }
+:root .la-pulse[data-state=running] i:nth-child(2) { animation-delay: .15s; }
+:root .la-pulse[data-state=running] i:nth-child(3) { animation-delay: .3s; }
+:root .la-pulse:is([data-state=waiting], [data-state=stopped]) { align-items: center; }
+:root .la-pulse:is([data-state=waiting], [data-state=stopped]) i { width: 8px; height: 8px; border-radius: 50%; transform: none; }
+:root .la-pulse[data-state=waiting] i { background: var(--c-amber, #c9b07f); animation: la-breathe 1.8s ease-in-out infinite; }
+:root .la-pulse[data-state=stopped] i { background: var(--faint); }
+:root .la-pulse[data-state=done] { padding: 0; align-items: center; background: color-mix(in srgb, var(--good, #8bb9b0) 18%, transparent); }
+:root .la-pulse[data-state=done] svg { width: 16px; height: 16px; fill: none; stroke: var(--good, #8bb9b0); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; stroke-dashoffset: 14; animation: la-draw .4s .1s var(--fx-ease) forwards; }
+@keyframes la-wave { 0%, 100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
+@keyframes la-breathe { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
+
+:root .la-segments { display: flex; gap: 3px; height: 5px !important; background: none !important; overflow: visible !important; }
+:root .la-segments i { flex: 1; height: 100%; border-radius: 3px; background: var(--fill-hover, rgb(var(--ink-rgb) / .1)); transition: background-color .4s var(--fx-ease); }
+:root .la-segments i::after { content: none !important; }
+:root .la-segments i[data-state=done] { background: var(--accent); }
+:root .la-segments i[data-state=now] { background: color-mix(in srgb, var(--accent) 55%, transparent); animation: la-breathe-bar 1.4s ease-in-out infinite; }
+@keyframes la-breathe-bar { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+/* The step's words rise in each time the step changes; a finished segment fills with a pop. */
+:root[data-motion=on] .la-head .la-now { animation: fx-rise 360ms var(--fx-ease) both; }
+:root[data-motion=on] .la-segments i[data-state=done] { animation: fx-pop 380ms var(--fx-spring) both; }
+:root[data-motion=off] .la-pulse i, :root[data-motion=off] .la-segments i { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { :root .la-pulse i, :root .la-segments i { animation: none !important; } :root .la-pulse[data-state=running] i { transform: scaleY(.7); } }
+
+/* ── Thinking: the planner and checker's talk, as a short chat ──────────────────────── */
+:root .thinking-talk > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+:root .thinking-live { color: var(--accent); }
+:root .thinking-list { list-style: none; margin: 10px 0 2px; padding: 0; display: grid; gap: 10px; }
+:root .thinking-list > li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
+:root .thinking-avatar { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--fill); color: var(--muted); }
+:root .thinking-list li[data-who=planner] .thinking-avatar { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+:root .thinking-list li[data-who=checker] .thinking-avatar { background: color-mix(in srgb, var(--good, #8bb9b0) 20%, transparent); color: var(--good, #3d7a71); }
+:root .thinking-bubble { min-width: 0; padding: 8px 12px; border-radius: 4px 10px 10px 10px; background: var(--fill); }
+:root .thinking-bubble b { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 650; color: var(--text); }
+:root .thinking-bubble p { margin: 3px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+:root .thinking-tag { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+:root .thinking-tag[data-tone=good] { background: color-mix(in srgb, var(--good, #8bb9b0) 20%, transparent); color: var(--good, #3d7a71); }
+:root .thinking-dots { display: inline-flex; gap: 4px; margin-top: 6px; }
+:root .thinking-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: thinking-dot 1.2s ease-in-out infinite; }
+:root .thinking-dots i:nth-child(2) { animation-delay: .15s; }
+:root .thinking-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes thinking-dot { 0%, 80%, 100% { opacity: .3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+:root[data-motion=on] .thinking-talk[open] .thinking-list > li { animation: fx-rise 340ms var(--fx-ease) both; }
+:root[data-motion=on] .thinking-talk[open] .thinking-list > li:last-child { animation-duration: 460ms; }
+:root[data-motion=off] .thinking-dots i { animation: none; opacity: .7; }
+@media (prefers-reduced-motion: reduce) { :root .thinking-dots i { animation: none; opacity: .7; } }
+
+/* The ribbon wallpaper read as a large "M" behind the chat: gone in every style. */
+.glass-backdrop { display: none !important; }
+
+/* The chat's living field (ChatField): a dot grid that drifts, lights around the pointer
+   and ripples while Mavo thinks. */
+.chat-stage { isolation: isolate; }
+.chat-field { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; --mx: 50%; --my: 40%; --dot: rgb(var(--ink-rgb) / .1); }
+.chat-field::before, .chat-field::after { content: ""; position: absolute; inset: -40px; background-size: 24px 24px; }
+/* The grid: faint everywhere, fading toward the edges, drifting a cell a minute. */
+.chat-field::before { background-image: radial-gradient(circle, var(--dot) 1px, transparent 1.5px);
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, #000 30%, transparent 100%); mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, #000 30%, transparent 100%);
+  animation: field-drift 60s linear infinite; }
+/* The light: the same grid, brighter, only around the pointer. */
+.chat-field::after { background-image: radial-gradient(circle, rgb(var(--ink-rgb) / .55) 1.1px, transparent 1.7px);
+  -webkit-mask-image: radial-gradient(circle 200px at calc(var(--mx) + 40px) calc(var(--my) + 40px), #000 0%, rgb(0 0 0 / .35) 45%, transparent 100%);
+  mask-image: radial-gradient(circle 200px at calc(var(--mx) + 40px) calc(var(--my) + 40px), #000 0%, rgb(0 0 0 / .35) 45%, transparent 100%);
+  opacity: 0; transition: opacity .5s ease; animation: field-drift 60s linear infinite; }
+.chat-field[data-lit=true]::after { opacity: 1; }
+/* Thinking: a slow band of light passes over the grid. */
+.chat-field[data-busy]::before { -webkit-mask-image: linear-gradient(100deg, rgb(0 0 0 / .45) 30%, #000 45%, rgb(0 0 0 / .45) 60%); mask-image: linear-gradient(100deg, rgb(0 0 0 / .45) 30%, #000 45%, rgb(0 0 0 / .45) 60%);
+  -webkit-mask-size: 300% 100%; mask-size: 300% 100%; animation: field-drift 60s linear infinite, field-wave 2.4s ease-in-out infinite; --dot: rgb(var(--ink-rgb) / .2); }
+@keyframes field-drift { to { transform: translate(24px, 24px); } }
+@keyframes field-wave { from { -webkit-mask-position: 100% 0; mask-position: 100% 0; } to { -webkit-mask-position: 0 0; mask-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .chat-field::before, .chat-field::after { animation: none !important; } }
+
+
+/* ── An email Mavo writes (MailCard) ──────────────────────────────────────────
+   Drawn as a letter, not a line of text: an airmail band in Mavo's red along the top, a red
+   stamp for the icon, the subject large, To and From in small capitals, the opening of the
+   message, and its state as a coloured tag (amber waiting, green sent, red not sent). */
+.mail-card { --mail: var(--swiss-red, #f0362b); position: relative; overflow: hidden; margin: 6px 0; padding: 16px 16px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--text); animation: mail-in .45s cubic-bezier(.16, 1, .3, 1) both; }
+.mail-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 4px;
+  background: repeating-linear-gradient(-45deg, var(--mail) 0 10px, transparent 10px 16px, rgb(var(--ink-rgb) / .55) 16px 26px, transparent 26px 32px); }
+.mail-head { display: flex; align-items: center; gap: 8px; }
+.mail-icon { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 3px; background: var(--mail); color: #fff; }
+.mail-kind { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.mail-state { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent); --tone: #e0a526; }
+.mail-card[data-state=sending] .mail-state { --tone: var(--muted); }
+.mail-card[data-state=sent] .mail-state { --tone: #2fb36d; }
+.mail-card[data-state=draft] .mail-state { --tone: var(--muted); }
+.mail-card:is([data-state=failed], [data-state=declined]) .mail-state { --tone: var(--mail); }
+.mail-card[data-state=sending] .mail-state svg { animation: mail-tick 1.2s linear infinite; }
+.mail-subject { margin: 12px 0 0; font-size: 15.5px; font-weight: 650; letter-spacing: -.01em; line-height: 1.35; }
+.mail-fields { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 10px 0 0; padding-bottom: 10px; border-bottom: 1px dashed var(--border); font-size: 12.5px; }
+.mail-fields > div { display: contents; }
+.mail-fields dt { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); align-self: center; }
+.mail-fields dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.mail-body { position: relative; margin-top: 10px; }
+.mail-body p { margin: 0; white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; color: var(--text); max-height: 6.4em; overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
+.mail-body[data-open] p { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.mail-more { margin-top: 6px; font-size: 12px; font-weight: 600; color: var(--mail); }
+.mail-more:hover { text-decoration: underline; text-underline-offset: 3px; }
+.mail-attach, .mail-note { margin: 8px 0 0; font-size: 12px; color: var(--faint); }
+.mail-card:is([data-state=failed], [data-state=declined]) .mail-note { color: var(--mail); }
+/* The one-line form in a run's steps. */
+.mail-card[data-compact] { padding: 12px 12px 10px; }
+.mail-card[data-compact] .mail-subject { margin-top: 8px; font-size: 13.5px; }
+/* Inside an alert or a waiting row: no second frame around it. */
+.waiting-row .mail-card, .alert-changes .mail-card { margin: 0 0 10px; }
+@keyframes mail-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes mail-tick { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mail-card, .mail-card .mail-state svg { animation: none !important; } }
+.mail-to { margin: 2px 0 0; font-size: 12px; color: var(--faint); }
+
+/* ── Let me drive: the bot that floats while the person shows an agent a page ───────────────
+   A dark pill with a small robot face whose eyes scan while it waits and look ahead once a page
+   is open, the page's title, and one red Read button. */
+.drive-bot { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; padding: 8px 8px 8px 10px; border-radius: 999px;
+  background: #101010; color: #f2f2f2; box-shadow: 0 0 0 1px rgb(255 255 255 / .1), 0 14px 34px rgb(0 0 0 / .45); animation: drive-in .45s cubic-bezier(.16, 1, .3, 1) both; }
+.drive-face { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: #1c1c1c; }
+.drive-face svg { width: 30px; height: 30px; }
+.drive-head { fill: #f2f2f2; }
+.drive-eyes rect { fill: #101010; transform-box: fill-box; transform-origin: center; animation: drive-blink 4s infinite; }
+.drive-eyes { animation: drive-scan 2.6s ease-in-out infinite; }
+.drive-face[data-looking] .drive-eyes { animation: none; }
+.drive-antenna { stroke: #f2f2f2; stroke-width: 2; stroke-linecap: round; }
+.drive-tip { fill: var(--swiss-red, #f0362b); animation: drive-pulse 1.6s ease-in-out infinite; }
+.drive-bot[data-phase=reading] .drive-eyes rect { animation: drive-think .8s ease-in-out infinite alternate; }
+.drive-bot[data-phase=sent] .drive-tip { fill: #2fb36d; animation: none; }
+.drive-text { min-width: 0; flex: 1; display: flex; flex-direction: column; line-height: 1.25; }
+.drive-text b { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: rgb(242 242 242 / .55); }
+.drive-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; }
+.drive-bot[data-phase=error] .drive-text span { color: #ff8a80; white-space: normal; font-size: 12px; }
+.drive-read { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 650;
+  background: var(--swiss-red, #f0362b); color: #fff; transition: transform .15s, filter .15s, opacity .15s; }
+.drive-read:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+.drive-read:active:not(:disabled) { transform: scale(.97); }
+.drive-read:disabled { opacity: .35; cursor: default; }
+.drive-x { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; color: rgb(242 242 242 / .55); }
+.drive-x:hover:not(:disabled) { background: rgb(255 255 255 / .08); color: #f2f2f2; }
+.drive-wait { color: rgb(242 242 242 / .7); margin-right: 6px; }
+@keyframes drive-in { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes drive-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+@keyframes drive-scan { 0%, 100% { transform: translateX(-2px); } 50% { transform: translateX(2px); } }
+@keyframes drive-think { from { transform: scaleY(1); } to { transform: scaleY(.4); } }
+@keyframes drive-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .drive-bot, .drive-bot * { animation: none !important; } }
+
+
+/* Let me do it first: Record on the bot, and the steps shown back after Read */
+.drive-rec { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: rgb(242 242 242 / .75); border: 1px solid rgb(255 255 255 / .14); flex: none; }
+.drive-rec i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
+.drive-rec[aria-pressed=true] { color: #fff; border-color: var(--swiss-red, #f0362b); }
+.drive-rec[aria-pressed=true] i { background: var(--swiss-red, #f0362b); border-color: var(--swiss-red, #f0362b); animation: drive-pulse 1.2s ease-in-out infinite; }
+.drive-rec:hover { background: rgb(255 255 255 / .06); }
+.drive-review { flex-direction: column; align-items: stretch; gap: 8px; border-radius: 14px; padding: 12px 14px; overflow: hidden; }
+.drive-review-head { margin: 0; font-size: 12.5px; color: rgb(242 242 242 / .8); }
+.drive-review-head b { color: #f2f2f2; }
+.drive-steps { margin: 0; padding-left: 20px; flex: 1; min-height: 0; overflow-y: auto; font-size: 12.5px; line-height: 1.5; color: #f2f2f2; }
+.drive-steps li::marker { color: var(--swiss-red, #f0362b); font-weight: 700; }
+.drive-grant { margin: 0; font-size: 11.5px; color: rgb(242 242 242 / .6); }
+.drive-error { margin: 0; font-size: 12px; color: #ff8a80; }
+.drive-review-actions { display: flex; gap: 8px; align-items: center; }
+.drive-skip { height: 34px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: rgb(242 242 242 / .75); }
+.drive-skip:hover:not(:disabled) { background: rgb(255 255 255 / .08); color: #f2f2f2; }
+.shown-steps { display: flex; align-items: center; gap: 10px; margin: 0; padding: 6px 20px; font-size: 12px; color: var(--muted, #8a8a8a); border-bottom: 1px solid rgb(127 127 127 / .14); }
+.shown-steps b { flex: none; font-weight: 600; color: inherit; text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; }
+.shown-steps span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-asks-row small { display: block; font-size: 11.5px; opacity: .6; }
+.action-defaults { margin-bottom: 18px; }
+.setup-files { margin-top: 22px; }
+.setup-files h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.setup-files h3 small { font-weight: 400; opacity: .55; margin-left: 6px; font-size: 12px; }
+.setup-file-drop { display: flex; flex-direction: row; align-items: center; gap: 10px; width: 100%; min-height: 0; padding: 12px 14px; margin-top: 8px; }
+.setup-file-drop small { margin-left: auto; opacity: .6; }
+.setup-file-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.setup-file-list li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid rgb(127 127 127 / .2); border-radius: 6px; }
+.setup-file-name { margin: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-file-read { margin: 2px 0 6px; font-size: 12px; opacity: .65; }
+.setup-file-list li[data-unread] .setup-file-read { color: #d9822b; opacity: 1; }
+
+/* Let me drive, as a card of one size (380×236 window): what to do, in two numbered steps,
+   then one button. It was a pill that stretched into an oval in a taller window. */
+.drive-stage { box-sizing: border-box; height: 100vh; padding: 6px; display: flex; align-items: flex-end; justify-content: flex-end; }
+.drive-stage .drive-bot { box-sizing: border-box; height: 100%; }
+.drive-card, .drive-review { flex-direction: column; align-items: stretch; justify-content: space-between; gap: 10px; border-radius: 14px; padding: 12px 14px; overflow: hidden; }
+.drive-head-row { display: flex; align-items: center; gap: 10px; margin: 0; }
+.drive-head-row .drive-face { width: 30px; height: 30px; }
+.drive-head-row .drive-face svg { width: 24px; height: 24px; }
+.drive-title { flex: 1; min-width: 0; margin: 0; font-size: 13px; line-height: 1.35; color: rgb(242 242 242 / .8); }
+.drive-title b { color: #f2f2f2; font-weight: 650; }
+.drive-guide { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.drive-guide li { display: flex; align-items: center; gap: 10px; }
+.drive-guide li > i { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-style: normal; font-size: 11px; font-weight: 700; color: rgb(242 242 242 / .7); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / .22); }
+.drive-guide li[data-on] > i { background: #f2f2f2; color: #101010; box-shadow: none; }
+.drive-guide li:first-child[data-on] > i { background: var(--swiss-red, #f0362b); color: #fff; }
+.drive-guide-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.drive-guide-text b { font-size: 13px; font-weight: 600; color: #f2f2f2; }
+.drive-guide-text em { font-style: normal; font-weight: 400; color: rgb(242 242 242 / .5); }
+.drive-guide-text small { font-size: 11.5px; color: rgb(242 242 242 / .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-guide li:first-child[data-on] small { color: #ff8a80; }
+.drive-guide-text small.drive-error { white-space: normal; color: #ff8a80; }
+.drive-switch { position: relative; flex: none; width: 36px; height: 20px; border-radius: 999px; background: rgb(255 255 255 / .18); transition: background .2s ease; }
+.drive-switch span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #f2f2f2; transition: transform .2s ease; }
+.drive-switch[aria-checked=true] { background: var(--swiss-red, #f0362b); }
+.drive-switch[aria-checked=true] span { transform: translateX(16px); }
+.drive-switch:focus-visible, .drive-card button:focus-visible { outline: 2px solid #f2f2f2; outline-offset: 2px; }
+.drive-card .drive-read { box-sizing: border-box; justify-content: center; width: 100%; height: 36px; flex: none; }
+.drive-card[data-phase=sent] { justify-content: center; }
+.drive-card .drive-read:disabled { opacity: 1; background: rgb(255 255 255 / .1); color: rgb(242 242 242 / .45); }

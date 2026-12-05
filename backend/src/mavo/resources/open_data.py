@@ -344,23 +344,70 @@ async def flight(query, to=None, fetch=None):
 # ---- news and knowledge -------------------------------------------------------------------------
 
 
+# Words that only say "the news, now": with nothing else in it, a query asks for the top stories.
+GENERAL_NEWS = set(
+    "news latest top major main big important breaking today todays today's current recent "
+    "headlines headline stories story updates update daily world india indian global national "
+    "international and the of in on for a an me my what whats what's is are happening right now "
+    "this week day morning evening tonight yesterday".split()
+)
+MONTHS = set(
+    "january february march april may june july august september october november december "
+    "jan feb mar apr jun jul aug sep sept oct nov dec".split()
+)
+GNEWS = {"hl": "en-IN", "gl": "IN", "ceid": "IN:en"}
+
+
+def general_news(query: str) -> bool:
+    """ "latest major news today December 3 2026 India and world": no subject, only "news now".
+    Searched as words, Google News matched pages that happen to say "December 3" (a list of
+    stock tips, a pollution ranking) instead of the day's top stories."""
+    words = re.findall(r"[a-z']+|\d+", (query or "").lower())
+    return all(w in GENERAL_NEWS or w in MONTHS or w.isdigit() for w in words)
+
+
 async def news(query, to=None, fetch=None):
     fetch = fetch or FETCH
-    raw = await fetch.get(
-        "https://news.google.com/rss/search",
-        params={"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
-        kind="xml",
-    )
-    try:
-        items = parse_feed(raw)
-    except FeedError as exc:
-        raise OpenDataError(str(exc)) from None
-    return {
+    note = None
+    if general_news(query):
+        # The top stories, here and in the world, rather than a search for the words.
+        items = []
+        for url in (
+            "https://news.google.com/rss",
+            "https://news.google.com/rss/headlines/section/topic/WORLD",
+        ):
+            try:
+                items += parse_feed(await fetch.get(url, params=GNEWS, kind="xml"))
+            except FeedError:
+                continue
+        if not items:
+            raise OpenDataError("Google News' top stories could not be read just now.")
+        seen, unique = set(), []
+        for i in items:
+            if i["url"] not in seen:
+                seen.add(i["url"])
+                unique.append(i)
+        items, limit = unique, 14
+        note = (
+            "Today's top stories (Google News, India and world). Leave out any item whose "
+            "headline alone does not say what happened; never write that a headline is unclear."
+        )
+    else:
+        raw = await fetch.get("https://news.google.com/rss/search", params={"q": query, **GNEWS}, kind="xml")
+        try:
+            items = parse_feed(raw)
+        except FeedError as exc:
+            raise OpenDataError(str(exc)) from None
+        limit = 8
+    found = {
         "headlines": [
             {"title": trim(i["title"], 200), "url": i["url"], "published": i["published"]}
-            for i in items[:8]
+            for i in items[:limit]
         ]
     }
+    if note:
+        found["note"] = note
+    return found
 
 
 async def wikipedia(query, to=None, fetch=None):
@@ -688,6 +735,37 @@ async def food(query, to=None, fetch=None):
         "allergens": product.get("allergens"),
         "ingredients": trim(product.get("ingredients_text"), 500),
     }
+
+
+# The addresses each look-up actually calls (shown in Resources, so the person sees where a
+# question goes). Kept beside the functions above: change one, change its line here.
+ENDPOINTS: dict[str, list[str]] = {
+    "geocode": ["https://nominatim.openstreetmap.org/search", "https://photon.komoot.io/api/"],
+    "route": ["https://router.project-osrm.org/route/v1/driving/"],
+    "nearby": ["https://nominatim.openstreetmap.org/search"],
+    "sun": ["https://api.sunrise-sunset.org/json"],
+    "air": ["https://air-quality-api.open-meteo.com/v1/air-quality"],
+    "pincode": ["https://api.postalpincode.in/"],
+    "flight": ["https://opensky-network.org/api/states/all"],
+    "news": ["https://news.google.com/rss/search"],
+    "wikipedia": [
+        "https://en.wikipedia.org/w/api.php",
+        "https://en.wikipedia.org/api/rest_v1/page/summary/",
+    ],
+    "hackernews": ["https://hacker-news.firebaseio.com/v0/"],
+    "arxiv": ["https://export.arxiv.org/api/query"],
+    "papers": ["https://api.openalex.org/works"],
+    "books": ["https://openlibrary.org/search.json"],
+    "dictionary": ["https://api.dictionaryapi.dev/api/v2/entries/en/"],
+    "currency": ["https://api.frankfurter.app/latest"],
+    "holidays": ["https://date.nager.at/api/v3/PublicHolidays/"],
+    "earthquakes": ["https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"],
+    "disasters": ["https://www.gdacs.org/xml/rss.xml"],
+    "release": ["https://api.github.com/repos/"],
+    "package": ["https://registry.npmjs.org/", "https://pypi.org/pypi/"],
+    "stackoverflow": ["https://api.stackexchange.com/2.3/search/advanced"],
+    "food": ["https://world.openfoodfacts.org/api/v2/product/"],
+}
 
 
 S = Source

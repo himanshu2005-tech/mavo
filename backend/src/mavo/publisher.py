@@ -77,35 +77,23 @@ def publisher_github_config(client_id=None, app_slug=None):
 
 
 def write_public_config(output: Path, release: bool = False) -> None:
+    """Public app identity bundled with a build: optional Google and GitHub connector clients.
+    Mavo has no account, so there is no sign-in configuration; a release needs nothing more."""
     from mavo.config import Settings
 
     settings = Settings()
-    from mavo.firebase_auth import load_firebase_config
-
     config = publisher_google_config(settings.google_client_id)
-    firebase = load_firebase_config()
-    if settings.firebase_google_client_id:
-        firebase["googleDesktopClientId"] = settings.firebase_google_client_id
-    public = {"google_client_id": config.get("client_id")}
+    public: dict = {}
+    if config.get("client_id"):
+        public["google_client_id"] = config["client_id"]
     github = publisher_github_config(settings.github_client_id, settings.github_app_slug)
     if github:
         public["github"] = github
     if settings.core_gateway_url:
+        url = urlsplit(publisher_core_url(settings.core_gateway_url) or "")
+        if release and (url.scheme != "https" or url.hostname in {"localhost", "127.0.0.1", "::1"}):
+            raise ValueError("A release's Google OAuth gateway must be public HTTPS.")
         public["core_gateway_url"] = publisher_core_url(settings.core_gateway_url)
-    if firebase.get("apiKey") and firebase.get("projectId"):
-        public["firebase"] = firebase
-    if release:
-        url = urlsplit(public.get("core_gateway_url") or "")
-        if (
-            url.scheme != "https"
-            or url.hostname in {"localhost", "127.0.0.1", "::1"}
-            or not public.get("firebase")
-            or not public.get("google_client_id")
-        ):
-            raise ValueError(
-                "Release requires a public HTTPS Core gateway, Firebase config, "
-                "and publisher Google client ID. Loopback is development only."
-            )
     output.write_text(json.dumps(public), encoding="utf-8")
 
 

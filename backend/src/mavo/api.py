@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from mavo import __version__
+from mavo.chat_retention import ChatRetention, expire_chats, read_retention
 from mavo.core import core_conversation, proposal_view
 from mavo.credentials import CredentialError, CredentialStore
 from mavo.crew_access import google_grants, validate_trigger
@@ -38,6 +40,7 @@ from mavo.reminders import create_due_reminders, parse_daily_time
 from mavo.resource_access import DefaultResourceAccess, read_access, require_access, save_access
 from mavo.resources.weather import OpenMeteoWeatherAdapter, WeatherResourceError
 from mavo.schemas import (
+    KEYLESS,
     AppStatus,
     ConversationRename,
     ConversationView,
@@ -80,6 +83,10 @@ def build_api(  # type: ignore[no-untyped-def]
     google: GoogleAuth,
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/chat-retention", response_model=ChatRetention)
+    def chat_retention(session: Session = Depends(get_session)):
+        return read_retention(session)
 
     @router.get("/runtime/activity")
     def runtime_activity(response: Response, after: int | None = Query(None, ge=0)):
@@ -231,7 +238,7 @@ def build_api(  # type: ignore[no-untyped-def]
             session.commit()
 
     def route_view(route: ModelRoute) -> ModelRouteView:
-        has_credential = route.provider == "ollama" or bool(
+        has_credential = route.provider in KEYLESS or bool(
             route.credential_id and credentials.get(route.credential_id)
         )
         return ModelRouteView(
@@ -242,7 +249,17 @@ def build_api(  # type: ignore[no-untyped-def]
             has_credential=has_credential,
             created_at=route.created_at,
             updated_at=route.updated_at,
+            step_model=step_model_of(route),
         )
+
+    def step_model_of(route: ModelRoute) -> str | None:
+        from sqlalchemy.orm import object_session
+
+        from mavo.step_models import setting_key
+
+        session = object_session(route)
+        saved = session.get(WorkspaceSetting, setting_key(route.id)) if session else None
+        return (saved.value or {}).get("model") if saved else None
 
     def get_route_or_404(route_id: str, session: Session) -> ModelRoute:
         route = session.get(ModelRoute, route_id)
@@ -269,13 +286,25 @@ def build_api(  # type: ignore[no-untyped-def]
         payload: ModelRouteCreateRequest, session: Session = Depends(get_session)
     ) -> ModelRouteView:
         require_unique_route_name(session, payload.name)
-        if payload.provider != "ollama" and payload.api_key is None:
-            raise HTTPException(status_code=400, detail="An API key is required for cloud routes")
+        # Another model from a provider whose key is already saved uses that key: adding a
+        # second AIRouter model asked for the same key again.
+        saved_key = None
+        if payload.provider not in KEYLESS and payload.api_key is None:
+            for other in session.scalars(
+                select(ModelRoute).where(ModelRoute.provider == payload.provider)
+            ):
+                if other.credential_id and (saved_key := credentials.get(other.credential_id)):
+                    break
+            if not saved_key:
+                raise HTTPException(
+                    status_code=400, detail="An API key is required for cloud routes"
+                )
         route_id = str(uuid4())
-        credential_id = None if payload.provider == "ollama" else f"route-{route_id}"
-        if credential_id and payload.api_key:
+        credential_id = None if payload.provider in KEYLESS else f"route-{route_id}"
+        key = payload.api_key.get_secret_value() if payload.api_key else saved_key
+        if credential_id and key:
             try:
-                credentials.set(credential_id, payload.api_key.get_secret_value())
+                credentials.set(credential_id, key)
             except CredentialError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
         route = ModelRoute(
@@ -304,18 +333,32 @@ def build_api(  # type: ignore[no-untyped-def]
     ) -> ModelRouteView:
         route = get_route_or_404(route_id, session)
         changes = payload.model_dump(exclude_unset=True, exclude={"api_key"})
+        if "step_model" in changes:
+            from mavo.step_models import setting_key
+
+            cheaper = changes.pop("step_model")
+            saved = session.get(WorkspaceSetting, setting_key(route.id))
+            if cheaper and cheaper != (changes.get("model") or route.model):
+                if saved:
+                    saved.value = {"model": cheaper}
+                else:
+                    session.add(
+                        WorkspaceSetting(key=setting_key(route.id), value={"model": cheaper})
+                    )
+            elif saved:
+                session.delete(saved)
         if "name" in changes:
             require_unique_route_name(session, changes["name"], route.id)
         new_provider = changes.get("provider", route.provider)
         api_key = payload.api_key.get_secret_value() if payload.api_key else None
         if (
-            new_provider != "ollama"
+            new_provider not in KEYLESS
             and not api_key
-            and (route.provider == "ollama" or new_provider != route.provider)
+            and (route.provider in KEYLESS or new_provider != route.provider)
         ):
             raise HTTPException(status_code=400, detail="Enter an API key when changing provider")
         old_credential_id = route.credential_id
-        if new_provider == "ollama":
+        if new_provider in KEYLESS:
             route.credential_id = None
         elif api_key:
             route.credential_id = route.credential_id or f"route-{route.id}"
@@ -436,6 +479,8 @@ def build_api(  # type: ignore[no-untyped-def]
     def list_conversations(session: Session = Depends(get_session)) -> list[Conversation]:
         from mavo.crew_ask import ask_conversations
 
+        expire_chats(session)
+        session.commit()
         rooms = ask_conversations(session)
         statement = (
             select(Conversation)
@@ -449,6 +494,8 @@ def build_api(  # type: ignore[no-untyped-def]
     def get_conversation(
         conversation_id: str, session: Session = Depends(get_session)
     ) -> Conversation:
+        expire_chats(session)
+        session.commit()
         conversation = session.scalar(
             select(Conversation)
             .where(Conversation.id == conversation_id)
@@ -466,8 +513,16 @@ def build_api(  # type: ignore[no-untyped-def]
         conversation = session.get(Conversation, conversation_id)
         if conversation is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        from mavo.conversations import claim_idle_chat
+        from mavo.conversations import claim_idle_chat, crews_of_chat
 
+        kept = crews_of_chat(session, conversation_id)
+        if kept:
+            names = ", ".join(c.name for c in kept)
+            raise HTTPException(
+                409,
+                f"This chat made or changed {names}. It is kept while that agent exists; "
+                "delete the agent first to delete this chat.",
+            )
         claim_idle_chat(session, conversation_id)
         setting = session.get(WorkspaceSetting, "core-conversation")
         if setting and setting.value.get("id") == conversation_id:
@@ -589,6 +644,25 @@ def build_api(  # type: ignore[no-untyped-def]
         )
         return {
             "thoughts": list(thinking or [])[-15:],
+            "adaptive": next(
+                (
+                    {
+                        key: s["adaptive"].get(key)
+                        for key in (
+                            "mode",
+                            "revision",
+                            "decisions",
+                            "steps",
+                            "outcome",
+                            "verification",
+                            "events",
+                        )
+                    }
+                    for s in reversed(run.steps or [])
+                    if s.get("adaptive")
+                ),
+                None,
+            ),
             "run_id": run.id,
             "status": run.status,
             "started_at": run.created_at.isoformat(),
@@ -599,7 +673,58 @@ def build_api(  # type: ignore[no-untyped-def]
             "question": str(ask)[:300] if ask else None,
             "question_step": asking.get("id") if asking else None,
             "asked": asked,
+            "stages": stages_of(run),
         }
+
+    def stages_of(run) -> list[dict] | None:
+        """A three-stage run (three_stage.py), stage by stage, as the person follows it: each
+        source gathered and how much came in, what the planner and checker said, and each
+        action with how it ended. None for any other run."""
+        planned = {s.get("id"): s for s in (run.plan or {}).get("steps", [])}
+        if not any(s.get("automation") == "pipeline.think" for s in planned.values()):
+            return None
+        shown = []
+        for step in run.steps or []:
+            plan_step = planned.get(step.get("id"), {})
+            stage = (
+                "gather"
+                if plan_step.get("kind") == "read"
+                else "think"
+                if plan_step.get("automation") == "pipeline.think"
+                else "do"
+            )
+            count = None
+            if stage == "gather" and step.get("output"):
+                try:
+                    count = len(json.loads(step["output"]).get("items") or [])
+                except (ValueError, AttributeError, TypeError):
+                    count = None
+            thoughts = step.get("thinking") or []
+            actions: dict[str, dict] = {}
+            for t in thoughts:
+                if isinstance(t, dict) and t.get("tool") == "action" and t.get("aid"):
+                    actions[t["aid"]] = {
+                        "op": t.get("op"),
+                        "text": t.get("text"),
+                        "outcome": t.get("outcome"),
+                    }
+            shown.append(
+                {
+                    "stage": stage,
+                    "title": plan_step.get("title") or step.get("id"),
+                    "source": plan_step.get("source"),
+                    "status": step.get("status") or "waiting",
+                    "count": count,
+                    "lines": [
+                        str(t.get("text"))[:160]
+                        for t in thoughts
+                        if isinstance(t, dict) and t.get("tool") != "action" and t.get("text")
+                    ][-6:],
+                    "conversation": list(step.get("conversation") or [])[-6:],
+                    "actions": list(actions.values())[-10:],
+                }
+            )
+        return shown
 
     @router.get("/crew-drafts", response_model=list[CrewView])
     def list_crew_drafts(session: Session = Depends(get_session)):
@@ -795,7 +920,7 @@ def build_api(  # type: ignore[no-untyped-def]
                 p for p in crew.permissions if not p.startswith(("github:", "feeds:"))
             ] + connector_capabilities
         if crew.status == "draft":
-            raise HTTPException(409, "Finish this draft in Chat and select Verify & add.")
+            raise HTTPException(409, "Finish this draft in Chat and press Turn it on.")
         google_resources = changes.pop("google_resources", None)
         google_capabilities = changes.pop("google_capabilities", None)
         if google_resources is not None or google_capabilities is not None:
@@ -876,6 +1001,10 @@ def build_api(  # type: ignore[no-untyped-def]
             }
             crew.checkpoint = None
             crew.event_cursor = session.scalar(select(func.max(ResourceEvent.id))) or 0
+            # It watches for mail from now: none already in the inbox counts as arriving.
+            crew.configuration_plan = {
+                k: v for k, v in (crew.configuration_plan or {}).items() if k != "watching_since"
+            }
         if changes.get("status") == "paused":
             stop_crew(session, crew)
             crew_runtime.cancel(crew.id)
@@ -954,10 +1083,18 @@ def build_api(  # type: ignore[no-untyped-def]
                 session.delete(worker)
         for policy in session.scalars(
             select(WorkspaceSetting).where(
-                WorkspaceSetting.key.startswith("action:" + crew_id + ":")
+                or_(
+                    WorkspaceSetting.key.startswith("action:" + crew_id + ":"),
+                    WorkspaceSetting.key.startswith("crew-update:")
+                    & (WorkspaceSetting.value["crew_id"].as_string() == crew_id),
+                )
             )
         ).all():
             session.delete(policy)
+        # Its chats are not deleted with it: they are unlocked (conversations.crews_of_chat no
+        # longer finds it), so the person may delete them, and the 24-hour rule applies again.
+        # Deleting them here also erased the record of turns already handled, so a retried
+        # request could bring a discarded draft back.
         session.delete(crew)
         session.commit()
         return Response(status_code=204)
@@ -995,7 +1132,7 @@ def build_api(  # type: ignore[no-untyped-def]
             except GoogleConnectionError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
         route = get_route_or_404(crew.route_id or "", session)
-        if route.provider != "ollama" and not credentials.get(route.credential_id or ""):
+        if route.provider not in KEYLESS and not credentials.get(route.credential_id or ""):
             raise HTTPException(
                 status_code=409, detail="Add a key to this Crew's model route first"
             )
@@ -1003,6 +1140,9 @@ def build_api(  # type: ignore[no-untyped-def]
             crew.configuration_plan = {**crew.configuration_plan, "user_paused": False}
         crew.is_running = True
         crew.status = "active"
+        from mavo.crew_workers import start_watching
+
+        start_watching(crew)  # mail already in the inbox never counts as new
         crew.runtime_generation += 1
         crew.runtime_state = "waiting"
         crew.last_runtime_error = None
@@ -1063,6 +1203,30 @@ def build_api(  # type: ignore[no-untyped-def]
         session.commit()
         session.refresh(crew)
         return crew
+
+    async def control_crew(crew_id: str, operation: str) -> None:
+        """Telegram uses the desktop controls and checks, not its own executor."""
+        with crew_runtime.factory() as session:
+            crew = get_crew_or_404(crew_id, session)
+            if crew.hidden or crew.status == "draft":
+                raise HTTPException(409, "Finish this agent's setup in Mavo first.")
+            if operation == "stop":
+                stop_worker(crew_id, session)
+            elif operation == "run":
+                if not crew.is_running:
+                    await start_worker(crew_id, session)
+                check_worker(crew_id, session)
+            else:
+                raise HTTPException(400, "Unknown agent control")
+
+    crew_runtime.control_crew = control_crew
+
+    def delete_from_phone(crew_id: str) -> None:
+        """Telegram's /delete, after its confirm button: the app's own delete."""
+        with crew_runtime.factory() as session:
+            delete_crew(crew_id, session)
+
+    crew_runtime.delete_crew = delete_from_phone
 
     @router.post("/crew/{crew_id}/hotkey", response_model=CrewView)
     def set_hotkey(crew_id: str, payload: dict, session: Session = Depends(get_session)):
@@ -1234,6 +1398,14 @@ def build_api(  # type: ignore[no-untyped-def]
         views = []
         for event in events:
             view = ReminderView.model_validate(event)
+            owner = session.get(CrewInstance, event.crew_id) if event.crew_id else None
+            view.from_mavo = owner is not None and bool(owner.hidden)
+            # An update, or a question about the run's changes ("Confirm these additions?"):
+            # the changes themselves, waiting for an OK, are shown on it to approve or deny.
+            if event.kind in {"crew_update", "question"} and event.task_run_id:
+                from mavo.tasks import waiting_of
+
+                view.waiting = waiting_of(session, session.get(TaskRun, event.task_run_id))
             if event.kind == "question":
                 crew = session.get(CrewInstance, event.crew_id)
                 asks = ((crew.observation or {}).get("desk_asks") or {}) if crew else {}
@@ -1245,14 +1417,35 @@ def build_api(  # type: ignore[no-untyped-def]
     def due_reminders(session: Session = Depends(get_session)) -> list[ReminderView]:
         return with_choices(session, create_due_reminders(session))
 
+    @router.get("/reminders/watch")
+    async def watch_reminders(
+        request: Request, response: Response, cursor: str = Query("", max_length=64)
+    ):
+        from mavo.reminder_watch import snapshot, wait_for_change
+
+        response.headers["Cache-Control"] = "no-store"
+
+        def read():
+            if not crew_runtime.actions.session_guard():
+                raise HTTPException(401, "Sign in again before reading alerts.")
+            with crew_runtime.factory() as session:
+                return snapshot(with_choices(session, create_due_reminders(session)))
+
+        return await wait_for_change(read, cursor, request.is_disconnected)
+
     @router.get("/reminders", response_model=list[ReminderView])
     def reminder_history(session: Session = Depends(get_session)) -> list[ReminderView]:
-        return with_choices(
-            session,
-            session.scalars(
-                select(ReminderEvent).order_by(ReminderEvent.created_at.desc()).limit(100)
-            ).all(),
-        )
+        from mavo.reminders import from_removed_agent
+
+        # An agent the person deleted takes its updates with it, from every list.
+        kept = [
+            e
+            for e in session.scalars(
+                select(ReminderEvent).order_by(ReminderEvent.created_at.desc()).limit(160)
+            ).all()
+            if not from_removed_agent(session, e)
+        ]
+        return with_choices(session, kept[:100])
 
     @router.post("/reminders/{reminder_id}/answer", status_code=204)
     def answer_reminder(

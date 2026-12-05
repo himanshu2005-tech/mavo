@@ -54,9 +54,24 @@ def quoted_in(quote: str, text: str) -> bool:
     for piece in pieces:
         found = page.find(piece, at)
         if found < 0:
-            return False
+            return words_in(quote, text)
         at = found + len(piece)
     return True
+
+
+WORD = re.compile(r"\w+")
+
+
+def words_in(quote: str, text: str) -> bool:
+    """The same words, in the same order, with nothing added or skipped: only the punctuation
+    between them may differ. A table row copied without its cell bars and dashes ("ZFunds Ltd
+    Hiring for 2027 POB 8L Full Time 30 Nov 2026" for "ZFunds Ltd.! ... | 8L Full Time | — |
+    30 Nov 2026") was rejected, and three real openings with it."""
+    want = WORD.findall(plain_text(quote))
+    if len(want) < 4:
+        return False
+    page = " " + " ".join(WORD.findall(plain_text(text))) + " "
+    return " " + " ".join(want) + " " in page
 
 
 def plain_url(url: str) -> str:
@@ -282,6 +297,15 @@ def verify_sources(session, worker_id, since, evidence, *, require_listings=Fals
                 for r in saved.get("receipts", [])
                 if r["response"].get("status") == "ok"
             )
+    # Detail pages it opened, by their first heading (the job's own title). A list row quoted
+    # from the jobs table is tied to the page it opened for that row, so the report links the
+    # listing itself: a scout's own links reused one listing's address for four others.
+    details = {}
+    for r in reads:
+        result = r.result if isinstance(r.result, dict) else {}
+        heading = re.search(r"^HEADINGS: ([^|\n]+)", str(result.get("view") or ""), re.M)
+        if heading and str(result.get("url") or "").startswith("http"):
+            details.setdefault(plain_text(heading.group(1).strip()), str(result["url"]))
     confirmed = []
     source_item_ids = []
     source_urls = []
@@ -293,7 +317,11 @@ def verify_sources(session, worker_id, since, evidence, *, require_listings=Fals
             rejected += 1
             continue
         if require_listings and claim.kind == "source":
-            rejected += 1
+            # Not a listing, so it is never reported as one. A note that is on a page it read
+            # ("134 Jobs Listed") is set aside, not counted against the report: counted, it cut
+            # a scout's verified openings down to a bare list of quotes.
+            if not any(quoted_in(claim.quote, text) for text, _, _ in sources):
+                rejected += 1
             continue
         if (
             require_listings
@@ -313,6 +341,20 @@ def verify_sources(session, worker_id, since, evidence, *, require_listings=Fals
             continue
         matched_items = list(feed_matches(dict(authorized_snapshots), claim))
         claimed_url = plain_url(claim.url)
+        if (
+            claim.kind == "listing"
+            and claim.listing_id
+            and not matched_items
+            and not any(
+                claim.listing_id in text
+                for text, urls, _ in sources
+                if claimed_url in {plain_url(u) for u in urls} and quoted_in(claim.quote, text)
+            )
+        ):
+            # An id that is not on the page holding its row is the agent's own label: a
+            # scout tagged a real C-DOT row with another job's number and the row was dropped.
+            # The row is still checked word for word; only the made-up id goes.
+            claim.listing_id = None
         if matched_items or any(
             quoted_in(claim.quote, text)
             and claimed_url in {plain_url(u) for u in urls}
@@ -320,10 +362,28 @@ def verify_sources(session, worker_id, since, evidence, *, require_listings=Fals
             and (not claim.listing_id or claim.listing_id in text)
             for text, urls, ref in sources
         ):
+            if (
+                claim.kind == "listing"
+                and not matched_items
+                and plain_text(claim.title) not in plain_text(claim.quote)
+            ):
+                # The row is on the page; only the agent's label for it is not ("Jobs - Open For
+                # Applications rows" for each of five rows). The row names itself.
+                claim.title = claim.quote.split(" | ", 1)[0].strip()[:300]
             if claim.kind != "listing" or (
                 claim.title and plain_text(claim.title) in plain_text(claim.quote)
             ):
                 value = claim.model_dump()
+                if claim.kind == "listing":
+                    own = {
+                        url: heading
+                        for heading, url in details.items()
+                        if len(heading) >= 12
+                        and heading in plain_text(claim.quote)
+                        and plain_url(url) != claimed_url
+                    }
+                    if len(own) == 1:
+                        value["listing_url"], value["listing_heading"] = next(iter(own.items()))
                 identity = (
                     claim.url
                     + (
@@ -386,3 +446,56 @@ def verify_sources(session, worker_id, since, evidence, *, require_listings=Fals
         if unavailable_sources and not authorized_snapshots and not sources
         else "No source evidence matched an authorized source read in this assignment.",
     }
+
+
+LINK = re.compile(r"https?://[^\s<>\"'{}\\]+")
+HREF = re.compile(r"\\href\{\}\{([^}]*)\}")
+
+
+def honest_links(session, worker_id, since, text: str, evidence: list[dict]) -> str:
+    """The agent's own write-up with only links it actually saw. A placement scout wrote five
+    correct openings but made four of their links by reusing one listing's address with another
+    job number. A link on a site it browsed, to a page it never had, becomes the real page of the
+    listing named on the same line (from the verified evidence), or is dropped when none is."""
+    rows = session.scalars(
+        select(ActionRequest).where(
+            ActionRequest.crew_id == worker_id,
+            ActionRequest.created_at >= since,
+            ActionRequest.operation.like("browser.%"),
+            ActionRequest.status == "completed",
+        )
+    ).all()
+    seen = set()
+    for row in rows:
+        result = row.result if isinstance(row.result, dict) else {}
+        _, urls, _ = seen_record(result)
+        if isinstance(result.get("url"), str):
+            urls = {*urls, result["url"]}
+        seen |= {plain_url(u) for u in urls}
+    hosts = {u.split("/", 1)[0] for u in seen}
+    # A listing is named on a line by its detail page's heading (the job's own title).
+    listings = [
+        (e["listing_heading"], e["listing_url"])
+        for e in evidence
+        if e.get("listing_url") and len(e.get("listing_heading") or "") >= 12
+    ]
+
+    def fix(line: str) -> str:
+        words = plain_text(re.sub(r"\\([&%_#$])", r"\1", line))  # "\&" in the report is "&"
+        named = {real for heading, real in listings if heading in words}
+
+        def swap(match):
+            url = match.group(0).rstrip(".,;)]")
+            plain = plain_url(url)
+            if plain.split("/", 1)[0] not in hosts:
+                return match.group(0)  # another site: not this check's to judge
+            if len(named) == 1:
+                # The line names one listing: its link is that listing's own page, even when
+                # the agent wrote another listing's real address there.
+                real = next(iter(named))
+                return match.group(0) if plain == plain_url(real) else real
+            return match.group(0) if plain in seen else ""
+
+        return HREF.sub(r"\1", LINK.sub(swap, line))
+
+    return "\n".join(fix(line) for line in (text or "").splitlines())

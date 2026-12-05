@@ -8,7 +8,11 @@ const crew = (over: Partial<CrewInstance>) => ({ id: "c", name: "Meals", templat
 
 describe("Crew cards", () => {
   it("says in one line when a Crew acts", () => {
-    expect(triggerLine(crew({ daily_triggers: [{ time: "09:00", message: "", weekdays: [0], enabled: true }, { time: "19:45", message: "", weekdays: [0], enabled: true }] }))).toBe("Daily at 9:00 am, 7:45 pm");
+    // Mondays only: says Mondays, not "Daily".
+    expect(triggerLine(crew({ daily_triggers: [{ time: "09:00", message: "", weekdays: [0], enabled: true }, { time: "19:45", message: "", weekdays: [0], enabled: true }] }))).toMatch(/^Mon\w* at 9:00 am, 7:45 pm$/);
+    expect(triggerLine(crew({ daily_triggers: [{ time: "09:00", message: "", weekdays: [0, 1, 2, 3, 4, 5, 6], enabled: true }, { time: "19:45", message: "", weekdays: [0, 1, 2, 3, 4, 5, 6], enabled: true }] }))).toBe("Daily at 9:00 am, 7:45 pm");
+    // One day only: its date.
+    expect(triggerLine(crew({ daily_triggers: [{ time: "09:00", message: "", weekdays: [6], enabled: true, on_date: "2026-12-20" }] }))).toMatch(/^On 20 Dec at 9:00 am$|^On Dec 20 at 9:00 am$/);
     expect(triggerLine(crew({ trigger_type: "interval", review_interval_minutes: 30 }))).toBe("Every 30 min");
     expect(triggerLine(crew({ trigger_type: "interval", review_interval_minutes: 120 }))).toBe("Every 2 hours");
     expect(triggerLine(crew({ trigger_type: "gmail_message" }))).toBe("When mail arrives");

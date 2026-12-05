@@ -7,6 +7,9 @@
 @import "./desktop.css";
 @import "./onboarding.css";
 @import "./calm.css";  /* last: minimal and quiet everywhere */
+@import "./agent-activity.css";
+@import "./tool-catalog.css";
+@import "./privacy.css";
 @config "../tailwind.config.js";
 
 /* ───────────────────────────── Tokens ─────────────────────────────
@@ -545,11 +548,22 @@ input[type=radio] { border-radius: 50%; }
 .library-kinds button:hover { color: var(--text); }
 .library-kinds button[aria-selected=true] { color: var(--text); background: linear-gradient(90deg, var(--c-blue), var(--c-violet)) bottom / 100% 1.5px no-repeat; }
 .library-list { list-style: none; margin: 0; padding: 0; }
-.library-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgb(var(--ink-rgb) / .06); }
+.library-list > li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; content-visibility: auto; contain-intrinsic-size: auto 100px; }
 .library-list p { font-size: 14px; font-weight: 500; color: var(--text); }
 .library-list span { display: block; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-list small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--faint); }
 .library-empty { padding: 16px 0; font-size: 13px; color: var(--faint); }
+.library-list .library-bot { width: 48px; height: 48px; margin-top: 1px; }
+.library-list .library-blueprint { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.library-blueprint summary { display: inline-flex; cursor: pointer; padding: 4px 0; color: var(--muted); }
+.library-blueprint summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.library-blueprint ol { padding-left: 20px; margin: 10px 0; }
+.library-blueprint li { display: list-item; padding: 3px 0; line-height: 1.6; }
+.library-list .library-blueprint p { font-size: 12px; line-height: 1.65; font-weight: 400; margin: 10px 0; max-width: 76ch; color: var(--muted); }
+.library-blueprint strong { display: block; margin-bottom: 3px; font-weight: 550; color: var(--text); }
+.library-list .library-blueprint .library-access-note { color: var(--faint); }
+:root[data-motion=on] .library-blueprint[open] > :not(summary) { animation: mavo-panel-in .25s ease-out both; }
+@media (max-width: 640px) { .library-list > li { gap: 8px; padding: 14px 10px; } .library-list .library-bot { width: 38px; height: 38px; } .library-list small { line-height: 1.7; } }
 
 /* ── Knowledge: facts and files, a line each. ── */
 .knowledge-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -558,6 +572,9 @@ input[type=radio] { border-radius: 50%; }
 .knowledge-add, .knowledge-edit { display: flex; gap: 8px; align-items: center; }
 .knowledge-edit { flex: 1; }
 .knowledge-note { margin: 6px 0 8px; font-size: 12px; color: var(--faint); }
+.knowledge-mail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.knowledge-mail label { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+.knowledge-mail small { flex-basis: 100%; font-size: 12px; color: var(--faint); }
 .knowledge ul { list-style: none; margin: 0; padding: 0; }
 .knowledge li { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 0; border-bottom: 1px solid rgb(var(--ink-rgb) / .06); }
 .knowledge li > p { flex: 1; min-width: 0; font-size: 13.5px; color: var(--text); overflow-wrap: anywhere; }
@@ -568,7 +585,7 @@ input[type=radio] { border-radius: 50%; }
 .attach-chips span { display: inline-flex; align-items: center; gap: 4px; max-width: 220px; padding: 2px 4px 2px 8px; border-radius: 4px; font-size: 12px; color: var(--muted); background: var(--fill); }
 .attach-chips span b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The reply while Mavo is still writing it: a thin caret after the last word. */
-.message-assistant.streaming::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--c-violet); animation: thinking 1s ease-in-out infinite; }
+.message-assistant.streaming::after { content: none; }
 /* An agent's recipe: its steps each run, as tags. */
 .recipe-line { font-size: 13px; color: var(--text); line-height: 1.6; }
 .recipe-note { font-size: 12px; color: var(--faint); }
@@ -581,4 +598,3 @@ input[type=radio] { border-radius: 50%; }
 .understood-text { margin: 0; color: var(--text); line-height: 1.5; white-space: pre-line; }
 .understood-text.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .understood-tools { margin: 2px 0 0; display: flex; gap: 12px; }
-.link-quiet { padding: 0; border: 0; background: none; font-size: 12px; color: var(--accent); cursor: pointer; }

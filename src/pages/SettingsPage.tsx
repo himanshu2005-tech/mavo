@@ -1,14 +1,25 @@
-import { LoaderCircle, Palette, Plus, Power, Trash2 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { LoaderCircle, Palette, Power, RotateCcw, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PageHeader } from "../components/PageHeader";
 import { IconTile } from "../components/Studio";
 import { CoreServiceCard } from "../components/CoreServiceCard";
-import { FirebaseLoginCard } from "../components/FirebaseLoginCard";
 import { DesktopAlertTest } from "../components/DesktopAlertTest";
+import { PrivacyPolicyCard } from "../components/PrivacyPolicy";
+import { MotionSettings } from "../components/MotionSettings";
+import { ModelInput } from "../components/ModelInput";
 import { api } from "../lib/api";
-import { chooseTheme, storedTheme, type ThemeChoice } from "../lib/theme";
-import { useAppStore } from "../store/app";
+import type { ThemeChoice } from "../lib/theme";
+import { useTheme } from "../components/ThemeProvider";
+import { clearWorkspace, useAppStore } from "../store/app";
+import { keyQuip, type KeyState } from "../lib/keyQuip";
+import { MemoryEffort } from "../components/MemoryEffort";
+import { VoiceChoice } from "../components/VoiceChoice";
+import { WorkplaceChoice } from "../components/WorkplaceChoice";
+import { ModelRoles } from "../components/ModelRoles";
+import { ActionAsks } from "../components/ActionAsks";
+import { TelegramCard } from "../components/TelegramCard";
 import type { ModelRoute, ModelRouteInput, ProviderId } from "../types";
+import { KEYLESS } from "../types";
 
 const providerNames: Record<ProviderId, string> = { ollama: "Ollama", openai: "OpenAI", anthropic: "Anthropic Claude", openrouter: "OpenRouter", airouter: "AIRouter" };
 
@@ -32,24 +43,14 @@ function MavoSummary(){
   </section>;
 }
 
-/** Which model Mavo itself plans with when you chat. */
-function PlanningConnection(){
-  const routes=useAppStore(s=>s.routes);
-  const [selected,setSelected]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
-  useEffect(()=>{let live=true;void api.planningRoute().then(r=>{if(live)setSelected(r.route_id);}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[]);
-  async function save(value:string){setBusy(true);setError(null);try{setSelected((await api.setPlanningRoute(value||null)).route_id);}catch(e){setError(String(e));}finally{setBusy(false);}}
-  return <div className="model-planning"><label htmlFor="planning-connection">Chat uses</label>
-    <select id="planning-connection" className="field !w-auto" value={selected??''} disabled={busy} onChange={e=>void save(e.target.value)}><option value="">Mavo Core</option>{routes.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>{error&&<p className="notice error-notice" role="alert">{error}</p>}
-  </div>;
-}
-
+/** How Mavo looks: light or dark, or following Windows. */
 function Appearance() {
-  const [choice, setChoice] = useState<ThemeChoice>(storedTheme);
+  const { theme, setTheme } = useTheme();
   return <div className="list-card">
     <div className="list-row">
       <IconTile icon={Palette} hue={322} />
       <div className="min-w-0 flex-1"><p className="text-[14px] text-zinc-50">Appearance</p><p className="text-[12px] text-zinc-500">Light, dark, or follow Windows.</p></div>
-      <div className="segmented" role="group" aria-label="Appearance">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={choice === t.id} onClick={() => { setChoice(t.id); chooseTheme(t.id); }}>{t.label}</button>)}</div>
+      <div className="segmented" role="group" aria-label="Appearance">{THEMES.map(t => <button key={t.id} type="button" aria-pressed={theme === t.id} onClick={() => setTheme(t.id)}>{t.label}</button>)}</div>
     </div>
   </div>;
 }
@@ -114,18 +115,59 @@ export function DeleteAllAgents() {
   </div>{error && <p role="alert" className="notice error-notice m-3">{error}</p>}</div>;
 }
 
+/** Start over: every agent stopped, every connection and action permission revoked, everything
+ *  deleted (agents, chats, memory, files, model keys, the memory models Mavo downloaded, voice
+ *  settings), then setup from its first step. Typed to confirm. */
+export function StartOver() {
+  const [asking, setAsking] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [left] = useState<string[] | null>(null);  // said in setup now (it reloads)
+  async function go() {
+    setBusy(true); setError(null);
+    try {
+      const done = await api.startOver(typed);
+      clearWorkspace();
+      try { localStorage.removeItem("mavo-room"); } catch { /* fine */ }
+      // Straight back to setup's first step; anything to finish outside Mavo is said there.
+      try { sessionStorage.setItem("mavo-start-over-left", JSON.stringify(done.left)); } catch { /* fine */ }
+      window.location.reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not start over."); }
+    finally { setBusy(false); }
+  }
+  return <div className="list-card"><div className="list-row">
+    <IconTile icon={RotateCcw} hue={350} />
+    <div className="min-w-0 flex-1"><p className="text-[14px] text-zinc-50">Start over</p>
+      <p className="text-[12px] text-zinc-500">{left ? "Done. One more step, outside Mavo:" : asking ? "Stops every agent, revokes Google, GitHub, Mavo News, Telegram and website access and every action permission, and deletes every agent, chat, fact, file, model and key, including downloaded memory models and voice settings. You go through setup again. This can't be undone." : "Revoke every action and connection, delete every model and everything else, and set Mavo up again."}</p>
+      {left && <ul className="mt-1 text-[12px] text-zinc-400">{left.map(line => <li key={line}>{line}</li>)}</ul>}</div>
+    {left ? <button type="button" className="btn-primary" onClick={() => window.location.reload()}>Set up again</button>
+      : asking ? <div className="flex flex-wrap items-center gap-2">
+        <input className="form-control !mt-0 !w-36" value={typed} onChange={e => setTyped(e.target.value)} placeholder='Type "start over"' aria-label='Type "start over" to confirm' autoFocus />
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); setTyped(""); }}>Cancel</button>
+        <button type="button" className="btn-primary btn-danger" disabled={busy || typed.trim().toLowerCase() !== "start over"} onClick={() => void go()}>{busy ? <><LoaderCircle size={13} className="animate-spin" />Removing…</> : "Start over"}</button>
+      </div> : <button type="button" className="btn-secondary" onClick={() => setAsking(true)}>Start over…</button>}
+  </div>{error && <p role="alert" className="notice error-notice m-3">{error}</p>}</div>;
+}
+
 export function SettingsPage() {
   return <>
     <PageHeader eyebrow="Settings" title="Settings" description="Models, look and startup." />
     <div className="page-content space-y-5">
       <Models />
+      <div className="list-card p-4"><MemoryEffort /></div>
+      <div className="list-card p-4"><VoiceChoice full /></div>
+      <div className="list-card p-4"><p className="memory-effort-title">Workplace</p><WorkplaceChoice save /></div>
       <Appearance />
+      <MotionSettings />
       <StartWithWindows />
       <DesktopAlertTest />
-      <FirebaseLoginCard />
-      <CoreServiceCard />
-      <MavoSummary/>
+      {/* Sign-in to Mavo Core, the Core service card and the Mavo summary are kept in the code
+          for later, not shown: chat runs on the person's own model. */}
+      <TelegramCard />
+      <PrivacyPolicyCard />
       <DeleteAllAgents />
+      <StartOver />
     </div>
   </>;
 }
@@ -155,9 +197,14 @@ function Models() {
   }
 
   return <section className="models" aria-label="Models">
-    <div className="models-head"><h2>Models</h2>{form === null && <button className="btn-quiet" onClick={() => setForm("new")}><Plus size={14} />Add</button>}</div>
-    {form !== null && <RouteForm key={form === "new" ? "new" : form.id} existing={form === "new" ? null : form} onClose={() => setForm(null)} />}
-    {!routes.length && form === null && <p className="models-empty">No models yet. Add one so your agents can think.</p>}
+    <div className="models-head"><h2>Models</h2></div>
+    {/* The two jobs, each with its own picker and Add: all most people ever need here. */}
+    <ModelRoles routes={routes} />
+    <ActionAsks />
+    {/* Every saved connection, to test, fix a key or remove: folded away until wanted. */}
+    {routes.length > 0 && <details className="models-manage">
+    <summary>Manage models <span>{routes.length}</span></summary>
+    {form !== null && form !== "new" && <RouteForm key={form.id} existing={form} onClose={() => setForm(null)} />}
     <ul>{routes.map((route) => <li key={route.id} className="model-row">
       <i data-ok={route.has_credential} aria-hidden="true" />
       <div className="min-w-0 flex-1">
@@ -169,20 +216,49 @@ function Models() {
       <button className="btn-quiet" aria-label={`Edit ${route.name}`} onClick={() => setForm(route)}>Edit</button>
       <button className="btn-quiet !px-2" aria-label={`Delete ${route.name}`} disabled={busyId === route.id} onClick={() => void remove(route)}><Trash2 size={13} /></button>
     </li>)}</ul>
-    {routes.length > 0 && <PlanningConnection />}
+    </details>}
     {error && <p role="alert" className="notice error-notice">{error}</p>}
-    <p className="models-note">Keys are encrypted by Windows and stay on this computer.</p>
+    <p className="models-note">Your keys stay on this computer, locked by Windows.</p>
   </section>;
 }
 
-export function RouteForm({ existing, onClose }: { existing: ModelRoute | null; onClose: () => void }) {
+/** What a key is, said where it is asked for: what it unlocks, where to get it, where Mavo keeps
+ *  it, and who pays. Keys are kept encrypted for this Windows account (backend credentials.py). */
+const KEY_SOURCE: Record<ProviderId, string> = {
+  ollama: "",
+  openai: "your OpenAI account, under API keys",
+  anthropic: "the Anthropic Console, under API keys",
+  openrouter: "your OpenRouter account, under Keys",
+  airouter: "your AIRouter account",
+};
+export function keyHelp(provider: ProviderId): string {
+  if (provider === "ollama") return "Ollama runs the model on this PC, so you need no key and nothing leaves your computer. Install Ollama and download the model first.";
+  const name = providerNames[provider];
+  return `A key is like a password from ${name} that lets Mavo use its AI. Get one from ${KEY_SOURCE[provider]}. Mavo keeps it locked on this PC and only sends it to ${name}. ${name} bills you for what you use.`;
+}
+
+export function RouteForm({ existing, onClose, onSaved, hint }: { existing: ModelRoute | null; onClose: () => void; onSaved?: (route: ModelRoute) => void; hint?: string }) {
   const status = useAppStore((state) => state.status);
-  const [form, setForm] = useState<ModelRouteInput>({ name: existing?.name ?? "", provider: existing?.provider ?? "openai", model: existing?.model ?? "", api_key: "" });
+  const saved = useAppStore((state) => state.routes);
+  // A new model starts at the provider already used (most people have one), whose key is kept.
+  const usual = saved.slice().reverse().find(r => r.has_credential)?.provider;
+  const [form, setForm] = useState<ModelRouteInput>({ name: existing?.name ?? "", provider: existing?.provider ?? usual ?? "openai", model: existing?.model ?? "", api_key: "", step_model: existing?.step_model ?? "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const provider = status?.providers.find((item) => item.id === form.provider);
-  const needsKey = form.provider !== "ollama";
-  const keyRequired = needsKey && (!existing || existing.provider !== form.provider);
+  const needsKey = !KEYLESS.includes(form.provider);
+  // A provider whose key is already saved needs none: it is used again.
+  const keySaved = !existing && saved.some(r => r.provider === form.provider && r.has_credential);
+  const keyRequired = needsKey && !keySaved && (!existing || existing.provider !== form.provider);
+  // A little personality where people trip over a key (lib/keyQuip).
+  const keyState = useRef<KeyState>({ typed: 0, pasted: false });
+  const [keyQuipText, setKeyQuip] = useState<string | null>(null);
+  function keyChanged(value: string, how: string) {
+    const next = keyQuip(value, how, keyState.current);
+    keyState.current = next.state;
+    setForm(f => ({ ...f, api_key: next.clean }));
+    setKeyQuip(next.quip);
+  }
 
   function changeProvider(value: ProviderId) {
     const next = status?.providers.find((item) => item.id === value);
@@ -194,8 +270,11 @@ export function RouteForm({ existing, onClose }: { existing: ModelRoute | null; 
     try {
       const payload = { ...form, name: form.name.trim() || form.model.trim() };
       if (!payload.api_key) delete payload.api_key;
+      // Only an existing cloud connection, on the same provider, has a model for simple steps.
+      if (!existing || !needsKey || existing.provider !== form.provider) delete payload.step_model;
       const route = existing ? await api.updateRoute(existing.id, payload) : await api.createRoute(payload);
       useAppStore.getState().upsertRoute(route);
+      onSaved?.(route);
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not save it.");
@@ -203,10 +282,14 @@ export function RouteForm({ existing, onClose }: { existing: ModelRoute | null; 
   }
 
   return <form onSubmit={submit} className="model-form">
-    <label>Provider<select aria-label="Provider" value={form.provider} onChange={(event) => changeProvider(event.target.value as ProviderId)} className="form-control">{Object.entries(providerNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-    <label>Model<input autoFocus value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} list="route-models" placeholder="e.g. gpt-5-mini" className="form-control" required /><datalist id="route-models">{provider?.models.map((model) => <option key={model.name} value={model.name} />)}</datalist></label>
-    {needsKey && <label>API key<input type="password" autoComplete="off" value={form.api_key} onChange={(event) => setForm({ ...form, api_key: event.target.value })} placeholder={keyRequired ? `Your ${providerNames[form.provider]} key` : "Leave blank to keep the saved key"} className="form-control" required={keyRequired} minLength={8} /></label>}
-    <label>Name (optional)<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder={form.model || "e.g. Fast"} className="form-control" /></label>
+    <label>AI service<select aria-label="AI service" value={form.provider} onChange={(event) => changeProvider(event.target.value as ProviderId)} className="form-control">{Object.entries(providerNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+    <label>Model<ModelInput autoFocus value={form.model} onValueChange={model => setForm({ ...form, model })} options={provider?.models.map(model=>model.name)??[]} placeholder={hint ?? "e.g. gpt-5-mini"} className="form-control" required /></label>
+    {needsKey && <label>Key<input type="password" autoComplete="off" value={form.api_key} onChange={(event) => keyChanged(event.target.value, (event.nativeEvent as InputEvent).inputType ?? "")} onPaste={() => { keyState.current = { ...keyState.current, pasted: true }; }} placeholder={keySaved ? `Uses your saved ${providerNames[form.provider]} key` : keyRequired ? `Your ${providerNames[form.provider]} key` : "Leave blank to keep the saved key"} className="form-control" required={keyRequired} minLength={8} />
+      {keyQuipText && <span className="key-quip" role="status">{keyQuipText}</span>}
+      <span className="key-help">{keyHelp(form.provider)}</span></label>}
+    {!needsKey && <p className="key-help">{keyHelp(form.provider)}</p>}
+    {existing && needsKey && existing.provider === form.provider && <label>Cheaper model for easy steps <span className="text-zinc-500">(optional)</span><ModelInput value={form.step_model ?? ""} onValueChange={step_model => setForm({ ...form, step_model })} options={provider?.models.map(model=>model.name)??[]} placeholder="Off: every step uses the model above" className="form-control" />
+      <span className="text-[11px] leading-5 text-zinc-500">Used for simple steps, like reading the next page. Planning, changes and the final report still use the model above.</span></label>}
     {error && <p role="alert" className="notice error-notice">{error}</p>}
     <div className="model-form-actions"><button type="button" onClick={onClose} className="btn-quiet">Cancel</button><button disabled={saving || !form.model.trim() || (keyRequired && !form.api_key)} className="btn-primary">{saving ? "Saving…" : existing ? "Save" : "Add model"}</button></div>
   </form>;

@@ -38,6 +38,7 @@ def arguments(operation, folder):
         "title": "Sample title",
         "number": 1,
         "body": "Sample body",
+        "message": "A synthetic reminder; nothing is delivered",
         "to": "recipient@example.com",
         "subject": "Sample subject",
         "message_id": "observed-mail",
@@ -47,6 +48,7 @@ def arguments(operation, folder):
         "item_id": "observed-item",
         "etag": '"v1"',
         "file": "Resume.pdf",
+        "attendees": ["guest@example.com"],
     }
     args = {key: common[key] for key in MODELS[operation].model_json_schema().get("required", [])}
     if operation.startswith("browser.") and operation.rsplit(".", 1)[1] in {

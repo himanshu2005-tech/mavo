@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, Field, field_validator
 
+from mavo.action_registry import ACTION_SPECS, LOCAL_SERVICES, get_action
 from mavo.resources.feed_catalog import FEEDS
 
 CAPABILITIES = {
@@ -17,8 +18,9 @@ CAPABILITIES = {
 }
 # operation -> provider, capability suffix, group, label, consequential
 ACTIONS = {
-    "github.create_issue": ("github", "issues:write", "GitHub", "Create issue", True),
-    "github.comment": ("github", "issues:write", "GitHub", "Comment on issue", True),
+    key: (s.provider, s.grant.split(":", 1)[1], s.group, s.label, s.consequential)
+    for key, s in ACTION_SPECS.items()
+    if s.adapter == "connector"
 }
 
 
@@ -33,25 +35,13 @@ def validate_capabilities(values):
 
 
 def provider_for(operation):
-    if operation in ACTIONS:
-        return ACTIONS[operation][0]
-    return (
-        "local"
-        if operation.split(".")[0]
-        in {"browser", "terminal", "windows", "project", "helper", "notes", "files"}
-        else "google"
-    )
+    if operation in ACTION_SPECS:
+        return ACTION_SPECS[operation].provider
+    return "local" if operation.split(".")[0] in LOCAL_SERVICES else "google"
 
 
 def action_grant(operation):
-    if operation in ACTIONS:
-        provider, capability, *_ = ACTIONS[operation]
-        return provider + ":" + capability
-    service, verb = operation.split(".")
-    if provider_for(operation) == "local":
-        return "action:" + operation
-    capability = "send" if verb == "send" else "modify" if service == "gmail" else "write"
-    return f"google:{service}:{capability}"
+    return get_action(operation).grant
 
 
 class ConnectorAccess(BaseModel):

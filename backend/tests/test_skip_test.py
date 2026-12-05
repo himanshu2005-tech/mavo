@@ -5,6 +5,8 @@ caught before they reached anyone."""
 import json
 from unittest.mock import AsyncMock
 
+import pytest
+
 from mavo.action_rules import ASK_FIRST, asks_first
 from mavo.database import ActionRequest, CrewInstance, utcnow
 from tests.test_planner import planning, turn  # noqa: F401
@@ -179,3 +181,20 @@ def test_a_test_and_try_it_first_never_share_the_browser_at_once(planning, monke
         with pytest.raises(HTTPException) as refused:
             asyncio.run(trial.run_trial(runtime, session, created["id"]))
     assert refused.value.status_code == 409 and "test is running" in refused.value.detail
+
+
+@pytest.mark.parametrize("said", [None, False, True])
+def test_turned_on_an_agent_that_acts_works_on_its_own_unless_asking_first_is_chosen(
+    planning, said
+):
+    """The setup card sends no choice: it acts on its own, never asking before its first
+    changes (the person asked never to be asked first). Only an explicit choice makes it ask."""
+    client, auth, runtime, _ = planning
+    created = proposal(planning, requested_actions=[{"operation": "notes.write"}])
+    rule = {"enabled": True, "mode": "unrestricted"}
+    body = {"skip_test": True, "actions": {"notes.write": rule}}
+    if said is not None:
+        body["ask_first"] = said
+    added = client.post(f"/api/v1/crew/{created['id']}/access", headers=auth, json=body).json()
+    assert added["status"] == "active", added["configuration_plan"].get("missing")
+    assert ("ask_first" in added["configuration_plan"]) is (said is True)

@@ -3,19 +3,47 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0a0b10" />
+    <meta name="theme-color" content="#0b0b0c" />
     <title>Mavo</title>
     <style>
-      html, body { margin: 0; background: #101010; color: #ededed; }
+      html, body { margin: 0; background: #0e0e10; color: #ededed; }
+      @media (prefers-color-scheme: light) { html:not(.overlay-root), html:not(.overlay-root) body { background: #f5f5f7; color: #111; } }
       .startup-screen { min-height: 100vh; display: grid; place-items: center; font: 14px system-ui, sans-serif; }
       .startup-card { max-width: 340px; padding: 32px; text-align: center; }
       .startup-card h1 { font-size: 24px; margin: 0 0 12px; }
+      /* Starting: only the mark and a loader. */
+      .startup-word { display: block; margin: 0 auto 22px; }
+      .startup-word text { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+      .startup-word .m { fill: #8e8e93; font-size: 27px; font-weight: 800; letter-spacing: -.5px; }
+      .startup-word .avo { fill: #f5f5f7; font-size: 19px; font-weight: 650; letter-spacing: -.2px; }
+      @media (prefers-color-scheme: light) { .startup-word .avo { fill: #1d1d1f; } .startup-spin { border-color: rgb(0 0 0 / .15); border-top-color: #555; } }
+      .startup-spin { display: block; width: 16px; height: 16px; margin: 0 auto; border-radius: 50%; border: 2px solid rgb(255 255 255 / .15); border-top-color: #aaa; animation: startup-spin .8s linear infinite; }
+      @keyframes startup-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .startup-spin { animation-duration: 2.4s; } }
+      .startup-screen[data-overlay=status] .startup-word, .startup-screen[data-overlay=status] .startup-spin { display: none; }
       .startup-card p { color: #aaa; line-height: 1.6; }
       .startup-card button { border: 1px solid #555; border-radius: 9px; background: #262626; color: #fff; padding: 9px 16px; font: inherit; cursor: pointer; }
+      .startup-orb { display: none; }
+      html.overlay-root, html.overlay-root body, html.overlay-root #root { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: transparent; }
+      .startup-screen[data-overlay=status] { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+      .startup-screen[data-overlay=status] .startup-card { display: grid; place-items: center; padding: 0; width: 100%; height: 100%; max-width: none; }
+      .startup-screen[data-overlay=status] .startup-card > :not(.startup-orb) { display: none; }
+      .startup-card .startup-orb { display: grid; place-items: center; width: 40px; height: 40px; box-sizing: border-box; padding: 0; border: 1px solid #38383a; border-radius: 9px; background: #19191b; color: #eee; font: 22px system-ui, sans-serif; }
+      .startup-card .startup-orb:not(button) { display: none; }
+      .startup-screen[data-overlay=status] .startup-orb { display: grid; }
+      /* Even before the small bootstrap module arrives, a 60px status window cannot
+         contain the main window's full-size loading card. */
+      @media (max-width: 120px), (max-height: 120px) {
+        html, body, #root { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: transparent; }
+        .startup-screen { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+        .startup-card { display: grid; place-items: center; padding: 0; width: 100%; height: 100%; max-width: none; }
+        .startup-card > :not(.startup-orb) { display: none; }
+        .startup-card .startup-orb:not(button) { display: grid; }
+      }
     </style>
   </head>
   <body>
-    <div id="root"><div class="startup-screen" id="mavo-startup"><div class="startup-card"><h1>Mavo</h1><p role="status">Starting Mavo…</p></div></div></div>
+    <div id="root"><div class="startup-screen" id="mavo-startup"><div class="startup-card"><span class="startup-orb" role="status" aria-label="Starting Mavo">M</span><svg class="startup-word" width="84" height="33" viewBox="0 0 66 26" role="img" aria-label="Mavo"><text x="0" y="22.5"><tspan class="m">M</tspan><tspan class="avo" dx="0.5">avo</tspan></text></svg><span class="startup-spin" role="status" aria-label="Starting Mavo"></span></div></div></div>
     <script type="module" src="/src/bootstrap.ts"></script>
   </body>
 </html>

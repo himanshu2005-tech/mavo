@@ -8,6 +8,7 @@ import {ActionAccessEditor,type ActionRule} from './ActionAccessEditor';
 import {TaskRunCard} from './TaskRunCard';
 import {Report} from './Report';
 import type {TaskRun} from '../types';
+import '../agent-instructions.css';
 
 export function useConversationActivity(conversationId?:string, enabled = true) {
   const [rows,setRows]=useState<Activity[]>([]),[error,setError]=useState<string|null>(null);
@@ -39,7 +40,7 @@ export function configurationValue(value:unknown):string {
 }
 export function ConfigurationDiff({edit}:{edit:ConfigEdit}) {
   return <div className="configuration-diff" aria-label="Configuration changes">
-    {edit.diff.map(d=><p key={d.field}><span>{d.label}</span><span>{configurationValue(d.before)} → {configurationValue(d.after)}</span></p>)}
+    {edit.diff.map(d=>d.field==='responsibilities'?<div className="configuration-instructions" key={d.field}><h4>Updated instructions</h4><p>{configurationValue(d.after)}</p><details><summary>Previous instructions</summary><p>{configurationValue(d.before)}</p></details></div>:<p key={d.field}><span>{d.label}</span><span>{configurationValue(d.before)} → {configurationValue(d.after)}</span></p>)}
     <small>Applies to: {edit.scope==='persistent'?'all future runs':edit.scope==='run'?'this run or the next run only (expires in 24 hours)':edit.scope==='step'?'the next model call in the active run only':'future tasks'}</small>
   </div>;
 }
@@ -47,6 +48,7 @@ export function ConfigurationDiff({edit}:{edit:ConfigEdit}) {
 export function ActivityCard({item,onChange}:{item:Activity;onChange:()=>void|Promise<void>}) {
   const [answer,setAnswer]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
   const [applied,setApplied]=useState<ConfigEdit|null>(null);
+  const [runNote,setRunNote]=useState<string|null>(null);
   const crew=useAppStore(s=>s.crew.find(c=>c.id===item.crew_id));
   const member=crew?.agents?.find(a=>`agent:${a.id}`===item.sender);
   const cap=item.payload.capability;
@@ -74,6 +76,17 @@ export function ActivityCard({item,onChange}:{item:Activity;onChange:()=>void|Pr
     }catch(e){setError(e instanceof Error?e.message:'Could not update configuration.');}
     finally{setBusy(false);}
   }
+  async function runNow(){
+    if(!item.crew_id)return;setBusy(true);setError(null);
+    try{
+      if(!crew?.is_running)await api.startCrew(item.crew_id);
+      const requested=await api.crewRunNow(item.crew_id);
+      if(!requested.pending)throw new Error(requested.answer||'This agent could not start a new run.');
+      setRunNote('Run requested. Open the agent chat to follow its progress.');
+      await onChange();useAppStore.getState().setCrew(await api.crew());
+    }catch(e){setError(e instanceof Error?e.message:'Could not run this agent.');}
+    finally{setBusy(false);}
+  }
   return <article className="conversation-activity" data-kind={item.kind}>
     <header>{cap?<Shield size={14}/>:<MessageCircle size={14}/>}<strong>{member?`${crew!.name}/${member.name}`:crew?.name??item.payload.name??'Mavo Core'}</strong><span>{item.kind.replaceAll('_',' ')}</span>{busy&&<LoaderCircle size={14} className="animate-spin"/>}</header>
     {/* A result is a report (often written in LaTeX): drawn, never shown as raw source. */}
@@ -94,8 +107,10 @@ export function ActivityCard({item,onChange}:{item:Activity;onChange:()=>void|Pr
     {edit&&<><ConfigurationDiff edit={edit}/><div className="flex gap-2 mt-3">
       {edit.status==='proposed'&&<button className="btn-secondary" disabled={busy} onClick={()=>void change()}>Apply changes</button>}
       {edit.status==='applied'&&edit.scope==='persistent'&&<button className="btn-quiet" disabled={busy} onClick={()=>void change(true)}>Review rollback</button>}
+      {edit.status==='applied'&&edit.crew_id&&(edit.scope==='persistent'||edit.scope==='run'&&!edit.target_id)&&<button className="btn-secondary" disabled={busy||crew?.runtime_state==='working'} onClick={()=>void runNow()}>Run now</button>}
       <small>{edit.status==='deferred'?'Saved · applies after the active run':edit.status}</small>
     </div></>}
+    {runNote&&<p role="status">{runNote}</p>}
     {item.status==='pending'&&item.kind==='question'&&<form className="mt-3" onSubmit={e=>{e.preventDefault();void decide('answer');}}>
       <label className="sr-only" htmlFor={`answer-${item.id}`}>Reply to {crew?.name??item.payload.name??'Mavo'} · {item.step_id??item.id.slice(0,8)}</label>
       <div className="flex gap-2"><input id={`answer-${item.id}`} className="field min-w-0 flex-1" maxLength={4000} value={answer} onChange={e=>setAnswer(e.target.value)} placeholder="Reply to this question…" disabled={busy}/><button className="btn-secondary" disabled={busy||!answer.trim()}>Reply</button></div>

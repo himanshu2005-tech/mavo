@@ -989,12 +989,26 @@ class BuildTeam:
 
     async def call(self, system: str, prompt: str) -> str:
         """One member's reply, without its thinking; the thinking goes on the member's step."""
+        from mavo.agent_protocol import TextReply, text_reply
+        from mavo.model_router import WORKER_SCHEMA
         from mavo.thinking import THINK, split_thinking
 
-        answer, self.thoughts = split_thinking(await self.ask_model(system + THINK, prompt))
-        return answer
+        token = WORKER_SCHEMA.set(TextReply.model_json_schema())
+        try:
+            answer, self.thoughts = split_thinking(
+                await self.ask_model(
+                    system + THINK + '\nReturn ONLY JSON: {"version":1,"text":"your reply"}. '
+                    "Put the complete role response, QUESTION: prefix or file fences inside "
+                    "text, escaping newlines and quotes. No content outside JSON.",
+                    prompt,
+                )
+            )
+            return text_reply(answer).text
+        finally:
+            WORKER_SCHEMA.reset(token)
 
     async def ask_model(self, system: str, prompt: str) -> str:
+        from mavo.agent_protocol import json_turns
         from mavo.model_router import LONG_REPLY
 
         route = self.runner.route()
@@ -1005,7 +1019,7 @@ class BuildTeam:
                 self.runner.runtime.router.chat(
                     route.provider,
                     route.model,
-                    [{"role": "user", "content": prompt}],
+                    json_turns([{"role": "user", "content": prompt}]),
                     system,
                     route.credential_id,
                 ),

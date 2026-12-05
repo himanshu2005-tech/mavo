@@ -38,3 +38,14 @@ it("colours a tag only for a real Crew's whole name", () => {
   expect(mentionParts("a @Lunch Reminder b", names).map(p => p.text).join("")).toBe("a @Lunch Reminder b"); // nothing lost
   expect(renderToStaticMarkup(<MentionText text="tell @Lunch Reminder" names={names} />)).toBe('tell <span class="mention-tag">@Lunch Reminder</span>');
 });
+
+it("sends a mention typed by hand, spaces and all, not only one picked from the list", async () => {
+  const { mentionedIn } = await import("./CrewMentions");
+  const crews = [
+    { id: "c1", name: "Mail Day Desk", status: "active", agents: [] },
+    { id: "c2", name: "Mail", status: "active", agents: [{ id: "a9", name: "Reader", role: "reader", status: "active" }] },
+    { id: "c3", name: "Draft Thing", status: "draft", agents: [] },
+  ] as never;
+  expect(mentionedIn("@Mail Day Desk reply to Rahul, and ask @mail/reader too", crews)).toEqual({ crewIds: ["c1", "c2"], agentIds: ["a9"] });
+  expect(mentionedIn("email me@mail.com about @Draft Thing", crews)).toEqual({ crewIds: [], agentIds: [] });
+});

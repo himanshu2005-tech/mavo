@@ -1,8 +1,38 @@
+/** Any LaTeX command still left in prose once the known ones are turned into words: its words
+ *  stay ("\foo{Kerala}" -> "Kerala"), the command goes. A person never reads "\hfill". Prose
+ *  only: math was set aside before this and stays with KaTeX. */
+function leftoverCommands(text: string): string {
+  // A block's start and end (\begin{center}) are layout: gone, never the word "center".
+  let out = text.replace(/(?<!\\)\\(?:begin|end)\{[^}\n]*\}(?:\{[^}\n]*\})?/g, '\n'), before = '';
+  while (out !== before) {  // nested: \foo{\bar{x}}
+    before = out;
+    out = out.replace(/(?<!\\)\\[a-zA-Z]+\*?(?:\[[^\]\n]*\])?\{([^{}\n]*)\}/g, '$1');
+  }
+  // Never the second half of a line break ("one\\two"): that stays a break.
+  return out.replace(/(?<!\\)\\[a-zA-Z]+\*?(?![a-zA-Z])[ \t]?/g, '');
+}
+
+/** Math that holds only words ("$\text{I'll confirm Friday}$") is a sentence a model wrapped by
+ *  mistake: it becomes those words; real math ($x^2$) is left alone. The same rule as the
+ *  backend's report_style.words_not_math. */
+const WORD = String.raw`\\(?:text|textrm|textnormal|mathrm|textbf|textit|mbox)\{([^{}$]*)\}`;
+/** A line break or quote a model escaped twice ("\n\nYugaYatra"): read as a command, the
+ *  words after it were dropped. Put back as themselves; LaTeX's own \n... commands stay. */
+export function unescaped(text: string): string {
+  return text.replace(/\\"/g, '"').replace(/\\n(?!ewline|oindent|ewpage|obreak|eq\b|abla|ot\b)/g, "\n");
+}
+
+export function wordsNotMath(text: string): string {
+  return text.replace(new RegExp(String.raw`\$\s*((?:${WORD}\s*)+)\$`, "g"), (_, inner: string) =>
+    [...inner.matchAll(new RegExp(WORD, "g"))].map(m => m[1]).join(" ").trim());
+}
+
 /** A deliberately small, non-executable LaTeX prose adapter. Math stays with KaTeX. */
 export function normalizeReportMarkup(input: string): string {
   // A model that writes LaTeX inside JSON loses backslashes to escapes: "\textbf" arrives as a
   // tab and "extbf", "\begin" as a backspace and "egin". Put them back.
   input = input.replace(/\t(?=ext(?:bf|it|tt|sc)?\{)/g, '\\t').replace(/\x08(?=egin\{)/g, '\\b').replace(/\f(?=rac\{)/g, '\\f');
+  input = wordsNotMath(unescaped(input));
   const items = /\\item\b/.test(input);
   const lists: { ordered: boolean; count: number }[] = [];
   const latex = /\\(?:section|subsection|textbf|emph|href|begin\{(?:document|itemize|enumerate)\})/.test(input);
@@ -17,7 +47,14 @@ export function normalizeReportMarkup(input: string): string {
         const list = lists[lists.length - 1];
         return `\n${list?.ordered ? ++list.count + '.' : '-'} `;
       });
-    const formatted = inlineProse(value).replace(/\\par\b/g, '\n\n');
+    // Layout: on a page it spaces things out; here it is a separator, a line break or nothing.
+    // "Title \hfill The Hindu" reads "Title — The Hindu".
+    value = value.replace(/[ \t]*\\hfill\b[ \t]*(?=\S)/g, ' — ').replace(/[ \t]*\\hfill\b/g, '')
+      .replace(/\\(?:hspace|vspace)\*?\{[^}\n]*\}/g, ' ')
+      .replace(/\\(?:newline|linebreak|newpage|clearpage|pagebreak)\b/g, '\n')
+      .replace(/\\(?:noindent|centering|raggedright|raggedleft|medskip|smallskip|bigskip|indent|normalsize|small|footnotesize|large|Large)\b[ \t]?/g, '')
+      .replace(/\\(?:quad|qquad|enspace)\b|\\[,;:!](?![a-zA-Z])/g, ' ');
+    const formatted = leftoverCommands(inlineProse(value).replace(/\\par\b/g, '\n\n'));
     return latex ? formatted.replace(/\\\\(?:\[[^\]\n]*\])?[ \t]*\n?/g, '\n') : formatted;
   }
   // Protect code, equations and table environments before interpreting prose commands.
@@ -76,6 +113,13 @@ function inlineProse(text: string, depth = 0): string {
     result += text[i++];
   }
   return result;
+}
+
+/** One table cell's LaTeX as the report's own inline markup: a \href link becomes a link, bold,
+ *  italic, code and URLs their markdown, escaped characters plain. A News Pulse table showed its
+ *  whole "\href{https://www.npr.org/...}{Read}" as text in every Link cell. */
+export function latexCell(text: string): string {
+  return inlineProse(text).replace(/\s+/g, ' ').trim();
 }
 
 /** Escape prose, including executable-looking TeX, when exporting a report. */
@@ -141,4 +185,13 @@ export function jsonAsReadable(text: string): string {
   }).filter(Boolean);
   const rest = text.slice(start + end).trim();
   return [rows.length ? blocks.join("\n\n") : "Nothing to report.", rest].filter(Boolean).join("\n\n");
+}
+
+/** What is read aloud: an alert's words, without its LaTeX, marks or links ("a link"). */
+export function spokenText(text: string): string {
+  const words = leftoverCommands(wordsNotMath(unescaped(text)))
+    .replace(/https?:\/\/\S+/g, "a link")
+    .replace(/[$*_#`>|~]+/g, " ")
+    .replace(/\\/g, " ");
+  return words.replace(/\s+/g, " ").trim().slice(0, 1500);
 }

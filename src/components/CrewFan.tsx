@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import type { CrewInstance } from "../types";
 import { identityColor, identityStyle, persistIdentityColors, reserveIdentityColors } from "../lib/identityColors";
 import { nextRun } from "./CrewQuickList";
+import { useMotionSettings } from "../lib/motionPreferences";
 
 const MAX = 150; // past this the last spot opens the full list
 const SIGNALS = 24; // live signals drawn at once: a hundred agents still move smoothly
@@ -121,6 +122,7 @@ export function CrewFan({ initial, width, height, core, onList, onOpen, onClose 
   onList: () => void; onOpen: (crew: CrewInstance) => void; onClose?: () => void;
 }) {
   const [crews, setCrews] = useState<CrewInstance[] | null>(initial ?? null);
+  const { enabled: motionEnabled } = useMotionSettings();
   const [open, setOpen] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -184,7 +186,7 @@ export function CrewFan({ initial, width, height, core, onList, onOpen, onClose 
         const live = (state === "working" || state === "running") && (state === "working" || signals++ < SIGNALS);
         return <g key={crew.id} data-state={state} style={{ ...agentStyle(crew), ["--i" as string]: Math.min(i, 30) }}>
           <path id={id} className="brain-nerve" pathLength={1} d={nerve(cx, cy, p.x, p.y, i % 2 ? 0.12 : -0.12)} />
-          {live && <circle className="brain-signal" r={state === "working" ? 3.2 : 2.4} visibility="hidden">
+          {motionEnabled && live && <circle className="brain-signal" r={state === "working" ? 3.2 : 2.4} visibility="hidden">
             <set attributeName="visibility" to="visible" begin={`${0.6 + (i % 12) * 0.37}s`} />
             <animateMotion dur={state === "working" ? "1.1s" : "3.2s"} begin={`${0.6 + (i % 12) * 0.37}s`} repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href={"#" + id} /></animateMotion>
           </circle>}
@@ -195,10 +197,10 @@ export function CrewFan({ initial, width, height, core, onList, onOpen, onClose 
         const a = point(from), b = point(to), id = `talk-${uid}-${from}-${to}`;
         return <g key={id}>
           <path id={id} className="brain-talk" pathLength={1} d={nerve(a.x, a.y, b.x, b.y, -0.32)} />
-          <circle className="brain-message" r={3} visibility="hidden">
+          {motionEnabled && <circle className="brain-message" r={3} visibility="hidden">
             <set attributeName="visibility" to="visible" begin={`${1 + (from % 8) * 0.3}s`} />
             <animateMotion dur="2.4s" begin={`${1 + (from % 8) * 0.3}s`} repeatCount="indefinite"><mpath href={"#" + id} /></animateMotion>
-          </circle>
+          </circle>}
         </g>;
       })}
     </svg>

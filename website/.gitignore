@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.openai/project.json
+.openai/local.json
+.env
+.env.*
+*.log

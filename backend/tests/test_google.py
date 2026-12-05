@@ -136,7 +136,8 @@ def google_env(tmp_path):
                 json={
                     "id": message_id,
                     "labelIds": ["INBOX"],
-                    "internalDate": "1",
+                    # it arrives now: after the agent started watching
+                    "internalDate": str(int(time.time() * 1000)),
                     "payload": {
                         "headers": [
                             {"name": "From", "value": "admissions@college.edu"},
@@ -320,7 +321,9 @@ async def test_resource_refresh_is_not_a_mail_event_and_history_is_deduplicated(
     first = await pool.read("gmail")
     assert first["items"][0]["id"] == "old"
     with factory() as session:
-        assert session.scalars(select(ResourceEvent)).all() == []
+        # The first look passes its inbox on; each agent keeps only mail that arrived after it
+        # started watching (a request that came in just before this look was otherwise lost).
+        assert [e.payload["id"] for e in session.scalars(select(ResourceEvent))] == ["old"]
     state["stage"] = 1
     pool.clear()
     second = await pool.read("gmail")
@@ -329,8 +332,9 @@ async def test_resource_refresh_is_not_a_mail_event_and_history_is_deduplicated(
     await pool.read("gmail")
     with factory() as session:
         events = session.scalars(select(ResourceEvent)).all()
-        assert len(events) == 1 and events[0].payload["subject"] == "Deadline reminder"
-        assert "body" not in events[0].payload
+        assert [e.payload["id"] for e in events] == ["old", "new"]  # each mail once, no repeats
+        assert events[1].payload["subject"] == "Deadline reminder"
+        assert all("body" not in e.payload for e in events)
         assert session.get(GoogleAccount, "google").cursors["gmail"]["history_id"] == "101"
     await auth.disconnect()
     with factory() as session:

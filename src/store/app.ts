@@ -4,6 +4,7 @@ import type { CrewProposal } from "../types";
 import type { AppStatus, Conversation, CrewInstance, CrewTemplate, ModelRoute, NavId } from "../types";
 
 interface AppState {
+  chatsLoaded?: boolean;
   chatMentions:Record<string,import('../lib/orchestration').MentionRef[]>;
   execution:ExecutionFeed|null;
   executionError:string|null;
@@ -66,7 +67,7 @@ interface AppState {
 
 export function clearWorkspace() {
   useAppStore.setState({chatMentions:{},chatFailures:{}});
-  useAppStore.setState(state=>({execution:null,executionError:null,workspaceEpoch:state.workspaceEpoch+1,chatInputs:{},pendingChatMessages:{},streamingReplies:{},chatErrors:{},chatRefinements:{},conversations: [], crew: [], setupDrafts: [], deletedCrewIds: [], crewProposals: [], routes: [], status: null, statusError: null, activeConversationId: null, selectedRouteId: "", page: "home", focusAgent: null, refineRequest: null}));
+  useAppStore.setState(state=>({chatsLoaded:false,execution:null,executionError:null,workspaceEpoch:state.workspaceEpoch+1,chatInputs:{},pendingChatMessages:{},streamingReplies:{},chatErrors:{},chatRefinements:{},conversations: [], crew: [], setupDrafts: [], deletedCrewIds: [], crewProposals: [], routes: [], status: null, statusError: null, activeConversationId: null, selectedRouteId: "", page: "home", focusAgent: null, refineRequest: null}));
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -111,7 +112,20 @@ export const useAppStore = create<AppState>((set) => ({
   },
   setStatus: (status) => set({ status, statusError: null }),
   setStatusError: (statusError) => set({ statusError }),
-  setConversations: (conversations) => set(state=>({conversations, activeConversationId:conversations.some(c=>c.id===state.activeConversationId)?state.activeConversationId:conversations[0]?.id??null})),
+  // A refreshed list never changes which chat the person is in. A new chat not sent yet (none
+  // chosen) stays open, and one the list does not show yet is kept; only the very first list
+  // opens the latest chat. A refresh while they typed in a new chat once jumped them to their
+  // latest chat (the agent made there), and what they had typed was gone.
+  setConversations: (conversations) => set(state=>{
+    const active=state.activeConversationId;
+    const kept=active&&!conversations.some(c=>c.id===active)?state.conversations.find(c=>c.id===active):undefined;
+    const firstLoad=!state.chatsLoaded;
+    return {
+      conversations: kept?[kept,...conversations]:conversations,
+      activeConversationId: firstLoad&&!active ? conversations[0]?.id??null : active,
+      chatsLoaded: true,
+    };
+  }),
   setCrew: (crew) => set(state=>({crew: crew.filter(c=>c.status!=="draft"&&!state.deletedCrewIds.includes(c.id))})),
   setCrewTemplates: (crewTemplates) => set({ crewTemplates }),
   setRoutes: (routes) => set((state) => ({ routes, selectedRouteId: routes.some((route) => route.id === state.selectedRouteId) ? state.selectedRouteId : routes[0]?.id ?? "" })),

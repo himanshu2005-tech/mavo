@@ -303,13 +303,23 @@ class ConnectorHub:
                 return cached[1]
             items = []
             suffix, fields = GITHUB_READS[resource]
-            for repository in account.get("repositories", []):
-                path = "/repos/" + repository + suffix
-                data = (
+            repositories = list(account.get("repositories", []))
+
+            async def fetch(repository):
+                return (
                     await self.request(
-                        provider, "GET", path, capability=capability, params={"per_page": 20}
+                        provider,
+                        "GET",
+                        "/repos/" + repository + suffix,
+                        capability=capability,
+                        params={"per_page": 20},
                     )
                 ).json()
+
+            # All the repositories at once, in their order: one after another, ten repositories
+            # ran past the 40-second limit and a repository check summarised one of ten.
+            fetched = await asyncio.gather(*(fetch(r) for r in repositories))
+            for repository, data in zip(repositories, fetched, strict=True):
                 if resource == "repo":
                     if not isinstance(data, dict):
                         raise ConnectorError("GitHub returned invalid repository metadata")

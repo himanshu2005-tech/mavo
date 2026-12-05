@@ -8,28 +8,24 @@ from contextlib import asynccontextmanager
 
 import httpx
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select, update
 
 from mavo import __version__
 from mavo.action_rules import ActionRules, build_policy_api
 from mavo.api import build_api
 from mavo.config import Settings
-from mavo.coordinator_client import CoordinatorClient
+from mavo.coordinator_client import LocalCore
 from mavo.credentials import CredentialStore, DpapiCredentialStore
 from mavo.crew_engine import recover_interrupted_runs
 from mavo.crew_planner import CrewPlanner, build_planner_api
-from mavo.crew_workers import CrewWorkerRuntime, stop_crew
+from mavo.crew_workers import CrewWorkerRuntime
 from mavo.database import (
-    ActionRequest,
-    CrewInstance,
     build_session_factory,
     ensure_data_dir,
     session_dependency,
 )
 from mavo.desktop_actions import DesktopActions
-from mavo.firebase_auth import FirebaseIdentity, build_firebase_api
 from mavo.google_actions import GoogleActions, build_actions_api
 from mavo.google_api import build_google_api
 from mavo.google_auth import GoogleAuth
@@ -37,7 +33,7 @@ from mavo.migrations import run_migrations
 from mavo.model_router import ModelRouter
 from mavo.model_routes import import_legacy_provider_routes
 from mavo.ollama import OllamaClient
-from mavo.publisher import publisher_core_url, publisher_github_config, publisher_google_config
+from mavo.publisher import publisher_github_config, publisher_google_config
 from mavo.reminders import backfill_daily_schedules
 from mavo.resources.google import GoogleResourcePool
 from mavo.resources.weather import OpenMeteoWeatherAdapter
@@ -92,10 +88,18 @@ def create_app(
 
     # The person's saved files: the only ones an agent may attach to a web form.
     knowledge_files.ACTIVE = desktop.files_dir = app_settings.data_dir
+    import mavo.memory_search as memory_search
+
+    memory_search.VECTORS = app_settings.data_dir / "memory-vectors.json"
     crew_runtime.recipes = app_settings.recipes
+    crew_runtime.three_stage = app_settings.three_stage
     crew_runtime.first_run_in_background = app_settings.first_run_in_background
     site_logins = SiteLogins(session_factory, credential_store)
     desktop.login_lookup = site_logins.lookup
+    from mavo.sight import Sight
+
+    # Looking at a picture of a page goes through the agent's own model, if that model can see.
+    desktop.sight = Sight(session_factory, model_router)
     crew_runtime.actions.desktop = desktop
     from mavo.connectors.hub import ConnectorHub
 
@@ -118,26 +122,8 @@ def create_app(
     telegram = Telegram(session_factory, credential_store, crew_runtime)
     crew_runtime.telegram = telegram
     crew_runtime.actions.connectors = connectors
-    firebase_config = (
-        publisher_google_config(
-            app_settings.firebase_google_client_id,
-            app_settings.firebase_google_client_secret,
-            app_settings.core_gateway_url,
-        )
-        if app_settings.firebase_google_client_id
-        else google.configuration()
-    )
-    firebase = FirebaseIdentity(session_factory, credential_store, firebase_config, cloud_transport)
-    crew_runtime.coordinator = coordinator or CoordinatorClient(
-        app_settings, firebase, cloud_transport
-    )
-    from mavo.dev_core import DevCore
-
-    dev_core = DevCore(
-        publisher_core_url(app_settings.core_gateway_url), app_settings.dev_manage_core
-    )
-    if isinstance(crew_runtime.coordinator, CoordinatorClient):
-        crew_runtime.coordinator.lifecycle = dev_core
+    # No account and no hosted coordinator: Mavo Core is the person's own model (setup asks).
+    crew_runtime.coordinator = coordinator or LocalCore()
     crew_runtime.planner = CrewPlanner(
         crew_runtime, crew_runtime.coordinator, google, credential_store
     )
@@ -150,53 +136,27 @@ def create_app(
     crew_runtime.actions.automations = Automations(crew_runtime)
 
     async def session_ready():
-        if crew_runtime.closing:
-            return False
-        if not app_settings.require_login:
-            return True
-        await firebase.refresh()
-        return bool(firebase.status()["signed_in"])
+        return not crew_runtime.closing
 
     async def require_identity():
-        if not await session_ready():
-            raise HTTPException(401, "Sign in with Google to access your Mavo workspace.")
-
-    def stop_signed_out_work():
-        crew_runtime.activity.clear()
-        asyncio.create_task(desktop.close())
-        asyncio.create_task(google.cancel())
-        asyncio.create_task(connectors.github_auth.close())
-        with session_factory() as session:
-            for crew in session.scalars(
-                select(CrewInstance).where(CrewInstance.is_running.is_(True))
-            ):
-                stop_crew(session, crew)
-                crew_runtime.cancel(crew.id)
-            session.execute(
-                update(ActionRequest)
-                .where(ActionRequest.status == "pending")
-                .values(status="rejected", error="Mavo was signed out before approval.")
-            )
-            session.commit()
-
-    # Signing out of Mavo Core (optional) leaves your agents running; only a workspace that
-    # needs an account stops its work when signed out.
-    if app_settings.require_login:
-        firebase.on_sign_out = stop_signed_out_work
+        """The local API token (token_guard) is the only gate: Mavo has no account."""
+        return None
 
     def desktop_allowed():
         with session_factory() as session:
-            return (
-                not crew_runtime.closing
-                and (not app_settings.require_login or bool(firebase.status()["signed_in"]))
-            ) and not crew_runtime.actions.rules.paused(session)
+            return not crew_runtime.closing and not crew_runtime.actions.rules.paused(session)
 
     desktop.guard = desktop_allowed
+
+    def desktop_blocked() -> str:
+        """Why desktop actions stopped, in one plain line: three causes were one message."""
+        if crew_runtime.closing:
+            return "Mavo is closing, so the browser was stopped. It carries on when Mavo opens."
+        return "Actions are paused. Resume them in Actions, then press Try again."
+
+    desktop.why_blocked = desktop_blocked
     crew_runtime.session_guard = session_ready
-    crew_runtime.actions.session_guard = lambda: (
-        not crew_runtime.closing
-        and (not app_settings.require_login or bool(firebase.status()["signed_in"]))
-    )
+    crew_runtime.actions.session_guard = lambda: not crew_runtime.closing
     connectors.github_auth.session_guard = crew_runtime.actions.session_guard
 
     @asynccontextmanager
@@ -205,15 +165,27 @@ def create_app(
         from mavo.connectors.retired import remove_retired_connector
 
         remove_retired_connector(session_factory, credential_store)
+        from mavo.workplace import at_start as workplace_at_start
+
+        workplace_at_start(crew_runtime)  # new projects go to the chosen workplace
         with session_factory() as session:
             import_legacy_provider_routes(session)
             backfill_daily_schedules(session)
+            if app_settings.three_stage:
+                from mavo.three_stage import adopt
+
+                adopt(session)  # every agent that fits runs in three stages, older ones too
+            from mavo.three_stage import stop_asking_first
+
+            stop_asking_first(session)  # no agent asks before its first changes
             recover_interrupted_runs(session)
+            from mavo.action_rules import resume_drives
+
+            resume_drives(session)  # a Let me drive cut short by a restart left its agent off
         from mavo.first_run import recover_first_runs
 
         recover_first_runs(session_factory)
         crew_runtime.task_runner.recover()
-        dev_core.start()
         logger.info("Mavo backend ready on loopback")
         worker_task = (
             asyncio.create_task(crew_runtime.run()) if app_settings.workers_enabled else None
@@ -232,28 +204,35 @@ def create_app(
         telegram_task = (
             asyncio.create_task(keep_telegram(telegram)) if app_settings.workers_enabled else None
         )
+        # Learning from the person's mail, only while they have it on (Knowledge).
+        from mavo.mail_learning import keep_learning
+
+        learning_task = (
+            asyncio.create_task(keep_learning(crew_runtime))
+            if app_settings.workers_enabled
+            else None
+        )
+        # Runs that stopped without finishing are recovered within a minute, not at restart.
+        watch_task = (
+            asyncio.create_task(crew_runtime.task_runner.watch())
+            if app_settings.workers_enabled
+            else None
+        )
         try:
             yield
         finally:
-            try:
-                await dev_core.close()
-            except Exception:
-                logger.exception(
-                    "Could not close the development Core process; continuing tool cleanup"
-                )
             for job in list(crew_runtime.task_runner.jobs.values()):
                 job.cancel()
             if worker_task:
                 worker_task.cancel()
                 await asyncio.gather(worker_task, return_exceptions=True)
-            for task in (hotkey_task, telegram_task):
+            for task in (hotkey_task, telegram_task, learning_task, watch_task):
                 if task:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
             await google.close()
             await connectors.github_auth.close()
             await desktop.close()
-            await firebase.google.close()
             session_factory.kw["bind"].dispose()
 
     app = FastAPI(
@@ -279,6 +258,11 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/v1/session", dependencies=[Depends(token_guard(app_settings.api_token))])
+    async def session_status() -> dict[str, bool]:
+        """The app's startup check: the local service answers. There is no account."""
+        return {"ready": not crew_runtime.closing}
+
     @app.post(
         "/api/v1/runtime/close-tools", dependencies=[Depends(token_guard(app_settings.api_token))]
     )
@@ -295,8 +279,6 @@ def create_app(
         yield from session_dependency(session_factory)
 
     app.state.crew_runtime = crew_runtime
-    app.state.dev_core = dev_core
-    app.state.firebase = firebase
     protected_api = build_api(
         get_session, model_router, credential_store, weather, crew_runtime, google
     )
@@ -334,20 +316,27 @@ def create_app(
         prefix="/api/v1",
         dependencies=[Depends(token_guard(app_settings.api_token)), Depends(require_identity)],
     )
+    from mavo.action_asks import build_action_asks_api
     from mavo.attention import build_attention_api
     from mavo.autostart import build_autostart_api
     from mavo.configuration import build_configuration_api
     from mavo.connectors.api import build_connector_api
     from mavo.crew_ask import build_ask_api
+    from mavo.crew_updates import build_updates_api
+    from mavo.mail_learning import build_mail_learning_api
     from mavo.mavo_agents import build_agents_api
+    from mavo.memory_search import build_memory_search_api
     from mavo.onboarding import build_onboarding_api
     from mavo.orchestration import build_orchestration_api
     from mavo.resource_pool import build_pool_api
     from mavo.shared_memory import build_memory_api
     from mavo.site_logins import build_logins_api
+    from mavo.start_over import build_start_over_api
     from mavo.team_build import build_open_api
     from mavo.timeline import build_timeline_api
     from mavo.trial import build_trial_api
+    from mavo.voice import build_voice_api
+    from mavo.workplace import build_workplace_api
 
     for extra in (
         build_onboarding_api(get_session, credential_store),
@@ -360,8 +349,22 @@ def create_app(
         build_autostart_api(),
         build_tasks_api(crew_runtime.task_runner),
         build_ask_api(crew_runtime),
+        build_updates_api(crew_runtime),
         build_attention_api(session_factory),
+        build_action_asks_api(session_factory),
         build_memory_api(crew_runtime),
+        build_mail_learning_api(crew_runtime),
+        build_memory_search_api(crew_runtime),
+        build_voice_api(session_factory),
+        build_workplace_api(crew_runtime),
+        build_start_over_api(
+            crew_runtime,
+            google=google,
+            connectors=connectors,
+            telegram=telegram,
+            site_logins=site_logins,
+            credentials=credential_store,
+        ),
         build_agents_api(),
         build_open_api(crew_runtime),
         build_automations_api(crew_runtime.actions.automations),
@@ -389,11 +392,6 @@ def create_app(
         prefix="/api/v1",
         dependencies=[Depends(token_guard(app_settings.api_token)), Depends(require_identity)],
     )
-    app.include_router(
-        build_firebase_api(firebase),
-        prefix="/api/v1",
-        dependencies=[Depends(token_guard(app_settings.api_token))],
-    )
     return app
 
 
@@ -409,8 +407,30 @@ def cli() -> None:
             if value is not None
         }
     )
-    logging.basicConfig(level=settings.log_level)
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
+    stamp = "%Y-%m-%d %H:%M:%S"
+    logging.basicConfig(level=settings.log_level, format="%(asctime)s %(message)s", datefmt=stamp)
+    uvicorn.run(
+        create_app(settings),
+        host=settings.host,
+        port=settings.port,
+        log_level="info",
+        log_config=timed_log_config(stamp),
+    )
+
+
+def timed_log_config(stamp: str) -> dict:
+    """Uvicorn's own log setup with the time on every line. Mavo closed mid-run with nothing
+    in its log to say when; a clean close ends with "Finished server process", so a log that
+    stops without it was ended from outside, and the time says when."""
+    from copy import deepcopy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = deepcopy(LOGGING_CONFIG)
+    for formatter in config["formatters"].values():
+        formatter["fmt"] = "%(asctime)s " + formatter["fmt"]
+        formatter["datefmt"] = stamp
+    return config
 
 
 if __name__ == "__main__":

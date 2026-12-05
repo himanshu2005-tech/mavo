@@ -20,9 +20,9 @@ No Azure subscription, Entra directory, or Microsoft app registration is needed.
 
 ### 1. App sign-in (publisher setup once)
 
-Keep your existing working Google OAuth credentials; do not recreate them. Fill `backend/firebase.json` with the **public Web app configuration** from Firebase Project settings. Enable Google under Authentication → Sign-in method. If the Desktop OAuth client belongs to a different Cloud project, allowlist its public client ID in Firebase's Google provider. Never paste an Admin SDK/service-account private key.
+Keep your existing working Google OAuth credentials; do not recreate them. Google is an optional connector for agents, not a Mavo login.
 
-Public users just click **Sign in**. Signing in identifies their Mavo workspace; it does not grant mail/calendar/task access. Current data stays local; Firebase login is not cloud data synchronization. Full guide: [Firebase setup](../firebase-setup.md).
+Mavo has no sign-in. Setup asks for the Mavo Core and agent models and their keys; data stays local.
 
 ### 2. Google Workspace (publisher setup once, user connects when needed)
 
