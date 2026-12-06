@@ -122,10 +122,14 @@ Template availability does **not** imply that every specialty has a complete ext
 - **Weather and location:** permission-controlled forecasts for the current location or another destination.
 - **Google Workspace:** bounded Gmail, Calendar, and Tasks reads; separately authorized mail, event, and task actions; opt-in Drive metadata and Contacts reads.
 - **GitHub:** selected repositories, issues, pull requests, and workflow/CI status, with separately controlled issue creation and comments.
+- **Notion and Slack:** connected through their official MCP servers with OAuth 2.0 sign-in; searches and reads are separate from page edits and messages, which ask first.
+- **WhatsApp (experimental):** linked by QR code like WhatsApp Web (Baileys); agents can run when a message arrives, and replies ask first. Unofficial for personal accounts, with a ban risk; see the guide.
 - **Public feeds:** curated sources with caching and per-Crew permissions.
 - **Local tools:** dedicated browser profiles, constrained Terminal operations, and scoped Windows controls.
 
 Google and GitHub connections require publisher application setup and user consent. Gmail access is not implied by Google login; Drive metadata access is not document-content or editing access.
+
+**New here? [Connecting your apps](docs/connecting-apps.md)** walks through Google, Notion, Slack, WhatsApp, GitHub and Telegram step by step.
 
 See [integration setup](docs/plugins/SETUP.md), [connecting accounts](docs/connecting-accounts.md), and [automation examples](docs/automation-examples.md).
 

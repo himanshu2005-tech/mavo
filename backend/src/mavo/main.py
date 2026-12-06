@@ -204,6 +204,14 @@ def create_app(
         telegram_task = (
             asyncio.create_task(keep_telegram(telegram)) if app_settings.workers_enabled else None
         )
+        # WhatsApp, when the person linked it: reconnects by itself, messages in, replies out.
+        from mavo.whatsapp import keep_whatsapp
+
+        whatsapp_task = (
+            asyncio.create_task(keep_whatsapp(connectors.whatsapp))
+            if app_settings.workers_enabled
+            else None
+        )
         # Learning from the person's mail, only while they have it on (Knowledge).
         from mavo.mail_learning import keep_learning
 
@@ -226,7 +234,7 @@ def create_app(
             if worker_task:
                 worker_task.cancel()
                 await asyncio.gather(worker_task, return_exceptions=True)
-            for task in (hotkey_task, telegram_task, learning_task, watch_task):
+            for task in (hotkey_task, telegram_task, whatsapp_task, learning_task, watch_task):
                 if task:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)

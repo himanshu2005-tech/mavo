@@ -42,6 +42,8 @@ import "./map-style.css";
 import "./rooms-style.css";
 import "./chat-style.css";
 import "./overlay-style.css";
+import "./mcp-connectors.css";  // Notion, Slack (MCP) on Connect
+import "./action-rules.css";  // Actions: the default and each Crew for one action
 
 const query = new URLSearchParams(window.location.search);
 applyTheme((query.get("theme") as ThemeChoice) ?? "dark");

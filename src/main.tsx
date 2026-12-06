@@ -18,6 +18,8 @@ import "./map-style.css";  // the map, set on top of whichever look
 import "./rooms-style.css";  // the rooms view, to match the map
 import "./chat-style.css";  // the chat, as a written exchange
 import "./overlay-style.css";  // the desktop overlay, in the app's theme and style
+import "./mcp-connectors.css";  // Notion, Slack (MCP) on Connect
+import "./action-rules.css";  // Actions: the default and each Crew for one action
 
 startTheme();
 startMotionPreferences();

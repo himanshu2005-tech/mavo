@@ -24,6 +24,10 @@ CALL_CEILING = 40  # the model chooses a budget for the job; nothing may exceed 
 STEP_ID = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 
 
+# Connected apps whose reads a one-time agent may use (Notion, Slack: mcp_connectors; WhatsApp).
+CONNECTOR_READERS = {"notion", "slack", "whatsapp"}
+
+
 class TaskStep(BaseModel):
     # A model writes these plans, and a small slip (a messy address, an agent with no actions
     # listed, a step reading one that is not there) must not throw away a plan whose intent is
@@ -103,7 +107,17 @@ class TaskStep(BaseModel):
         # Crew/member grants with account consent and action policies. Stripping their
         # actions here turned an authorized calendar writer into a copy-only planner on
         # every TaskPlan reload (including a recurring cycle's review and repair).
-        remote = [a for a in ops if provider_for(a) != "local"]
+        # Reading Notion, Slack or WhatsApp stays: that is how a one-time agent looks there
+        # ("what did I miss on Slack today" was planned with no tools and said it could read
+        # nothing). Only changes to those accounts are taken away.
+        from mavo.action_registry import READ_ACTIONS
+
+        remote = [
+            a
+            for a in ops
+            if provider_for(a) != "local"
+            and not (provider_for(a) in CONNECTOR_READERS and a in READ_ACTIONS)
+        ]
         crew_assignment = d.get("kind") == "crew" and bool(d.get("crew_id"))
         if remote and not crew_assignment:
             ops = [a for a in ops if a not in remote]

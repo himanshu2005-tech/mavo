@@ -30,7 +30,7 @@ logger = logging.getLogger("mavo.attention")
 SETTING = "attention"
 DEFAULT_MINUTES = 30
 FULL = 15  # this many held messages are summarised at once, without waiting for the window
-EVENT_TRIGGERS = {"gmail_message", "calendar_changed", "tasks_changed"}
+EVENT_TRIGGERS = {"gmail_message", "calendar_changed", "tasks_changed", "whatsapp_message"}
 
 
 def settings(session) -> dict:

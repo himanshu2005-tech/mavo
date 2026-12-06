@@ -100,6 +100,32 @@ RESOURCES = {
         ["github:repo:read", "github:issues:read", "github:pulls:read", "github:workflows:read"],
         True,
     ),
+    # MCP connectors (mcp_connectors): one line each, off / read / write like GitHub.
+    "notion": (
+        "Notion",
+        "Apps",
+        "mcp",
+        "Your Notion pages and databases, through Notion's own MCP server.",
+        ["notion:read"],
+        True,
+    ),
+    "slack": (
+        "Slack",
+        "Apps",
+        "mcp",
+        "Your Slack messages and channels, through Slack's own MCP server.",
+        ["slack:read"],
+        True,
+    ),
+    # WhatsApp, linked like WhatsApp Web (whatsapp.py): off / read / write as the others.
+    "whatsapp": (
+        "WhatsApp",
+        "Apps",
+        "whatsapp",
+        "Messages you get on WhatsApp, and replies sent as you.",
+        ["whatsapp:read"],
+        True,
+    ),
     "feeds": (
         "Public feeds",
         "Developer",
@@ -156,6 +182,9 @@ ACTION_RESOURCE = {
     "calendar": "calendar",
     "tasks": "tasks",
     "github": "github",
+    "notion": "notion",
+    "slack": "slack",
+    "whatsapp": "whatsapp",
     "browser": "browser",
     "terminal": "terminal",
     "windows": "windows",
@@ -254,7 +283,12 @@ def ceiling_error(session, *, operation=None, capability=None):
     name = RESOURCES[resource][0]
     if current == "off":
         return f"{name} is off. Turn it on in Resources."
-    if (operation or is_write_capability(capability or "")) and current != "write":
+    # A change needs "write"; a read-only action (Search Notion, Read page) only needs the
+    # service on. Every action counted as a change, so "read only" blocked even a search.
+    from mavo.action_registry import READ_ACTIONS
+
+    changes = (operation and operation not in READ_ACTIONS) or is_write_capability(capability or "")
+    if changes and current != "write":
         return f"{name} is read only. Allow actions for it in Resources."
     return None
 
@@ -270,7 +304,7 @@ def _connection(runtime, resource):
         status = runtime.connectors.google.status()
         granted = set(status.get("capabilities", []))
         return bool(status.get("signed_in")), granted, status.get("email")
-    status = runtime.connectors.status(kind)
+    status = runtime.connectors.status(resource if kind == "mcp" else kind)  # Notion, Slack
     granted = set(status.get("capabilities", []))
     return bool(status.get("connected")) or bool(granted), granted, status.get("email")
 

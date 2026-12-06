@@ -1139,7 +1139,7 @@ class CrewPlanner:
         crew.autonomy_mode = (
             "reactive"
             if draft.trigger_type
-            in {"manual", "gmail_message", "calendar_changed", "tasks_changed"}
+            in {"manual", "gmail_message", "calendar_changed", "tasks_changed", "whatsapp_message"}
             else "proactive"
         )
         old = crew.configuration_plan or {}
@@ -1496,7 +1496,7 @@ class CrewPlanner:
                 connected_capabilities=self.google.status().get("capabilities", []),
                 connected_connector_capabilities=[
                     cap
-                    for provider in ("github", "feeds")
+                    for provider in ("github", "feeds", "notion", "slack", "whatsapp")
                     for cap in self.runtime.connectors.status(provider)["capabilities"]
                 ],
                 current_crew_id=crew.id if crew else None,

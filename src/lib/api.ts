@@ -214,10 +214,18 @@ export const api = {
   reloadGitHubRepositories:()=>request<import('../types').GitHubAuthStatus>("/connectors/github/repositories",{method:"POST"}),
   authorizeGitHub:(repositories:string[],capabilities:string[])=>request<import('../types').ConnectorStatus>("/connectors/github/authorize",{method:"POST",body:JSON.stringify({repositories,connector_capabilities:capabilities})}),
   connectors:()=>request<import('../types').ConnectorStatus[]>("/connectors"),
+  /** Notion, Slack (MCP): open the browser sign-in; Connect polls until it finishes. */
+  connectMcp:(key:string)=>request<import('../types').ConnectorStatus>(`/connectors/mcp/${key}/connect`,{method:"POST"}),
+  disconnectMcp:(key:string)=>request<void>(`/connectors/mcp/${key}`,{method:"DELETE"}),
+  /** Advanced: a company's own app client ID (Slack); empty to go back to Mavo's. */
+  setMcpClient:(key:string,clientId:string)=>request<import('../types').ConnectorStatus>(`/connectors/mcp/${key}/client`,{method:"PUT",body:JSON.stringify({client_id:clientId})}),
+  /** WhatsApp: starts the link (a QR code to scan with the phone, once); Disconnect unlinks it. */
+  connectWhatsApp:()=>request<import('../types').ConnectorStatus>("/connectors/whatsapp/connect",{method:"POST"}),
+  disconnectWhatsApp:()=>request<void>("/connectors/whatsapp",{method:"DELETE"}),
   connectGitHub:(token:string,repositories:string[],capabilities:string[])=>request("/connectors/github/connect",{method:"POST",body:JSON.stringify({token,repositories,connector_capabilities:capabilities})}),
   connectFeeds:(sources:string[])=>request<import('../types').ConnectorStatus>("/connectors/feeds/connect",{method:"POST",body:JSON.stringify({sources})}),
   disconnectConnector:(provider:string)=>request<void>(`/connectors/${encodeURIComponent(provider)}`,{method:"DELETE"}),
-  actionPolicies: (crewId?: string,includeUnavailable=false) => request<{ paused: boolean; actions: Array<{ operation: string; group: string; label: string; provider:string;available:boolean;authorized?:boolean;requires_review: boolean;read_only?:boolean;confirmation?:'mandatory'|'first_runs'|'every_time'|'automatic'; rule: import('../components/ActionAccessEditor').ActionRule; arguments_schema: Record<string, unknown> }> }>(`/action-policies?include_unavailable=${includeUnavailable}${crewId ? '&crew_id=' + encodeURIComponent(crewId) : ''}`),
+  actionPolicies: (crewId?: string,includeUnavailable=false) => request<{ paused: boolean; actions: Array<{ operation: string; group: string; label: string; /** What it is, in one sentence. */ description?: string; /** What its group is for. */ group_help?: string; provider:string;available:boolean;authorized?:boolean;requires_review: boolean;read_only?:boolean;confirmation?:'mandatory'|'first_runs'|'every_time'|'automatic'; rule: import('../components/ActionAccessEditor').ActionRule; arguments_schema: Record<string, unknown> }> }>(`/action-policies?include_unavailable=${includeUnavailable}${crewId ? '&crew_id=' + encodeURIComponent(crewId) : ''}`),
   actionAssignments: (operation: string) => request<Array<{id:string;name:string;status:import('../types').CrewStatus;responsibilities:string;authorized:boolean;rule:import('../components/ActionAccessEditor').ActionRule}>>(`/action-policies/${encodeURIComponent(operation)}/crew`),
   openCrewBrowser: (id:string,url:string) => request<{opened:boolean;paused:boolean;message:string}>(`/crew/${id}/browser-session`,{method:"POST",body:JSON.stringify({url})}),
   crewBrowserStatus: (id:string) => request<{open:boolean;signing_in:boolean}>(`/crew/${id}/browser-session`),

@@ -1,0 +1,46 @@
+/* Actions → one action opened: the default, then each Crew. Rows, not boxes in boxes: a name,
+   the choice, one quiet line; Save appears only once something changed. Theme colours only. */
+
+.rule-panel { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); display: grid; gap: 18px; }
+
+.rule-card { display: grid; gap: 10px; padding: 12px 14px; border-radius: 6px; background: var(--fill); }
+.rule-card[data-default] { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+.rule-card[data-changed] { box-shadow: inset 0 0 0 1px var(--text); }
+
+.rule-head { display: flex; align-items: center; gap: 10px; }
+.rule-head h4 { margin: 0; font-size: 13px; font-weight: 650; color: var(--text); line-height: 1.3; }
+.rule-head p { margin: 2px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+.rule-dot { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 4px; font-size: 11px; font-weight: 750; color: var(--background); background: var(--muted); }
+
+/* The choice and its line sit side by side when there is room. */
+.rule-card .access-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.rule-card .access-choice .segmented button { padding: 4px 14px; font-size: 12px; }
+.rule-card .access-said { flex: 1 1 180px; font-size: 11.5px; }
+.rule-card .access-limits, .rule-card .ask-first { flex: 1 1 100%; margin-top: 2px; }
+
+.rule-warn { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--muted); padding-left: 10px; position: relative; }
+.rule-warn::before { content: ""; position: absolute; left: 0; top: .45em; width: 4px; height: 4px; border-radius: 50%; background: var(--warn, #d9a441); }
+
+.rule-foot { display: flex; align-items: center; gap: 8px; }
+.rule-foot .btn-primary, .rule-foot .btn-quiet { min-height: 28px; padding: 4px 12px; font-size: 12px; }
+.rule-foot [role=status] { font-size: 11.5px; color: var(--muted); }
+
+.rule-crew { display: grid; gap: 10px; }
+.rule-crew h3 { margin: 0; display: flex; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 650; letter-spacing: .02em; color: var(--text); }
+.rule-crew h3 span { font-weight: 500; color: var(--muted); }
+.rule-list { display: grid; gap: 6px; }
+.rule-empty { margin: 0; font-size: 12px; color: var(--muted); }
+
+/* Swiss: flat and square, ink lines instead of fills. */
+:root[data-style=swiss] .rule-card { border-radius: 0; background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+:root[data-style=swiss] .rule-card[data-changed] { box-shadow: inset 0 0 0 2px var(--swiss-ink, var(--text)); }
+:root[data-style=swiss] .rule-dot { border-radius: 0; }
+:root[data-style=swiss] .rule-crew h3 { text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
+
+/* Each Crew is one line: its name, then its choice on the right. What the choice means is said
+   once, on the default above; a Crew's own line shows only while it is being changed. */
+.rule-list .rule-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; row-gap: 8px; padding: 8px 12px; }
+.rule-list .rule-card > :not(.rule-head):not(.access-choice) { grid-column: 1 / -1; }
+.rule-list .rule-card .access-choice { justify-content: flex-end; }
+.rule-list .rule-card:not([data-changed]) .access-said { display: none; }
+.rule-list .rule-card[data-changed] .access-said { flex-basis: 100%; text-align: right; }

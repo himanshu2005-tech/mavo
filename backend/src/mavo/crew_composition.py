@@ -737,6 +737,7 @@ async def dispatch(runtime, crew_id):
             "gmail_message",
             "calendar_changed",
             "tasks_changed",
+            "whatsapp_message",
         }
         from mavo.crew_workers import answered_waiting
 

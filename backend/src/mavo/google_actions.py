@@ -1198,7 +1198,7 @@ class GoogleActions:
                     "Action arguments do not match the registered schema"
                 ) from None
             local = row.operation.split(".")[0] in LOCAL_SERVICES
-            if not local:
+            if not local and provider_for(row.operation) == "google":
                 service, capability = required_capability(row.operation).split(":")
         if not local:
             if provider_for(row.operation) == "google":

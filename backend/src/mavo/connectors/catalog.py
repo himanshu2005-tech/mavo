@@ -3,7 +3,9 @@
 from pydantic import BaseModel, Field, field_validator
 
 from mavo.action_registry import ACTION_SPECS, LOCAL_SERVICES, get_action
+from mavo.mcp_connectors import CAPABILITIES as MCP_CAPABILITIES
 from mavo.resources.feed_catalog import FEEDS
+from mavo.whatsapp import CAPABILITIES as WHATSAPP_CAPABILITIES
 
 CAPABILITIES = {
     "github:repo:read": ("GitHub", "Read selected repositories", ""),
@@ -15,6 +17,8 @@ CAPABILITIES = {
         f"feeds:{key}:read": ("Public feeds", f"Read {value[0]} titles and links", "")
         for key, value in FEEDS.items()
     },
+    **MCP_CAPABILITIES,  # notion:read, notion:write, slack:read, slack:write (mcp_connectors)
+    **WHATSAPP_CAPABILITIES,  # whatsapp:read, whatsapp:write (whatsapp.py)
 }
 # operation -> provider, capability suffix, group, label, consequential
 ACTIONS = {

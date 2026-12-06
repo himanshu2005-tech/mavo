@@ -25,5 +25,14 @@ try {
 finally {
     Pop-Location
 }
+# WhatsApp's link (Baileys, Node.js): its own small folder, so its packages stay apart.
+Push-Location (Join-Path $ProjectRoot "whatsapp-bridge")
+try {
+    if (Test-Path "package-lock.json") { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+    if ($LASTEXITCODE -ne 0) { throw "WhatsApp bridge installation failed." }
+}
+finally {
+    Pop-Location
+}
 
 Write-Host "Mavo development dependencies are ready." -ForegroundColor Green

@@ -775,7 +775,12 @@ def build_ask_api(runtime):
         saying "every day at 9:00 am"). Returns the confirmation to show."""
         with factory() as session:
             crew = found(session, crew_id)
-            if crew.trigger_type in {"gmail_message", "calendar_changed", "tasks_changed"}:
+            if crew.trigger_type in {
+                "gmail_message",
+                "calendar_changed",
+                "tasks_changed",
+                "whatsapp_message",
+            }:
                 return (
                     f"{crew.name} runs when something arrives, not on a timer, so its timing "
                     "cannot be changed here. Ask Mavo core to make a timed version."

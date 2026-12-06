@@ -24,7 +24,8 @@ from tests.test_actions import action_env  # noqa: F401
 
 
 def test_every_advertised_action_has_one_schema_policy_adapter_and_result_contract():
-    assert len(ACTION_SPECS) == 63  # with mark unread, star, unstar, back to inbox, invite
+    # 63 with mark unread, star, unstar, back to inbox, invite; 12 more for Notion and Slack (MCP).
+    assert len(ACTION_SPECS) == 92
     assert set(CATALOG) == set(MODELS) == set(get_args(Operation)) == set(ACTION_SPECS)
     from mavo.action_rules import CATALOG as policies
     from mavo.verification_preview import PREVIEW_ACTIONS

@@ -63,6 +63,8 @@ def arguments(operation, folder):
         args["ref"] = "e1"
     if operation == "browser.drag":
         args["to_ref"] = "e2"
+    if operation == "whatsapp.send_message":
+        args["to"] = "15550002222"  # a phone number, never sent: previews stop before sending
     if operation == "files.backup":
         args["folder"] = str(folder / "source-folder")
     if operation == "terminal.run":
@@ -110,6 +112,35 @@ def private_action(env, operation, folder):
                 )
             )
             engine.connectors.credentials.set("connector-github-tokens", "fixture-token")
+        if operation.split(".")[0] in {"notion", "slack"}:
+            # Connected, with each tool's declared arguments (from its live tool list).
+            from mavo.mcp_connectors import OPERATIONS
+
+            server, _ = OPERATIONS[operation]
+            tools = [
+                {
+                    "name": op.tools[0],
+                    "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "title": {"type": "string"}}},
+                }
+                for op in server.operations
+            ]
+            session.add(
+                WorkspaceSetting(
+                    key=f"connector-{server.key}",
+                    value={"connected": True, "subject": "fixture", "tools": tools},
+                )
+            )
+            engine.connectors.credentials.set(f"mcp-{server.key}-tokens", '{"access_token": "x"}')
+            session.commit()
+            engine.connectors.mcp.loaded = False
+            engine.connectors.mcp.ensure_loaded()
+        if operation.startswith("whatsapp."):
+            # Linked: its keys are kept and it knows whose phone it is.
+            wa = engine.connectors.whatsapp
+            wa.folder.mkdir(parents=True, exist_ok=True)
+            (wa.folder / "creds.json").write_text("{}")
+            session.add(WorkspaceSetting(key="connector-whatsapp", value={"me": "15550001111@s.whatsapp.net"}))
+            session.commit()
         source = CrewInstance(
             name="Setup source",
             status="draft",

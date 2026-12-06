@@ -193,7 +193,8 @@ def test_disconnected_actions_are_local_only_and_manifest_does_not_grant_access(
         == 409
     )
     providers = client.get("/api/v1/connectors", headers=auth).json()
-    assert {p["provider"] for p in providers} == {"google", "github", "feeds"}
+    # Notion and Slack (MCP) are listed too, as GitHub: listed is not connected.
+    assert {p["provider"] for p in providers} == {"google", "github", "feeds", "notion", "slack", "whatsapp"}
     assert all(not p["connected"] for p in providers)
     assert client.get("/api/v1/connectors").status_code == 401
 

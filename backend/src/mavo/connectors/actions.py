@@ -35,10 +35,44 @@ class Comment(Repository):
     body: str = Field(min_length=1, max_length=16000)
 
 
-MODELS = {"github.create_issue": Issue, "github.comment": Comment}
+from mavo.mcp_connectors import MODELS as MCP_MODELS  # noqa: E402 - Notion, Slack (MCP)
+from mavo.whatsapp import MODELS as WHATSAPP_MODELS  # noqa: E402
+
+MODELS = {
+    "github.create_issue": Issue,
+    "github.comment": Comment,
+    **MCP_MODELS,
+    **WHATSAPP_MODELS,
+}
 
 
 async def perform(hub, action, guard):
+    from mavo.mcp_connectors import OPERATIONS
+
+    if action.operation in OPERATIONS:
+        # Notion, Slack (MCP): the server's tool, under the same permission and audit path.
+        guard()
+        result = await hub.mcp.call(action.operation, dict(action.arguments or {}))
+        guard()
+        # As the server reported it: its own id when it gave one, else the tool that ran.
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        found = data.get("id") or data.get("url") or result.get("tool") or action.operation
+        return {**result, "id": str(found), "verification": "adapter_reported"}
+    if action.operation.startswith("whatsapp."):
+        # WhatsApp (whatsapp.py): read what arrived, or send as the person.
+        from mavo.connectors.hub import ConnectorRejected
+        from mavo.whatsapp import WhatsAppError, WhatsAppUncertain
+
+        guard()
+        try:
+            result = await hub.whatsapp.perform(action.operation, dict(action.arguments or {}))
+        except WhatsAppUncertain as exc:
+            raise ConnectorError(str(exc)) from exc  # may have gone: said as uncertain
+        except WhatsAppError as exc:
+            raise ConnectorRejected(str(exc)) from exc  # nothing was sent
+        guard()
+        # A send carries the id WhatsApp gave the message; a read, what it read.
+        return {"id": "messages", **result, "verification": "adapter_reported"}
     if action.operation not in MODELS:
         raise ConnectorError("Unsupported connector action")
     provider = provider_for(action.operation)

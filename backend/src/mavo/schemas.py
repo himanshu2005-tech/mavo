@@ -31,7 +31,13 @@ KEYLESS = {"ollama"}
 AutonomyMode = Literal["reactive", "proactive", "continuous"]
 CrewStatus = Literal["active", "paused"]
 TriggerType = Literal[
-    "manual", "interval", "daily", "gmail_message", "calendar_changed", "tasks_changed"
+    "manual",
+    "interval",
+    "daily",
+    "gmail_message",
+    "calendar_changed",
+    "tasks_changed",
+    "whatsapp_message",
 ]
 GoogleResource = Literal["gmail", "calendar", "tasks", "drive", "contacts", "youtube"]
 
@@ -809,7 +815,7 @@ class CrewDraft(BaseModel):
             self.requested_weather |= "weather:read" in capabilities
             self.requested_connector_capabilities = sorted(
                 set(self.requested_connector_capabilities)
-                | {c for c in capabilities if c.startswith(("github:", "feeds:"))}
+                | {c for c in capabilities if c.startswith(("github:", "feeds:", "whatsapp:"))}
             )
             if len(self.requested_actions) > 10:
                 raise ValueError("Crew requests more than the supported action count")
@@ -867,6 +873,8 @@ class CrewDraft(BaseModel):
         self.requested_connector_capabilities = validate_capabilities(
             [
                 *self.requested_connector_capabilities,
+                # Woken by WhatsApp messages, it reads them (whatsapp.py), as gmail_message does.
+                *(["whatsapp:read"] if self.trigger_type == "whatsapp_message" else []),
                 *[
                     action_grant(a.operation)
                     for a in self.requested_actions

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CloudSun, MapPin } from "lucide-react";
 import { GoogleAccountCard } from "../components/GoogleAccountCard";
 import { ConnectorAccounts } from "../components/ConnectorAccounts";
+import { McpConnectorCards } from "../components/McpConnectorCards";
 import { TelegramCard } from "../components/TelegramCard";
 import { PageHeader } from "../components/PageHeader";
 import { BrowserCard } from "../components/BrowserCard";
@@ -113,6 +114,7 @@ export function ResourcesPage({setup=false}:{setup?:boolean}={}) {
         {!setup&&<BrowserCard />}
         <GoogleAccountCard />
         <ConnectorAccounts />
+        <McpConnectorCards />
         {!setup&&<TelegramCard />}
       </section>
       {!setup&&<section aria-label="Access"><h2 className="group-title">Access</h2><ResourceAccess /></section>}

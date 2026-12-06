@@ -53,6 +53,9 @@ class ConnectorRejected(ConnectorError):
     """The provider definitively rejected a request; no replay is authorized."""
 
 
+from mavo.mcp_connectors import SERVERS as MCP_SERVERS
+
+
 class ConnectorHub:
     def __init__(self, factory, credentials, google, transport=None):
         self.factory, self.credentials, self.google = factory, credentials, google
@@ -62,6 +65,16 @@ class ConnectorHub:
         self.on_disconnect = None
         self.feeds = PublicFeeds(factory, transport)
         self.github_auth = None
+        from mavo.mcp_connectors import McpConnectors
+
+        self.mcp = McpConnectors(factory, credentials)  # Notion, Slack (MCP), always present
+        from pathlib import Path
+
+        from mavo.whatsapp import WhatsApp
+
+        # WhatsApp, linked like WhatsApp Web (whatsapp.py); its keys sit beside the credentials.
+        data_dir = getattr(credentials, "directory", None)
+        self.whatsapp = WhatsApp(factory, Path(data_dir).parent if data_dir else Path("."))
 
     @staticmethod
     def key(provider):
@@ -76,6 +89,11 @@ class ConnectorHub:
 
     def status(self, provider):
         from mavo.connection_revocation import read_receipt
+
+        if provider in MCP_SERVERS:
+            return self.mcp.status(provider)
+        if provider == "whatsapp":
+            return self.whatsapp.status()
 
         if provider == "feeds":
             return self.feeds.status()
@@ -120,6 +138,10 @@ class ConnectorHub:
         )
 
     def subject(self, provider):
+        if provider in MCP_SERVERS:
+            return self.mcp.subject(provider)
+        if provider == "whatsapp":
+            return self.whatsapp.subject()
         if provider == "google":
             from mavo.database import GoogleAccount
 
@@ -265,6 +287,8 @@ class ConnectorHub:
         status = self.status(provider)
         if not status["connected"] or (capability and capability not in status["capabilities"]):
             raise ConnectorError(f"Connect {provider.title()} and consent to {capability} first.")
+        if provider in MCP_SERVERS or provider == "whatsapp":
+            return None  # Notion, Slack, WhatsApp keep their own sign-in; connected is enough here
         tokens = json.loads(self.credentials.get(self.key(provider) + "-tokens") or "{}")
         if not tokens.get("access_token"):
             self.invalidate(provider)

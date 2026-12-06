@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = Field(default=8321, ge=1, le=65535)
     data_dir: Path = Path.home() / "AppData" / "Local" / "Mavo"
+    # Mavo's Slack app (public client, PKCE): its Client ID, from the environment or .env.
+    slack_client_id: str = ""
     ollama_url: str = "http://127.0.0.1:11434"
     # How much a local model may read at once (tokens). 8k fits a 3-4B model
     # on a 4 GB graphics card;

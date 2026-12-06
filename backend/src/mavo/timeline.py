@@ -15,6 +15,7 @@ STANDING = {
     "gmail_message": "Runs when a matching email arrives",
     "calendar_changed": "Runs when your calendar changes",
     "tasks_changed": "Runs when your tasks change",
+    "whatsapp_message": "Runs when a WhatsApp message arrives",
     "manual": "Runs when you ask it to",
 }
 

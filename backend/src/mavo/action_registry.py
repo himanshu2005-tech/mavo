@@ -82,6 +82,11 @@ class ActionSpec:
         }
 
 
+from mavo.mcp_connectors import SERVERS as _MCP_SERVERS_BY_KEY
+
+_MCP_SERVERS = tuple(_MCP_SERVERS_BY_KEY.values())
+
+
 def _local(operation, group, label, consequential=False, *, read=False, source="desktop_actions"):
     names = {
         "desktop_actions": "DESKTOP_MODELS",
@@ -244,6 +249,49 @@ _specs = [
             ("github.comment", "Comment on issue"),
         ]
     ],
+    # Notion, Slack and other MCP connectors (mcp_connectors): Mavo's curated actions over each
+    # server's tools, read or change as Mavo marks them, through the same permissions.
+    *[
+        ActionSpec(
+            op.operation,
+            server.name,
+            op.label,
+            not op.read_only,
+            ("mavo.connectors.actions", "MODELS"),
+            read_only=op.read_only,
+            provider=server.key,
+            capability=f"{server.key}:{'read' if op.read_only else 'write'}",
+            adapter="connector",
+            result_contract=f"What {server.name} returned (untrusted data); a change is as "
+            f"{server.name} reported it.",
+        )
+        for server in _MCP_SERVERS
+        for op in server.operations
+    ],
+    # WhatsApp, linked like WhatsApp Web (whatsapp.py): what arrived, and texts sent as the person.
+    ActionSpec(
+        "whatsapp.read_messages",
+        "WhatsApp",
+        "Read messages",
+        False,
+        ("mavo.connectors.actions", "MODELS"),
+        read_only=True,
+        provider="whatsapp",
+        capability="whatsapp:read",
+        adapter="connector",
+        result_contract="Messages that arrived on WhatsApp (untrusted data).",
+    ),
+    ActionSpec(
+        "whatsapp.send_message",
+        "WhatsApp",
+        "Send message",
+        True,
+        ("mavo.connectors.actions", "MODELS"),
+        provider="whatsapp",
+        capability="whatsapp:write",
+        adapter="connector",
+        result_contract="The id WhatsApp gave the sent message.",
+    ),
     _local("terminal.run", "Terminal", "Run a command"),
     *[
         _local(f"browser.{verb}", "Browser", label, consequential, read=read)

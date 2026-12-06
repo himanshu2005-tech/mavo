@@ -14,7 +14,7 @@ import type { AutomationChoice, AutomationInfo, CrewInstance, ProjectInfo, RunAp
 export type { ActionRule } from "../components/ActionAccessEditor";
 
 type SavedRule = ActionRule & {origin?: string};
-interface Entry {operation:string;group:string;label:string;authorized?:boolean;requires_review?:boolean;rule:SavedRule}
+interface Entry {operation:string;group:string;label:string;description?:string;group_help?:string;read_only?:boolean;authorized?:boolean;requires_review?:boolean;rule:SavedRule}
 type Owner = Pick<CrewInstance,"id"|"name"|"status"|"responsibilities">;
 const icons:Record<string,typeof Terminal>={Terminal,Browser:Globe,Windows:AppWindow,Projects:FolderOpen,Mail,Calendar:CalendarDays,Tasks:ListTodo,GitHub:Globe};
 const accessLabel=(rule:ActionRule)=>!rule.enabled?"Off":rule.mode==="restricted"?"With limits":"Without limits";
@@ -41,7 +41,7 @@ export function ActionsPage(){
       {data?.paused&&<p className="notice">Paused. Resume, then run the Crew you want.</p>}
       {error&&<p role="alert" className="notice error-notice">{error}</p>}
       {!data&&!error&&<p role="status" className="flex gap-2 text-xs"><LoaderCircle size={13} className="animate-spin"/>Loading...</p>}
-      {data&&<div className="group-grid">{[...new Set(data.actions.map(a=>a.group))].map(group=><GroupCard key={actor+group} group={group} entries={data.actions.filter(a=>a.group===group)} actor={actor} owner={selected} onSaved={()=>void load()}/>)}</div>}
+      {data&&<div className="group-grid">{[...new Set(data.actions.map(a=>a.group))].map(group=><GroupCard key={actor+group} group={group} entries={data.actions.filter(a=>a.group===group).sort((x,y)=>Number(!!y.read_only)-Number(!!x.read_only))} actor={actor} owner={selected} onSaved={()=>void load()}/>)}</div>}
     </div></>;
 }
 
@@ -55,6 +55,13 @@ const GROUPS:Record<string,{scene:string;note:string}>={
   Calendar:{scene:"schedule",note:"Read and change events"},
   Tasks:{scene:"personal-admin",note:"Read and change tasks"},
   GitHub:{scene:"project",note:"Read repositories and issues"},
+  Notes:{scene:"research",note:"Your .md and .txt notes"},
+  Files:{scene:"operator",note:"Files and folders you allow"},
+  Agents:{scene:"operator",note:"Hand work to a helper"},
+  You:{scene:"personal-admin",note:"Reminders to you"},
+  WhatsApp:{scene:"communication",note:"Read the messages you get, send replies as you"},
+  Notion:{scene:"research",note:"Search and read pages, create and edit them"},
+  Slack:{scene:"communication",note:"Search and read channels, send messages as you"},
 };
 const toneOf=(rule:ActionRule):Tone=>!rule.enabled?"off":rule.mode==="restricted"?"limit":"on";
 
@@ -62,12 +69,14 @@ const toneOf=(rule:ActionRule):Tone=>!rule.enabled?"off":rule.mode==="restricted
 function GroupCard({group,entries,actor,owner,onSaved}:{group:string;entries:Entry[];actor:string;owner?:Owner;onSaved:()=>void}){
   const [open,setOpen]=useState(false);
   const meta=GROUPS[group]??{scene:"operator",note:""};
+  // What the group is for, from Mavo (so "Notes" and "Files" are told apart), else the short note.
+  const help=entries[0]?.group_help||meta.note;
   const on=entries.filter(e=>e.rule.enabled).length;
   const title=["Mail","Calendar","Tasks"].includes(group)?"Google "+group:group;
   return <section className="group-card" data-open={open} style={{["--hue" as string]:HUES[meta.scene]}}>
     <button className="group-top" aria-expanded={open} aria-label={`${title}, ${on} of ${entries.length} on`} onClick={()=>setOpen(!open)}>
       <div className="tile-art" aria-hidden="true"><CrewArt template={meta.scene}/></div>
-      <div className="min-w-0 flex-1 py-3"><h2>{title}</h2><p>{meta.note}</p><div className="mt-2"><Chip tone={on?"on":"off"}>{on} of {entries.length} on</Chip></div></div>
+      <div className="min-w-0 flex-1 py-3"><h2>{title}</h2><p>{help}</p><div className="mt-2"><Chip tone={on?"on":"off"}>{on} of {entries.length} on</Chip></div></div>
       <ChevronDown className="caret" size={18}/>
     </button>
     {open&&<div className="group-rows">{entries.map(entry=><ActionRow key={actor+entry.operation} entry={entry} owner={owner} onSaved={onSaved}/>)}{group==="Projects"&&<><ProjectList/><AutomationList/></>}</div>}
@@ -151,8 +160,8 @@ function ProjectList(){
 
 function ActionRow({entry,owner,onSaved}:{entry:Entry;owner?:Owner;onSaved:()=>void}){
   const [open,setOpen]=useState(false);
-  return <div className="action-row"><button className="flex w-full items-center justify-between gap-3 text-left" aria-expanded={open} aria-label={"Configure "+entry.label} onClick={()=>setOpen(!open)}><span className="text-[13.5px] font-medium">{entry.label}</span><span className="ml-auto"><Chip tone={toneOf(entry.rule)}>{!owner?"Default: ":""}{accessLabel(entry.rule)}</Chip></span><ChevronDown size={13} className={open?"rotate-180":""}/></button>
-    {open&&<div className="mt-4 space-y-5 border-t border-line pt-4"><RuleEditor entry={entry} owner={owner} onSaved={onSaved}/>{!owner&&<Assignments operation={entry.operation} label={entry.label}/>}</div>}
+  return <div className="action-row"><button className="flex w-full items-center justify-between gap-3 text-left" aria-expanded={open} aria-label={"Configure "+entry.label} onClick={()=>setOpen(!open)}><span className="action-what"><span className="action-name"><span className="mcp-tag" data-kind={entry.read_only?"read":"change"}>{entry.read_only?"Read":"Changes"}</span>{entry.label}</span>{entry.description&&<small>{entry.description}</small>}</span><span className="ml-auto shrink-0"><Chip tone={toneOf(entry.rule)}>{!owner?"Default: ":""}{accessLabel(entry.rule)}</Chip></span><ChevronDown size={13} className={open?"rotate-180":""}/></button>
+    {open&&<div className="rule-panel"><RuleEditor entry={entry} owner={owner} onSaved={onSaved}/>{!owner&&<Assignments operation={entry.operation} label={entry.label}/>}</div>}
   </div>;
 }
 
@@ -162,15 +171,21 @@ function RuleEditor({entry,owner,onSaved}:{entry:Entry;owner?:Owner;onSaved:()=>
   const [error,setError]=useState<string|null>(null);
   const [saved,setSaved]=useState(false);
   useEffect(()=>{setRule(entry.rule);},[entry.rule]);
+  // Save shows only once something changed: a red Save under every Crew read as an alarm.
+  const changed=JSON.stringify(rule)!==JSON.stringify(entry.rule);
   async function save(){setBusy(true);setError(null);try{await api.saveActionPolicy(entry.operation,rule,owner?.id);if(owner){useAppStore.getState().setCrew(await api.crew());useAppStore.getState().setSetupDrafts(await api.crewDrafts());}setSaved(true);onSaved();}catch(e){setError(e instanceof Error?e.message:"Could not save access.");}finally{setBusy(false);}}
-  return <fieldset className="min-w-0 space-y-3 rounded-lg border border-line p-4" aria-label={owner?entry.label+" for "+owner.name:"Defaults for "+entry.label}><legend className="px-1 text-xs font-medium text-zinc-200">{owner?owner.name:"Defaults for new Crew"}</legend>
-    <p className="text-[11px] text-zinc-500">{owner?(owner.status==="draft"?"Setup draft · not activated":accessLabel(entry.rule)):"Also applies to your manual actions. Changing this does not alter existing Crew."}</p>
+  const sub=owner?(owner.status==="draft"?"Setup draft, not turned on yet":null):"Also used for actions you start yourself. Existing Crew keep their own setting.";
+  return <section role="group" className="rule-card" data-default={!owner||undefined} data-changed={changed||undefined} aria-label={owner?entry.label+" for "+owner.name:"Defaults for "+entry.label}>
+    <header className="rule-head">
+      {owner?<span className="rule-dot" aria-hidden="true">{owner.name.trim()[0]?.toUpperCase()}</span>:null}
+      <div className="min-w-0 flex-1"><h4>{owner?owner.name:"Default for new Crew"}</h4>{sub&&<p>{sub}</p>}</div>
+    </header>
     <ActionAccessEditor key={JSON.stringify(entry.rule)} operation={entry.operation} canAsk={!!entry.requires_review} value={rule} onChange={v=>{setRule(v);setSaved(false);}}/>
-    {entry.authorized===false&&!isLocal(entry.operation)&&<p className="notice">This Crew also needs matching account access in its setup.</p>}
-    <div className="flex items-center gap-3"><button className="btn-primary" disabled={busy} onClick={()=>void save()}>{busy?<LoaderCircle size={12} className="animate-spin"/>:<Save size={12}/>}Save</button>{saved&&<span role="status" className="text-xs text-zinc-500">Saved</span>}</div>
+    {entry.authorized===false&&!isLocal(entry.operation)&&rule.enabled&&<p className="rule-warn">It also needs this account access in its setup before it can use it.</p>}
+    {(changed||saved)&&<div className="rule-foot">{changed?<><button className="btn-primary" disabled={busy} onClick={()=>void save()}>{busy?<LoaderCircle size={12} className="animate-spin"/>:<Save size={12}/>}Save</button><button className="btn-quiet" disabled={busy} onClick={()=>setRule(entry.rule)}>Undo</button></>:<span role="status">Saved</span>}</div>}
     {owner&&entry.operation==="browser.open"&&entry.rule.enabled&&<BrowserSignIn crew={owner}/>}
     {error&&<p role="alert" className="notice error-notice">{error}</p>}
-  </fieldset>;
+  </section>;
 }
 
 function Assignments({operation,label}:{operation:string;label:string}){
@@ -178,7 +193,14 @@ function Assignments({operation,label}:{operation:string;label:string}){
   const [error,setError]=useState<string|null>(null);
   async function load(){try{setItems(await api.actionAssignments(operation));setError(null);}catch(e){setError(String(e));}}
   useEffect(()=>{let active=true;void api.actionAssignments(operation).then(v=>{if(active)setItems(v);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[operation]);
-  return <div className="space-y-4" aria-label={"Crew access for "+label}><h3 className="text-xs font-medium">Crew access</h3>{error&&<p role="alert" className="notice error-notice">{error}</p>}{!items&&!error&&<p className="text-xs text-zinc-500">Loading Crew access...</p>}{items?.length===0&&<p className="text-xs text-zinc-500">No Crew ready for access yet. Finish the setup questions first.</p>}{items?.map(item=><RuleEditor key={item.id} owner={item} entry={{operation,label,group:"",authorized:item.authorized,rule:item.rule}} onSaved={()=>void load()}/>)}</div>;
+  const on=items?.filter(i=>i.rule.enabled).length??0;
+  return <div className="rule-crew" aria-label={"Crew access for "+label}>
+    <h3>Each Crew{items?.length?<span>{on} of {items.length} allowed</span>:null}</h3>
+    {error&&<p role="alert" className="notice error-notice">{error}</p>}
+    {!items&&!error&&<p className="rule-empty">Loading…</p>}
+    {items?.length===0&&<p className="rule-empty">No Crew ready for access yet. Finish the setup questions first.</p>}
+    {!!items?.length&&<div className="rule-list">{items.map(item=><RuleEditor key={item.id} owner={item} entry={{operation,label,group:"",authorized:item.authorized,rule:item.rule}} onSaved={()=>void load()}/>)}</div>}
+  </div>;
 }
 
 /** Scripts the person approved and chose to keep: when they last ran, and a way to run or remove them. */

@@ -501,6 +501,7 @@ def trigger_words(crew) -> str:
         "gmail_message": "when new mail arrives (the run is given the new mail)",
         "calendar_changed": "when the calendar changes",
         "tasks_changed": "when tasks change",
+        "whatsapp_message": "when a WhatsApp message arrives (the run is given the new messages)",
         "daily": "at set times each day",
     }.get(kind, "when the person asks")
 

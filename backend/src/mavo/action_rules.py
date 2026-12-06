@@ -19,6 +19,7 @@ from pydantic import (
 )
 from sqlalchemy import func, select
 
+from mavo.action_help import describe, group_help
 from mavo.action_registry import ALWAYS_ASKS as ALWAYS_ASKS
 from mavo.action_registry import CATALOG as CATALOG
 from mavo.action_registry import LOCAL_SERVICES as LOCAL_SERVICES
@@ -1048,6 +1049,9 @@ def build_policy_api(engine, runtime):
                         "operation": op,
                         "group": group,
                         "label": label,
+                        # What it is, in one sentence, and what its group is for.
+                        "description": describe(op),
+                        "group_help": group_help(group),
                         "requires_review": risk,
                         "read_only": op in LOOKS_ONLY,
                         "confirmation": confirmation(op),
