@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 # A two-member news agent reads ~40 headlines in 3-5 model calls, with room for one try again
 # in the same run: 240 seconds ran out on it.
 FIRST_RUN_TIMEOUT = 360
-BROWSER_FIRST_RUN_TIMEOUT = 420
+# A browsing agent explores the site on its own for at most 3 minutes in its test; if it has not
+# found its page by then, the person is offered to show it the way once (Let me drive).
+BROWSER_FIRST_RUN_TIMEOUT = 180
 
 
 def is_verification(session, crew):
@@ -410,6 +412,7 @@ async def verify_once(runtime, crew_id, sample=None):
         limit = BROWSER_FIRST_RUN_TIMEOUT if browsing else FIRST_RUN_TIMEOUT
         record["limit_seconds"] = limit * (2 if thorough else 1)
         record["level"] = "thorough" if thorough else "quick"  # shown: which test is running
+        record["explore"] = browsing  # shown as "Exploring the site, up to 3:00"
         shown_at = 0.0
         async with asyncio.timeout(record["limit_seconds"]):
             await runtime.work(adapter_id)
@@ -579,6 +582,13 @@ async def verify_once(runtime, crew_id, sample=None):
         raise
     except (ValueError, TimeoutError) as exc:
         message = str(exc) or "First-run verification timed out"
+        if record.get("explore"):
+            # It could not find its way on the site in time (or got stuck there): the person
+            # can show it once, and its route is walked on every run after (show_steps.py).
+            record["teach"] = True
+            if isinstance(exc, TimeoutError):
+                minutes = round(record.get("limit_seconds", BROWSER_FIRST_RUN_TIMEOUT) / 60)
+                message = f"It explored the site for {minutes} minutes without finding its page."
         reason, _, partial = message.partition("\nPartial source results")
         if partial:
             record["preview"] = "Partial source results" + partial[:2500]
@@ -654,6 +664,8 @@ SAMPLE_SHAPES = {
     '"status": "needsAction"}',
     "drive": '{"name": "...", "mimeType": "...", "modifiedTime": "ISO"}',
     "contacts": '{"name": "...", "email": "name@example.com", "phone": "..."}',
+    "whatsapp": '{"name": "who sent it", "text": "the message", "group": false, '
+    '"chat_name": "the name of the group, only for a group"}',
 }
 # Said with every sample, wherever it is shown.
 SAMPLE_NOTE = (
@@ -679,6 +691,14 @@ def sample_sources(source) -> list[str]:
         for p in source.permissions
         if p.startswith("google:") and p.endswith(":read")
     }
+    # WhatsApp too: a WhatsApp agent's sample was written as calendar events, its WhatsApp read
+    # found nothing, and its test passed on "Nothing new." having tested nothing.
+    if (
+        "whatsapp:read" in source.permissions
+        or "whatsapp:read" in (draft.get("requested_connector_capabilities") or [])
+        or getattr(source, "trigger_type", None) == "whatsapp_message"
+    ):
+        reads.add("whatsapp")
     return sorted(r for r in reads if r in SAMPLE_SHAPES)
 
 
@@ -748,6 +768,13 @@ def safe_sample(value, sources: list[str]) -> dict:
                 item.setdefault("thread_id", item["id"])
                 item["labels"] = ["INBOX", "UNREAD", "SAMPLE"]
                 item["date"] = arrived(item.get("date"))
+            if resource == "whatsapp":
+                # Arrived a minute ago, from a number that is nobody's (555 is never assigned).
+                from datetime import datetime
+
+                item["chat"] = item["sender"] = f"1555000{index:04d}@s.whatsapp.net"
+                item["at"] = int(datetime.now().timestamp() * 1000) - 60_000 * (index + 1)
+                item["group"] = bool(item.get("group"))
             kept.append(item)
         if kept:
             out[resource] = kept
@@ -838,10 +865,20 @@ def sample_line(sample: dict) -> str:
     """'a sample email from Ananya <ananya@example.com>: Interview': what it was tested with."""
     parts = []
     for resource, items in sample.items():
-        name = {"gmail": "email", "calendar": "event", "tasks": "task", "contacts": "contact"}.get(
-            resource, "item"
-        )
+        name = {
+            "gmail": "email",
+            "calendar": "event",
+            "tasks": "task",
+            "contacts": "contact",
+            "whatsapp": "WhatsApp message",
+        }.get(resource, "item")
         for item in items:
+            if resource == "whatsapp":
+                parts.append(
+                    f"a sample {name} from {item.get('name') or 'someone'}: "[:80]
+                    + str(item.get("text") or "")[:120]
+                )
+                continue
             title = (
                 item.get("subject")
                 or item.get("summary")

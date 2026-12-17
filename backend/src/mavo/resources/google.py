@@ -283,6 +283,64 @@ class GoogleResourcePool:
             ]
             return fresh, baseline, events
 
+    # The inbox tabs a person's own mail lands in. Promotions and Social filled a busy inbox's
+    # newest 60 with a single day of offers, and 30 days of job mail went unread.
+    PERSON_TABS = (
+        ("INBOX", "CATEGORY_PERSONAL"),
+        ("INBOX", "CATEGORY_UPDATES"),
+        ("INBOX", "CATEGORY_FORUMS"),
+    )
+
+    async def inbox_since(
+        self,
+        after_ms: int,
+        before_ms: int | None = None,
+        limit: int = 60,
+        tabs: tuple = (("INBOX",),),
+    ):
+        """Inbox mail (subjects and senders) from a moment on, newest first, a page of 20 at a
+        time: what an agent with only the read grant may see of a window ("the last 30 days").
+        Gmail's search needs the email-contents grant; this list does not. Each tab (a set of
+        labels) is listed back to the start, and the newest `limit` of them all are kept."""
+        semaphore = asyncio.Semaphore(4)
+
+        async def read(item):
+            async with semaphore:
+                return await self.mail_metadata(item["id"])
+
+        async def tab(labels) -> tuple[list, bool]:
+            found, page = [], None
+            while len(found) < limit:
+                params = {
+                    "labelIds": list(labels) if len(labels) > 1 else labels[0],
+                    "maxResults": 20,
+                    **({"pageToken": page} if page else {}),
+                }
+                listing = await self.get("gmail", "/users/me/messages", params)
+                items = await asyncio.gather(*(read(i) for i in listing.get("messages", [])))
+                older = False
+                for item in items:
+                    when = int(item.get("internal_date") or 0)
+                    if when < after_ms:
+                        older = True
+                        continue
+                    if before_ms is None or when < before_ms:
+                        found.append(item)
+                page = listing.get("nextPageToken")
+                if older or not page:
+                    return found, False
+            return found, True
+
+        found, more, seen = [], False, set()
+        for items, cut in [await tab(labels) for labels in tabs]:
+            more = more or cut
+            for item in items:
+                if item.get("id") not in seen:
+                    seen.add(item.get("id"))
+                    found.append(item)
+        found.sort(key=lambda m: int(m.get("internal_date") or 0), reverse=True)
+        return found[:limit], more or len(found) > limit
+
     async def _gmail_since(self, cursor):
         events = []
         history_id = str(cursor["history_id"])
@@ -304,7 +362,10 @@ class GoogleResourcePool:
                     removed.get("message", {}).get("id")
                     for removed in change.get("labelsRemoved", [])
                     if "INBOX" in removed.get("labelIds", [])
-                } | {gone.get("message", {}).get("id") for gone in change.get("messagesDeleted", [])}
+                } | {
+                    gone.get("message", {}).get("id")
+                    for gone in change.get("messagesDeleted", [])
+                }
                 if left - {None}:
                     items = [old for old in items if old.get("id") not in left]
                 for added in change.get("messagesAdded", []):

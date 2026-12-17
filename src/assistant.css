@@ -256,8 +256,10 @@
 :root .status-orb { background: #111113 !important; color: #fff !important; }
 :root .status-orb:hover { background: #1c1c1f !important; }
 :root .status-orb .orb-mark { width: 21px; height: 21px; }
-:root .critique { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
-:root .critique-head { flex: 1; min-width: 0; }
+/* Its heading on one line, what it found under it, then its two buttons under that. */
+:root .critique { display: block; }
+:root .critique-head { width: 100%; }
+:root .critique-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0 2px 29px; }
 :root .critique-fix { padding: 6px 16px !important; font-size: 13px; }
 :root .critique-body { flex-basis: 100%; }
 .mavo-ask { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; padding: 8px 8px 8px 12px; border-radius: 14px; background: var(--as-raised); }

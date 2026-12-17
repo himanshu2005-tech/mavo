@@ -304,11 +304,11 @@ def test_mavo_core_designs_each_crew_with_a_fixed_procedure_and_splits_only_for_
         "(1) OUTCOME",
         "(2) TRIGGER",
         "(3) WORK",
-        "(4) SPLIT TEST",
+        "(4) ONE AGENT",
+        "SPLIT TEST (browsing or code only)",
         "(5) SHAPE",
         "(6) LEAST ACCESS",
         "(7) BUDGET",
-        "(8) TEAM PREFERENCE",
     ]
     positions = [prompt.index(step) for step in steps]
     assert positions == sorted(positions)  # in this order
@@ -322,6 +322,11 @@ def test_mavo_core_designs_each_crew_with_a_fixed_procedure_and_splits_only_for_
         assert reason in prompt
     assert "a monitor, a digest, an alert, a reminder or a lookup is ONE agent" in prompt
     assert "Never add a manager" in prompt
+    # An agent that reads and acts is one agent: Mavo gathers, plans, checks and does for it.
+    assert "TEAM PREFERENCE" not in prompt and "Never draw extra agents" in prompt
+    # A place it writes to (a Notion page) it may also make, and it asks when where is unclear.
+    assert "(6d) PLACES IT WRITES TO" in prompt and "notion.create_page" in prompt
+    assert "create it when it is missing" in prompt
 
 
 def test_a_two_agent_planner_reads_mail_in_one_agent_and_schedules_in_another(planning, action_env):

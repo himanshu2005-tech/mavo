@@ -123,7 +123,9 @@ def derive_evidence(session, worker_id, since, report: str) -> list[dict]:
         select(ActionRequest).where(
             ActionRequest.crew_id == worker_id,
             ActionRequest.created_at >= since,
-            ActionRequest.operation.in_(["browser.read", "browser.search", "browser.open"]),
+            ActionRequest.operation.in_(
+                ["browser.read", "browser.search", "browser.open", "browser.fetch"]
+            ),
             ActionRequest.status == "completed",
         )
     ).all()
@@ -206,7 +208,7 @@ def ground_evidence(session, worker_id, since, report: str) -> list[dict]:
         .where(
             ActionRequest.crew_id == worker_id,
             ActionRequest.created_at >= since,
-            ActionRequest.operation == "browser.read",
+            ActionRequest.operation.in_(["browser.read", "browser.fetch"]),
             ActionRequest.status == "completed",
         )
         .order_by(ActionRequest.created_at.desc())
@@ -246,7 +248,9 @@ def verify_sources(session, worker_id, since, evidence, *, require_listings=Fals
         select(ActionRequest).where(
             ActionRequest.crew_id == worker_id,
             ActionRequest.created_at >= since,
-            ActionRequest.operation.in_(["browser.read", "browser.search", "browser.open"]),
+            ActionRequest.operation.in_(
+                ["browser.read", "browser.search", "browser.open", "browser.fetch"]
+            ),
             ActionRequest.status == "completed",
         )
     ).all()

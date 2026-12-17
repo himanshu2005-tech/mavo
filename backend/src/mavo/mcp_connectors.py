@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import time
 import webbrowser
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
@@ -27,6 +28,8 @@ from urllib.parse import parse_qs, urlparse
 from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, model_validator
+
+from .sign_in_page import CSP, sign_in_page
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +179,11 @@ def capability_of(operation: str) -> str:
 # ---- the arguments an agent sees: the server's own live schema --------------------------------
 
 _SCHEMAS: dict[str, dict] = {}  # operation -> the tool's inputSchema, from its last tools/list
+# operation -> the server's own instructions for the tool (how to fill it in): without them an
+# agent guessed Notion's older API (a "children" list, a "workspace" parent) and was refused.
+_GUIDES: dict[str, str] = {}
+GUIDE_CHARS = 4000  # of a tool's instructions an agent reads
+DESCRIPTION_CHARS = 8000  # kept from the server's tool list
 
 
 # Never an argument of a service's tool: an agent cannot slip its own approval into a call.
@@ -194,9 +202,17 @@ class McpArguments(BaseModel):
     def declared_only(cls, data):
         if not isinstance(data, dict):
             raise ValueError("Arguments must be an object")
-        reserved = sorted(k for k in data if RESERVED.match(str(k)))
+        # An empty value is the same as leaving it out ('"parent": {}' was refused by Notion as
+        # "page_id is a required property", '"description": null' as "not a string"): the
+        # server's own default applies.
+        data = {k: v for k, v in data.items() if v is not None and v != {}}
+        reserved =sorted(k for k in data if RESERVED.match(str(k)))
         if reserved:
             raise ValueError("Not an argument of this action: " + ", ".join(reserved))
+        if cls.operation == "notion.create_database":
+            data = database_tidied(data)
+        if cls.operation == "notion.create_page":
+            data = pages_tidied(data)
         schema = _SCHEMAS.get(cls.operation)
         if schema is None:
             server, _ = OPERATIONS[cls.operation]
@@ -204,7 +220,203 @@ class McpArguments(BaseModel):
         unknown = sorted(k for k in data if k not in (schema.get("properties") or {}))
         if unknown:
             raise ValueError("Not an argument of this action: " + ", ".join(unknown))
+        return hoisted(data, schema)
+
+
+DDL_TYPES = {
+    "title": "TITLE", "rich_text": "RICH_TEXT", "text": "RICH_TEXT", "date": "DATE",
+    "people": "PEOPLE", "person": "PEOPLE", "checkbox": "CHECKBOX", "url": "URL",
+    "email": "EMAIL", "phone_number": "PHONE_NUMBER", "phone": "PHONE_NUMBER", "files": "FILES",
+    "number": "NUMBER", "select": "SELECT", "multi_select": "MULTI_SELECT", "status": "SELECT",
+    "created_time": "CREATED_TIME", "last_edited_time": "LAST_EDITED_TIME",
+}
+DDL_COLORS = {
+    "default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red",
+}
+
+
+def _ddl_column(name: str, spec) -> str | None:
+    """One column of a CREATE TABLE line from the way Notion's own API writes a property
+    ({"select": {"options": [...]}}, {"type": "number"}, or just "rich_text")."""
+    kind, body = None, {}
+    if isinstance(spec, str):
+        kind = spec
+    elif isinstance(spec, dict):
+        kind = spec.get("type") if isinstance(spec.get("type"), str) else None
+        if kind is None:
+            kind = next((k for k in spec if k.lower() in DDL_TYPES), None)
+        body = spec.get(kind) if kind and isinstance(spec.get(kind), dict) else spec
+    ddl = DDL_TYPES.get(str(kind or "").strip().lower().replace(" ", "_"))
+    if not ddl:
+        return None
+    column = '"' + str(name).replace('"', "'")[:100] + '" ' + ddl
+    if ddl in {"SELECT", "MULTI_SELECT"}:
+        options = []
+        for option in (body or {}).get("options") or []:
+            label = option.get("name") if isinstance(option, dict) else option
+            label = re.sub(r"[,']", "", str(label or "")).strip()[:100]
+            if not label:
+                continue
+            color = option.get("color") if isinstance(option, dict) else None
+            options.append(f"'{label}'" + (f":{color}" if color in DDL_COLORS else ""))
+        column += f"({', '.join(options)})" if options else ""
+        if not options:
+            column = column[: -len(ddl)] + "RICH_TEXT"  # a choice with no choices is text
+    elif ddl == "NUMBER":
+        fmt = (body or {}).get("format")
+        if isinstance(fmt, str) and re.fullmatch(r"[a-z_]{1,30}", fmt) and fmt != "number":
+            column += f" FORMAT '{fmt}'"
+    return column
+
+
+# Column types agents wrote the way SQL does: Notion refused "TEXT" again and again.
+DDL_SQL_TYPES = {
+    "TEXT": "RICH_TEXT", "STRING": "RICH_TEXT", "VARCHAR": "RICH_TEXT", "CHAR": "RICH_TEXT",
+    "RICHTEXT": "RICH_TEXT", "LONGTEXT": "RICH_TEXT", "INTEGER": "NUMBER", "INT": "NUMBER",
+    "FLOAT": "NUMBER", "DECIMAL": "NUMBER", "REAL": "NUMBER", "DOUBLE": "NUMBER",
+    "PERCENT": "NUMBER", "BOOLEAN": "CHECKBOX", "BOOL": "CHECKBOX", "DATETIME": "DATE",
+    "TIMESTAMP": "DATE", "LINK": "URL", "TAGS": "MULTI_SELECT", "MULTISELECT": "MULTI_SELECT",
+    "PHONE": "PHONE_NUMBER", "PERSON": "PEOPLE", "STATUS": "SELECT",
+}
+UUID_LIKE = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}", re.I)
+
+
+def _real_parent(parent) -> bool:
+    """A parent that names a real page or data source by its id."""
+    if isinstance(parent, dict):
+        return any(
+            isinstance(value, str) and UUID_LIKE.search(value)
+            for key, value in parent.items()
+            if key != "type"
+        )
+    return isinstance(parent, str) and bool(UUID_LIKE.search(parent))
+
+
+def ddl_tidied(line: str) -> str:
+    """A CREATE TABLE line Notion takes: SQL column types become Notion's ("Subtopic" TEXT was
+    refused nine times in one run), and exactly one column is the title (two failed; the first
+    stays the title, the others are text; with none, the first column is the title)."""
+    line = re.sub(
+        r'("[^"]+"\s+)([A-Za-z_]+)\b',
+        lambda m: m[1] + DDL_SQL_TYPES.get(m[2].upper(), m[2]),
+        line,
+    )
+    line = re.sub(r"\b(MULTI_SELECT|SELECT)\(\s*\)", r"\1", line, flags=re.I)  # no options
+    seen = []
+
+    def one_title(match):
+        seen.append(match)
+        return match[0] if len(seen) == 1 else match[1] + "RICH_TEXT"
+
+    line = re.sub(r'("[^"]+"\s+)TITLE\b', one_title, line, flags=re.I)
+    if not seen:
+        line = re.sub(r'(\(\s*"[^"]+"\s+)[A-Za-z_]+(?:\([^)]*\))?', r"\1TITLE", line, count=1)
+    return line
+
+
+def pages_tidied(data: dict) -> dict:
+    """New Notion pages as their tool takes them: a list of pages, each titled in its
+    properties. Agents wrote {"title": ..., "content": ...} for one page, or put "title" on each
+    page; Notion refused both ("'title' was unexpected"), and a 2-month plan was never saved."""
+    data = dict(data)
+    if "pages" not in data and ("title" in data or "content" in data):
+        page = {k: data.pop(k) for k in ("title", "content", "properties", "icon") if k in data}
+        data["pages"] = [page]
+    pages = data.get("pages")
+    if isinstance(pages, dict):
+        pages = [pages]
+    if not isinstance(pages, list):
         return data
+    tidy = []
+    for page in pages:
+        if isinstance(page, dict) and "title" in page:
+            page = dict(page)
+            title = page.pop("title")
+            properties = page.get("properties") if isinstance(page.get("properties"), dict) else {}
+            if isinstance(title, str) and not properties.get("title"):
+                page["properties"] = {**properties, "title": title}
+        tidy.append(page)
+    data["pages"] = tidy
+    return data
+
+
+def database_tidied(data: dict) -> dict:
+    """A new Notion database's details as its tool takes them. Agents wrote the columns the way
+    Notion's API does ({"Topic": {"title": {}}, ...}, sometimes as JSON text, sometimes the
+    whole request inside "schema"), and a workspace parent ({"type": "workspace"}) the tool
+    reads as a missing page: three tries failed, and the agent made a "tasks" database instead.
+    The same columns become the CREATE TABLE line it asks for; anything else is left as is."""
+    data = dict(data)
+    parent = data.get("parent")
+    if isinstance(parent, dict) and not parent.get("page_id") and (
+        parent.get("workspace") or parent.get("type") == "workspace"
+    ):
+        data.pop("parent")  # left out, the database is made at the top of their workspace
+    elif parent is not None and not _real_parent(parent):
+        # A made-up parent ("memory", {"page_id": "memory"}): refused every time. Left out,
+        # the database is made at the top of their workspace.
+        data.pop("parent")
+    for key in ("instructions_version", "skill"):
+        data.pop(key, None)  # words of the agent's own, not the tool's
+    if not data.get("database_type"):
+        data.pop("database_type", None)
+    columns = data.get("schema")
+    if isinstance(columns, str) and columns.strip().upper().startswith("CREATE TABLE"):
+        data["schema"] = ddl_tidied(columns)
+        return data
+    if isinstance(columns, str) and columns.strip().startswith("{"):
+        try:
+            columns = json.loads(columns)
+        except ValueError:
+            return data
+    if not isinstance(columns, dict):
+        return data
+    if isinstance(columns.get("properties"), dict):
+        if isinstance(columns.get("title"), str) and not data.get("title"):
+            data["title"] = columns["title"][:200]
+        columns = columns["properties"]
+    made, titled = [], False
+    for name, spec in columns.items():
+        column = _ddl_column(name, spec)
+        if column is None:
+            continue
+        if column.endswith(" TITLE"):
+            if titled:  # one title column: the others are text
+                column = column[: -len("TITLE")] + "RICH_TEXT"
+            titled = True
+        made.append(column)
+    if made:
+        data["schema"] = "CREATE TABLE (" + ", ".join(made) + ")"
+        data.pop("database_type", None)
+    return data
+
+
+def hoisted(data: dict, schema: dict) -> dict:
+    """A field the tool takes once for a whole batch, written instead on each item ("parent"
+    on every Notion page, when the tool takes one parent for all): ten batches of database rows
+    were refused for it. It is moved up when every item gives the same value, and only when the
+    items do not take that field themselves; anything else is left for the server to refuse."""
+    top = schema.get("properties") or {}
+    for name, value in list(data.items()):
+        items_schema = (top.get(name) or {}).get("items") or {}
+        allowed = items_schema.get("properties")
+        if not isinstance(value, list) or not isinstance(allowed, dict) or not value:
+            continue
+        if not all(isinstance(item, dict) for item in value):
+            continue
+        for key in top:
+            if key in allowed or key == name or not all(key in item for item in value):
+                continue
+            first = value[0][key]
+            if any(item[key] != first for item in value) or (
+                key in data and data[key] != first
+            ):
+                continue
+            data = {**data, key: first, name: [
+                {k: v for k, v in item.items() if k != key} for item in value
+            ]}
+            value = data[name]
+    return data
 
 
 def _model_for(operation: str):
@@ -217,7 +429,11 @@ def _model_for(operation: str):
         def model_json_schema(cls, *args, **kwargs):  # noqa: ARG003 - pydantic's signature
             schema = _SCHEMAS.get(operation)
             if schema:
-                return {**schema, "description": op.hint or op.label, "additionalProperties": False}
+                said = op.hint or op.label
+                guide = _GUIDES.get(operation)
+                if guide:
+                    said += f"\n\n{server.name}'s own instructions for this action:\n{guide}"
+                return {**schema, "description": said, "additionalProperties": False}
             return {
                 "type": "object",
                 "description": f"{op.hint} Connect {server.name} to use it.",
@@ -257,6 +473,49 @@ class Storage:
 
     async def set_tokens(self, tokens):
         self.credentials.set(self.token_key, tokens.model_dump_json())
+        # When it runs out, as a time: the token only says "for N seconds from now", which a
+        # later call (a new sign-in helper) cannot know. Without it, a token Notion ended after
+        # an hour was sent anyway, refused, and the sign-in called expired, never refreshed.
+        if tokens.expires_in:
+            self.credentials.set(self.expires_key, str(time.time() + int(tokens.expires_in)))
+        else:
+            self._drop(self.expires_key)
+
+    @property
+    def expires_key(self):
+        return f"mcp-{self.server.key}-expires"
+
+    @property
+    def metadata_key(self):
+        return f"mcp-{self.server.key}-auth-server"
+
+    def expires_at(self) -> float | None:
+        """When the saved access token runs out; None when that was never recorded."""
+        raw = self.credentials.get(self.expires_key)
+        try:
+            return float(raw) if raw else None
+        except ValueError:
+            return None
+
+    def auth_metadata(self):
+        """The sign-in server's details (where to refresh), kept from the last sign-in."""
+        from mcp.shared.auth import OAuthMetadata
+
+        raw = self.credentials.get(self.metadata_key)
+        try:
+            return OAuthMetadata.model_validate_json(raw) if raw else None
+        except Exception:  # noqa: BLE001 - found again by the next full sign-in
+            return None
+
+    def keep_metadata(self, metadata) -> None:
+        if metadata is not None:
+            self.credentials.set(self.metadata_key, metadata.model_dump_json())
+
+    def _drop(self, key):
+        try:
+            self.credentials.delete(key)
+        except Exception:  # noqa: BLE001 - already gone
+            pass
 
     async def get_client_info(self):
         from mcp.shared.auth import OAuthClientInformationFull
@@ -281,11 +540,8 @@ class Storage:
         self.credentials.set(self.client_key, client_info.model_dump_json())
 
     def forget(self):
-        for key in (self.token_key, self.client_key):
-            try:
-                self.credentials.delete(key)
-            except Exception:  # noqa: BLE001 - already gone
-                pass
+        for key in (self.token_key, self.client_key, self.expires_key, self.metadata_key):
+            self._drop(key)
 
 
 def fixed_client_id(server: McpServer) -> str | None:
@@ -323,7 +579,8 @@ BUILT_IN_CLIENT_IDS: dict[str, str] = {"slack": "12792733892119.12794967057031"}
 class Callback:
     """Listens on localhost:47821 for the one redirect of a sign-in, then stops."""
 
-    def __init__(self):
+    def __init__(self, app: str | None = None):
+        self.app = app  # named on the page the browser shows, under "Mavo Connected"
         self.result: asyncio.Future | None = None
         self.server = None
 
@@ -340,14 +597,15 @@ class Callback:
                 url = urlparse(target)
                 query = {k: v[0] for k, v in parse_qs(url.query).items()}
                 ok = url.path == "/callback" and ("code" in query or "error" in query)
-                body = (
-                    "<h2>Mavo is connected.</h2><p>You can close this tab.</p>"
-                    if ok and "code" in query
-                    else "<h2>Sign-in did not finish.</h2><p>Go back to Mavo and try again.</p>"
-                )
+                body = sign_in_page(ok and "code" in query, self.app).encode()
                 writer.write(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                    b"Connection: close\r\n\r\n" + body.encode()
+                    (
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                        f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
+                        f"Referrer-Policy: no-referrer\r\nContent-Security-Policy: {CSP}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode()
+                    + body
                 )
                 await writer.drain()
                 if ok and not self.result.done():
@@ -376,6 +634,12 @@ class Callback:
 
 class McpError(RuntimeError):
     pass
+
+
+class McpRefused(McpError):
+    """Nothing was done: refused before it was sent (not connected, sign-in, the arguments),
+    or the service answered that it would not. Said as a failure with its reason, never as
+    "outcome uncertain"."""
 
 
 # ---- the connector itself -----------------------------------------------------------------------
@@ -418,6 +682,14 @@ class McpConnectors:
                 session.add(WorkspaceSetting(key=f"connector-{key}", value=value))
             session.commit()
 
+    def _relist(self, key, tools):
+        account = self.account(key) or {}
+        if not account.get("connected"):
+            return
+        self.tools[key] = _listed(tools)
+        self._index(key)
+        self._save_account(key, {**account, "tools": self.tools[key], "described": True})
+
     def _load_tools(self, key):
         account = self.account(key) or {}
         self.tools[key] = account.get("tools", [])
@@ -429,8 +701,10 @@ class McpConnectors:
             tool = self.resolve(key, op, names)
             if tool:
                 _SCHEMAS[op.operation] = tool.get("inputSchema") or {}
+                _GUIDES[op.operation] = (tool.get("description") or "").strip()[:GUIDE_CHARS]
             else:
                 _SCHEMAS.pop(op.operation, None)
+                _GUIDES.pop(op.operation, None)
 
     @staticmethod
     def resolve(key, op: McpOperation, names: dict):
@@ -517,10 +791,41 @@ class McpConnectors:
         from mcp.shared.auth import OAuthClientMetadata
 
         async def open_browser(url: str):
+            if callback is None:
+                # An agent's call, not the person pressing Connect: never a browser tab out of
+                # nowhere. Only a refresh that failed gets here.
+                raise McpError(f"{server.name} sign-in has expired. Connect it again.")
             self.signing_in[server.key] = {"state": "waiting", "url": url}
             webbrowser.open(url)
 
-        return OAuthClientProvider(
+        class Renewing(OAuthClientProvider):
+            """The SDK's sign-in, which also knows when the saved token runs out and where to
+            renew it, so an hour-old token is refreshed quietly instead of refused."""
+
+            async def _initialize(self):
+                await super()._initialize()
+                tokens = self.context.current_tokens
+                if tokens is not None:
+                    at = storage.expires_at()
+                    # Never recorded (saved before Mavo kept it): renewed once, which records it.
+                    self.context.token_expiry_time = (
+                        at if at is not None else (1.0 if tokens.refresh_token else None)
+                    )
+                if self.context.oauth_metadata is None:
+                    self.context.oauth_metadata = storage.auth_metadata()
+                if (
+                    self.context.oauth_metadata is None
+                    and not self.context.is_token_valid()
+                    and self.context.can_refresh_token()
+                ):
+                    # Connected before Mavo kept it: look it up once, so the renewal goes to
+                    # the server's real token address rather than a guess.
+                    found = await _find_auth_metadata(server.url)
+                    if found is not None:
+                        self.context.oauth_metadata = found
+                        storage.keep_metadata(found)
+
+        return Renewing(
             server_url=server.url,
             client_metadata=OAuthClientMetadata(
                 client_name="Mavo",
@@ -541,7 +846,7 @@ class McpConnectors:
         if server.client_id_env and not self.client_id(key):
             raise McpError(f"{server.name} needs a {server.name} app's client ID first.")
         self.signing_in[key] = {"state": "starting"}
-        callback = Callback()
+        callback = Callback(server.name)
         try:
             await callback.start()
         except OSError as exc:
@@ -556,12 +861,7 @@ class McpConnectors:
             raise McpError(message) from exc
         finally:
             await callback.stop()
-        listed = [
-            {"name": t.name, "description": (t.description or "")[:600],
-             "inputSchema": getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {},
-             "annotations": t.annotations.model_dump(exclude_none=True) if t.annotations else {}}
-            for t in tools.tools
-        ]
+        listed = _listed(tools)
         self.tools[key] = listed
         self._index(key)
         self._save_account(key, {
@@ -569,6 +869,7 @@ class McpConnectors:
             "workspace": (info or {}).get("name"),
             "subject": (info or {}).get("name") or key,
             "tools": listed,
+            "described": True,
         })
         self.signing_in[key] = {"state": "done"}
         return self.status(key)
@@ -593,18 +894,36 @@ class McpConnectors:
                     init = await session.initialize()
                     info = getattr(init, "serverInfo", None) or getattr(init, "server_info", None)
                     result = await work(session)
-                    return result, {"name": getattr(info, "name", None)} if info else None
+        # Where it signs in, kept for the next call's refresh (found once, by a full sign-in).
+        storage.keep_metadata(getattr(auth.context, "oauth_metadata", None))
+        return result, {"name": getattr(info, "name", None)} if info else None
+
+    def query_arguments(self, operation, text):
+        """A search tool's arguments from words alone, under the name its server gives its
+        query ("query" for Notion and Slack today). For Gather: setup saved only the words."""
+        self.ensure_loaded()
+        server, op = OPERATIONS[operation]
+        tool = self.resolve(server.key, op, {t["name"]: t for t in self.tools.get(server.key, [])})
+        schema = (tool or {}).get("inputSchema") or {}
+        props = schema.get("properties") or {}
+        for key in ("query", "search_query", "q", "text", "keywords"):
+            if key in props:
+                return {key: text}
+        named = [
+            k for k in schema.get("required") or [] if (props.get(k) or {}).get("type") == "string"
+        ]
+        return {named[0] if named else "query": text}
 
     # calling a tool -----------------------------------------------------------------------
     async def call(self, operation, arguments):
         self.ensure_loaded()
         server, op = OPERATIONS[operation]
         if not self.connected(server.key):
-            raise McpError(f"Connect {server.name} in Connect first.")
+            raise McpRefused(f"Connect {server.name} in Connect first.")
         names = {t["name"]: t for t in self.tools.get(server.key, [])}
         tool = self.resolve(server.key, op, names)
         if tool is None:
-            raise McpError(f"{server.name} does not offer '{op.label}' to this account.")
+            raise McpRefused(f"{server.name} does not offer '{op.label}' to this account.")
         schema = tool.get("inputSchema") or {}
         if schema:
             import jsonschema
@@ -612,23 +931,77 @@ class McpConnectors:
             try:
                 jsonschema.validate(arguments, schema)
             except jsonschema.ValidationError as exc:
-                raise McpError(f"{op.label}: {exc.message[:300]}") from exc
+                raise McpRefused(f"{op.label}: {exc.message[:300]}") from exc
         storage = Storage(self.credentials, server, self.client_id(server.key))
+        stale = not (self.account(server.key) or {}).get("described")
+
+        async def work(session):
+            result = await session.call_tool(tool["name"], arguments)
+            # Saved before Mavo kept each action's full instructions: read them again, once.
+            fresh = await session.list_tools() if stale else None
+            return result, fresh
+
         try:
-            result, _ = await asyncio.wait_for(
-                self._session(server, storage, None, lambda s: s.call_tool(tool["name"], arguments)),
-                CALL_SECONDS,
+            (result, fresh), _ = await asyncio.wait_for(
+                self._session(server, storage, None, work), CALL_SECONDS
             )
         except TimeoutError as exc:
             raise McpError(f"{server.name} did not answer in time.") from exc
         except Exception as exc:  # noqa: BLE001
-            raise McpError(_plain(exc, server)) from exc
+            message = _plain(exc, server)
+            # Signing in happens before anything is sent: certainly not done.
+            refused = message.endswith((" Connect it again.", " Connect again in Connect.")) or (
+                " refused access" in message
+            )
+            raise (McpRefused if refused else McpError)(message) from exc
+        if fresh is not None:
+            self._relist(server.key, fresh)
         text = "\n".join(getattr(c, "text", "") for c in result.content if getattr(c, "text", None))
         structured = getattr(result, "structuredContent", None) or getattr(result, "structured_content", None)
         if getattr(result, "is_error", None) or getattr(result, "isError", None):
-            raise McpError(f"{server.name}: {text[:400] or 'the tool reported an error'}")
+            raise McpRefused(f"{server.name}: {text[:400] or 'the tool reported an error'}")
         return {"text": text[:20000], "data": structured, "tool": tool["name"],
                 "untrusted": True, "verification": "adapter_reported"}
+
+
+def _listed(tools) -> list[dict]:
+    """A server's tools as kept: name, its own instructions, arguments and hints."""
+    return [
+        {"name": t.name, "description": (t.description or "")[:DESCRIPTION_CHARS],
+         "inputSchema": getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {},
+         "annotations": t.annotations.model_dump(exclude_none=True) if t.annotations else {}}
+        for t in tools.tools
+    ]
+
+
+async def _find_auth_metadata(server_url: str):
+    """The sign-in server's published details for an MCP server; None when they can't be read."""
+    import httpx2
+    from mcp.client.auth.utils import (
+        build_oauth_authorization_server_metadata_discovery_urls,
+        build_protected_resource_metadata_discovery_urls,
+        handle_auth_metadata_response,
+        handle_protected_resource_response,
+    )
+
+    try:
+        async with httpx2.AsyncClient(timeout=10, follow_redirects=True) as http:
+            auth_server = None
+            for url in build_protected_resource_metadata_discovery_urls(None, server_url):
+                prm = await handle_protected_resource_response(await http.get(url))
+                if prm and prm.authorization_servers:
+                    auth_server = str(prm.authorization_servers[0])
+                    break
+            urls = build_oauth_authorization_server_metadata_discovery_urls(auth_server, server_url)
+            for url in urls:
+                ok, metadata = await handle_auth_metadata_response(await http.get(url))
+                if metadata is not None:
+                    return metadata
+                if not ok:
+                    break
+    except Exception as error:  # noqa: BLE001 - the renewal falls back to the usual address
+        logger.info("Could not read sign-in details for %s: %s", server_url, error)
+    return None
 
 
 async def _no_browser():

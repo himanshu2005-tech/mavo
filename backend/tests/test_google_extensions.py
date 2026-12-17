@@ -98,7 +98,10 @@ async def test_extension_snapshots_are_bounded_cached_and_have_no_contents(googl
     pool = GoogleResourcePool(auth)
     pool.transport = httpx.MockTransport(handler)
     first = await pool.read(resource)
-    assert len(first["items"]) == 100 and "PRIVATE_BODY" not in json.dumps(first)
+    # Drive keeps its newest 100; contacts are read whole (one page here), so a name late in
+    # the alphabet is still found.
+    assert len(first["items"]) == (120 if resource == "contacts" else 100)
+    assert "PRIVATE_BODY" not in json.dumps(first)
     if resource == "contacts":
         assert len(first["items"][0]["emails"]) == 3
         assert len(first["items"][0]["phones"]) == 3

@@ -66,5 +66,5 @@ export function runClock(crew: CrewInstance, now = Date.now()): RunClock | null 
 
 /** Waits for something to happen (a mail, a calendar change) rather than a time. */
 export function listens(crew: CrewInstance): boolean {
-  return crew.is_running && crew.status !== "draft" && /^(gmail_message|calendar_changed|tasks_changed)$/.test(crew.trigger_type);
+  return crew.is_running && crew.status !== "draft" && /^(gmail_message|calendar_changed|tasks_changed|whatsapp_message)$/.test(crew.trigger_type);
 }

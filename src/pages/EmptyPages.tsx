@@ -5,6 +5,9 @@ import { api } from "../lib/api";
 import { parseTime } from "../lib/time";
 import { useAppStore } from "../store/app";
 import type { ActionRequest, CrewInstance, CrewRun, Reminder } from "../types";
+import { agentWords, oneLine } from "../lib/oneLine";
+import { Report } from "../components/Report";
+import { actionName } from "../lib/plainWords";
 
 /** One thing that happened: an agent did something, worked, or said something. */
 export interface Happening {
@@ -14,7 +17,7 @@ export interface Happening {
 
 const LABELS: Record<string, string> = {
   "terminal.run": "Ran a command", "browser.open": "Opened a page", "browser.search": "Searched the web", "browser.navigate": "Went to a page",
-  "browser.read": "Read a page", "browser.click": "Clicked on a page", "browser.fill": "Filled in a field", "browser.upload": "Attached a saved file", "browser.select": "Chose an option",
+  "browser.read": "Read a page", "browser.fetch": "Read a page", "browser.click": "Clicked on a page", "browser.fill": "Filled in a field", "browser.upload": "Attached a saved file", "browser.select": "Chose an option",
   "browser.press": "Pressed a key on a page", "browser.scroll": "Scrolled a page", "browser.wait": "Waited for a page", "browser.close": "Closed the browser",
   "browser.double_click": "Double-clicked on a page", "browser.hover": "Pointed at something on a page", "browser.drag": "Dragged on a page",
   "project.create": "Made a project folder", "project.write": "Wrote a project file", "project.read": "Read project files", "project.run": "Ran a project script",
@@ -50,19 +53,19 @@ const firstLine = (text?: string | null) => (text ?? "").split(/\r?\n/).map(l =>
 /** Everything that happened, newest first, in one shape. */
 export function happenings(actions: ActionRequest[], runs: CrewRun[], reminders: Reminder[]): Happening[] {
   const fromActions: Happening[] = actions.map(a => ({
-    id: "a" + a.id, agentId: a.crew_id, agent: a.crew_name ?? "You", what: LABELS[a.operation] ?? a.operation, target: targetOf(a),
+    id: "a" + a.id, agentId: a.crew_id, agent: agentWords(a.crew_name), what: LABELS[a.operation] ?? actionName(a.operation), target: targetOf(a),
     outcome: a.status === "completed" ? "done" : a.status === "pending" || a.status === "executing" ? "waiting" : "failed",
     reason: a.status === "completed" ? undefined : a.error ?? (a.status === "unknown" ? "Mavo could not tell whether it finished" : undefined),
     detail: a.status === "completed" ? resultText(a) : a.error ?? undefined, at: a.created_at,
   }));
   const fromRuns: Happening[] = runs.map(r => ({
-    id: "r" + r.id, agentId: r.crew_id, agent: r.crew_name, what: r.status === "running" ? "Is working" : r.status === "completed" ? "Did its work" : "Could not finish its work",
+    id: "r" + r.id, agentId: r.crew_id, agent: agentWords(r.crew_name), what: r.status === "running" ? "Is working" : r.status === "completed" ? "Did its work" : "Could not finish its work",
     outcome: r.status === "completed" ? "done" : r.status === "running" ? "waiting" : "failed",
     reason: r.status === "completed" || r.status === "running" ? undefined : firstLine(r.error) || (r.status === "interrupted" ? "Stopped before it finished" : r.status === "cancelled" ? "Cancelled" : undefined),
     detail: r.result ?? r.error ?? undefined, at: r.created_at,
   }));
   const fromReminders: Happening[] = reminders.map(m => ({
-    id: "m" + m.id, agentId: m.crew_id, agent: m.crew_name, what: firstLine(m.message).slice(0, 140) || "Sent an update",
+    id: "m" + m.id, agentId: m.crew_id, agent: agentWords(m.crew_name), what: oneLine(m.message).slice(0, 140) || "Sent an update",
     outcome: "said", detail: m.message, at: m.scheduled_for,
   }));
   return [...fromActions, ...fromRuns, ...fromReminders].sort((a, b) => parseTime(b.at).getTime() - parseTime(a.at).getTime());
@@ -140,7 +143,16 @@ export function ActivityView({ initial }: { initial?: Happening[] } = {}) {
   const canOpen = (id: string | null): id is string => !!id && yours.has(id);
   const openAgent = (id: string | null) => { if (canOpen(id)) useAppStore.getState().openAgent(id); };
 
+  // At a glance, today: how much happened, how much went through, what went wrong, who worked.
+  const today = (list ?? []).filter(h => dayOf(h.at) === "Today");
+  const glance = <div className="bento-grid bento-stats" aria-label="Today at a glance">
+    <div className="bento-tile bento-stat"><span>Today</span><b>{today.length}</b></div>
+    <div className="bento-tile bento-stat" data-tone="good"><span>Done</span><b>{today.filter(h => h.outcome === "done").length}</b></div>
+    <div className="bento-tile bento-stat" data-tone={today.some(h => h.outcome === "failed") ? "warn" : undefined}><span>Didn't work</span><b>{today.filter(h => h.outcome === "failed").length}</b></div>
+    <div className="bento-tile bento-stat"><span>Agents &amp; tasks</span><b>{new Set(today.map(h => h.agent)).size}</b></div>
+  </div>;
   return <div className="happened">
+    {list !== null && glance}
     {problems.length > 0 && <section className="happened-attention" aria-label="Needs attention">
       <h3>Needs attention</h3>
       {problems.map(t => <button key={t.agentId ?? t.agent} className="trouble" onClick={() => openAgent(t.agentId)} disabled={!canOpen(t.agentId)}>
@@ -162,7 +174,7 @@ export function ActivityView({ initial }: { initial?: Happening[] } = {}) {
     {list === null && !error && <p role="status" className="happened-empty"><LoaderCircle size={14} className="animate-spin" />Loading…</p>}
     {list !== null && !error && !shown.length && <EmptyNote word={onlyProblems ? "All good." : "Quiet so far."} info="Everything your agents have done: what they read, what they decided, and every change they made or asked you about." />}
 
-    {days.map(([day, items]) => <section key={day} className="happened-day" aria-label={day}>
+    {days.map(([day, items]) => <section key={day} className="happened-day bento-tile" aria-label={day}>
       <h3>{day}</h3>
       <ul>{items.map(h => <li key={h.id} data-outcome={h.outcome}>
         <button className="happening" aria-expanded={open === h.id} onClick={() => setOpen(open === h.id ? null : h.id)}>
@@ -174,7 +186,7 @@ export function ActivityView({ initial }: { initial?: Happening[] } = {}) {
         </button>
         {open === h.id && <div className="happening-more">
           {h.reason && <p className="happening-reason">{h.reason}</p>}
-          {h.detail && h.detail !== h.reason && <pre>{h.detail}</pre>}
+          {h.detail && h.detail !== h.reason && <div className="happening-detail"><Report compact text={h.detail} /></div>}
           {!h.reason && !h.detail && <p>No more detail was kept.</p>}
           {canOpen(h.agentId) && <button className="dmenu-pill" onClick={() => openAgent(h.agentId)}>Open {h.agent}</button>}
         </div>}

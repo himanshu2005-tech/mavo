@@ -175,6 +175,28 @@ def create_due_reminders(session: Session, now: datetime | None = None) -> list[
     return result
 
 
+PICTURE_LINE = "Picture: "  # an alert's last line naming a picture shown with it
+PICTURE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+def picture_path(session, given: str):
+    """A picture an alert may show: a PNG or JPG inside Mavo's workplace folder, nothing else
+    (an alert must never read an arbitrary file off the computer)."""
+    from mavo.google_actions import in_workplace
+    from mavo.workplace import current
+
+    path = in_workplace(current(session), given.strip().strip('"'))
+    return path if path and path.is_file() and path.suffix.lower() in PICTURE_TYPES else None
+
+
+def picture_of(session, message: str):
+    """The picture an alert's message names on its last line, if it is still allowed."""
+    last = (message or "").rstrip().rsplit("\n", 1)[-1]
+    if not last.startswith(PICTURE_LINE):
+        return None
+    return picture_path(session, last.removeprefix(PICTURE_LINE))
+
+
 def approval_alert(session: Session, crew: CrewInstance, action_id: str, message: str) -> bool:
     """A desktop alert for one change waiting for the person's OK, carrying the change so the
     alert's own buttons answer it (Run or Approve, and Deny). One per change; always delivered.
@@ -278,8 +300,71 @@ def from_removed_agent(session, event) -> bool:
     return False
 
 
+# Steps Mavo reads for an agent, which are not actions an agent can pick (action_registry).
+READ_STEPS = {
+    "device.storage": "Check disk space",
+    "device.read": "Check the computer",
+    "gmail.read": "Read your email",
+    "calendar.read": "Read your calendar",
+    "tasks.read": "Read your to-dos",
+    "whatsapp.read": "Read WhatsApp",
+    "slack.read": "Read Slack",
+    "notion.read": "Read Notion",
+}
+STEP_TAG = re.compile(r"^(?:Approve or decline: )?([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)(?: \{.*\})?$")
+
+
+def step_name(tag: str) -> str:
+    """An action's name as the person reads it ("Delete old temp files"), never its tag."""
+    from mavo.action_registry import ACTION_SPECS
+
+    spec = ACTION_SPECS.get(tag)
+    if spec is not None:
+        return spec.label
+    return READ_STEPS.get(tag) or tag.split(".", 1)[-1].replace("_", " ").capitalize()
+
+
+def log_in_words(text: str) -> str | None:
+    """An agent's step log for a place with no step view (Telegram): each step by its name with
+    what came back, then its answer. None when the text is not a log. Telegram showed
+    'windows.clean_temp {"older_than_days": 1, ...}' as it was."""
+    lines = (text or "").strip().splitlines()
+    if not lines or not STEP_TAG.match(lines[0]):
+        return None
+    out, answer = [], []
+    for n, line in enumerate(lines):
+        if line == "finish":
+            answer = lines[n + 1:]
+            break
+        step = STEP_TAG.match(line)
+        if step:
+            waiting = line.startswith("Approve or decline: ")
+            out.append(("Waiting for your OK: " if waiting else "") + step_name(step[1]))
+        elif line.startswith("→ ") and out:
+            out[-1] += " — " + line[2:].strip()
+        elif line.strip():
+            return None  # prose, not a log
+    said = "\n".join(answer).strip()
+    return "\n".join(["• " + s for s in out] + ([said] if said else []))
+
+
 def plain_line(text: str, limit: int = 140) -> str:
-    """A report's opening, as one line of plain text for a list: no LaTeX or markdown marks."""
+    """A report's opening, as one line of plain text for a list: no LaTeX or markdown marks.
+
+    An agent's action log is its answer after `finish`, or else its first action and what came
+    back ("windows.clean_temp → deleted 27 files"), with the action's name kept whole: stripping
+    markdown marks turned "windows.clean_temp" into "windows.cleantemp"."""
+    lines = (text or "").strip().splitlines()
+    tagged = r"^(?:Approve or decline: )?[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+(?: |$)"
+    if lines and re.match(tagged, lines[0]):
+        if "finish" in lines:
+            answer = "\n".join(lines[lines.index("finish") + 1:]).strip()
+            if answer:
+                return plain_line(answer, limit)
+        tag = lines[0].removeprefix("Approve or decline: ").split(" ", 1)[0]
+        came = next((ln[2:].strip() for ln in lines[1:] if ln.startswith("→ ")), "")
+        name = step_name(tag)
+        return (f"{name} · {came}" if came else name)[:limit]
     s = re.sub(r"\\(?:sub)*section\*?\{([^}]*)\}", r"\1: ", text or "")
     s = re.sub(r"\\(?:textbf|textit|emph|texttt|underline)\{([^}]*)\}", r"\1", s)
     s = re.sub(r"\\href\{[^}]*\}\{([^}]*)\}", r"\1", s)

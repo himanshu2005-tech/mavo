@@ -1,11 +1,10 @@
-import { ChevronDown, FolderOpen, LoaderCircle, Pause, Play, Save, SlidersHorizontal, Terminal, Globe, AppWindow, Mail, CalendarDays, ListTodo } from "lucide-react";
+import { ChevronDown, FolderOpen, LoaderCircle, Pause, Play, Save, SlidersHorizontal, Terminal, Globe, AppWindow, Mail, CalendarDays, ListTodo, Github, Hash, MessageCircle, FileText, NotebookPen, Folder, Users, Bell } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PageHeader } from "../components/PageHeader";
 import { ActionAccessEditor, type ActionRule } from "../components/ActionAccessEditor";
 import { BrowserSignIn } from "../components/BrowserSignIn";
 import { ToolCatalog } from "../components/ToolCatalog";
-import { CrewArt, HUES } from "../components/CrewArt";
 import { Chip, type Tone } from "../components/Studio";
 import { api } from "../lib/api";
 import { SCHEDULES, automationNameFor, bulkSummary, isLocal, scheduleLabel } from "../lib/actionRuleInput";
@@ -16,7 +15,7 @@ export type { ActionRule } from "../components/ActionAccessEditor";
 type SavedRule = ActionRule & {origin?: string};
 interface Entry {operation:string;group:string;label:string;description?:string;group_help?:string;read_only?:boolean;authorized?:boolean;requires_review?:boolean;rule:SavedRule}
 type Owner = Pick<CrewInstance,"id"|"name"|"status"|"responsibilities">;
-const icons:Record<string,typeof Terminal>={Terminal,Browser:Globe,Windows:AppWindow,Projects:FolderOpen,Mail,Calendar:CalendarDays,Tasks:ListTodo,GitHub:Globe};
+const icons:Record<string,typeof Terminal>={Terminal,Browser:Globe,Windows:AppWindow,Projects:FolderOpen,Mail,Calendar:CalendarDays,Tasks:ListTodo,GitHub:Github,Slack:Hash,WhatsApp:MessageCircle,Notion:FileText,Notes:NotebookPen,Files:Folder,Agents:Users,You:Bell};
 const accessLabel=(rule:ActionRule)=>!rule.enabled?"Off":rule.mode==="restricted"?"With limits":"Without limits";
 
 export function ActionsPage(){
@@ -32,7 +31,7 @@ export function ActionsPage(){
   async function load(){try{const value=await api.actionPolicies(actor||undefined);if(current.current===actor){setData(value);setError(null);}}catch(e){setError(String(e));}}
   useEffect(()=>{let active=true;setData(null);void api.actionPolicies(actor||undefined).then(v=>{if(active){setData(v);setError(null);}}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[actor]);
   async function pause(){setBusy(true);try{if(data?.paused)await api.resumeActions();else await api.pauseActions();await load();useAppStore.getState().setCrew(await api.crew());}catch(e){setError(String(e));}finally{setBusy(false);}}
-  return <><PageHeader eyebrow="Workspace" title="Actions" description="What Mavo is allowed to do." action={<div className="flex items-center gap-2"><SetAll actor={actor} owner={selected} disabled={!data} onDone={message=>{setDone(message);void load();void api.crew().then(c=>useAppStore.getState().setCrew(c)).catch(()=>undefined);}}/><button className="btn-secondary" disabled={busy||!data} onClick={()=>void pause()}>{data?.paused?<Play size={13}/>:<Pause size={13}/>} {data?.paused?"Resume":"Pause all"}</button></div>}/>
+  return <><PageHeader eyebrow="Workspace" title="Action rules" description="What each agent may do: every action, in plain words." action={<div className="flex items-center gap-2"><SetAll actor={actor} owner={selected} disabled={!data} onDone={message=>{setDone(message);void load();void api.crew().then(c=>useAppStore.getState().setCrew(c)).catch(()=>undefined);}}/><button className="btn-secondary" disabled={busy||!data} onClick={()=>void pause()}>{data?.paused?<Play size={13}/>:<Pause size={13}/>} {data?.paused?"Resume":"Pause all"}</button></div>}/>
     <div className="page-content space-y-6">
       <label className="flex items-center gap-3 text-xs text-zinc-500">View<select aria-label="Action access view" className="form-control !mt-0 !w-auto" value={actor} onChange={e=>setActor(e.target.value)}><option value="">Defaults &amp; all Crew</option>{actors.map(c=><option value={c.id} key={c.id}>{c.name}{c.status==="draft"?" · Draft":""}</option>)}</select></label>
       <RunApprovals/>
@@ -45,37 +44,57 @@ export function ActionsPage(){
     </div></>;
 }
 
+/** The Action rules cards on their own, for first-run setup: the defaults new agents start
+ *  with, for what was just connected and for this computer. Apps that aren't connected don't
+ *  show; they appear here, and in Action rules, once they are. */
+export function ActionRulesSetup({onCount}:{onCount?:(on:number,total:number)=>void}){
+  const [data,setData]=useState<{paused:boolean;actions:Entry[]}|null>(null);
+  const [error,setError]=useState<string|null>(null);
+  const [done,setDone]=useState<string|null>(null);
+  async function load(){try{const value=await api.actionPolicies();setData(value);setError(null);onCount?.(value.actions.filter(a=>a.rule.enabled).length,value.actions.length);}catch(e){setError(e instanceof Error?e.message:"Could not load the actions.");}}
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(()=>{void load();},[]);
+  const groups=data?[...new Set(data.actions.map(a=>a.group))]:[];
+  return <section className="setup-rules" aria-label="Action rules">
+    <div className="setup-rules-bar"><p>{data?`${groups.length} kinds of action, ${data.actions.length} actions in all. Open one to see each action and choose.`:" "}</p><SetAll actor="" disabled={!data} onDone={message=>{setDone(message);void load();}}/></div>
+    {done&&<p role="status" className="notice">{done}</p>}
+    {error&&<p role="alert" className="notice error-notice">{error}<button className="btn-quiet" onClick={()=>void load()}>Retry</button></p>}
+    {!data&&!error&&<p role="status" className="flex gap-2 text-xs"><LoaderCircle size={13} className="animate-spin"/>Loading the actions…</p>}
+    {data&&<div className="group-grid">{groups.map(group=><GroupCard key={group} group={group} entries={data.actions.filter(a=>a.group===group).sort((x,y)=>Number(!!y.read_only)-Number(!!x.read_only))} actor="" onSaved={()=>void load()}/>)}</div>}
+  </section>;
+}
+
 // What each group of actions is, in a few words, and which picture it wears.
-const GROUPS:Record<string,{scene:string;note:string}>={
-  Terminal:{scene:"coding",note:"Run commands on this computer"},
-  Browser:{scene:"research",note:"Open, read and use websites"},
-  Windows:{scene:"computer",note:"Work with apps on this computer"},
-  Projects:{scene:"operator",note:"Make folders and files, run scripts (asks first)"},
-  Mail:{scene:"communication",note:"Read and send email"},
-  Calendar:{scene:"schedule",note:"Read and change events"},
-  Tasks:{scene:"personal-admin",note:"Read and change tasks"},
-  GitHub:{scene:"project",note:"Read repositories and issues"},
-  Notes:{scene:"research",note:"Your .md and .txt notes"},
-  Files:{scene:"operator",note:"Files and folders you allow"},
-  Agents:{scene:"operator",note:"Hand work to a helper"},
-  You:{scene:"personal-admin",note:"Reminders to you"},
-  WhatsApp:{scene:"communication",note:"Read the messages you get, send replies as you"},
-  Notion:{scene:"research",note:"Search and read pages, create and edit them"},
-  Slack:{scene:"communication",note:"Search and read channels, send messages as you"},
+const GROUPS:Record<string,{note:string}>={
+  Terminal:{note:"Run commands on this computer"},
+  Browser:{note:"Open, read and use websites"},
+  Windows:{note:"Work with apps on this computer"},
+  Projects:{note:"Make folders and files, run scripts (asks first)"},
+  Mail:{note:"Read and send email"},
+  Calendar:{note:"Read and change events"},
+  Tasks:{note:"Read and change tasks"},
+  GitHub:{note:"Read repositories and issues"},
+  Notes:{note:"Your .md and .txt notes"},
+  Files:{note:"Files and folders you allow"},
+  Agents:{note:"Hand work to a helper"},
+  You:{note:"Reminders to you"},
+  WhatsApp:{note:"Read the messages you get, send replies as you"},
+  Notion:{note:"Search and read pages, create and edit them"},
+  Slack:{note:"Search and read channels, send messages as you"},
 };
 const toneOf=(rule:ActionRule):Tone=>!rule.enabled?"off":rule.mode==="restricted"?"limit":"on";
 
 /** One group of actions as a card you open: its picture, how much of it is on, then the rows. */
 function GroupCard({group,entries,actor,owner,onSaved}:{group:string;entries:Entry[];actor:string;owner?:Owner;onSaved:()=>void}){
   const [open,setOpen]=useState(false);
-  const meta=GROUPS[group]??{scene:"operator",note:""};
+  const meta=GROUPS[group]??{note:""};
   // What the group is for, from Mavo (so "Notes" and "Files" are told apart), else the short note.
   const help=entries[0]?.group_help||meta.note;
   const on=entries.filter(e=>e.rule.enabled).length;
   const title=["Mail","Calendar","Tasks"].includes(group)?"Google "+group:group;
-  return <section className="group-card" data-open={open} style={{["--hue" as string]:HUES[meta.scene]}}>
+  return <section className="group-card" data-open={open}>
     <button className="group-top" aria-expanded={open} aria-label={`${title}, ${on} of ${entries.length} on`} onClick={()=>setOpen(!open)}>
-      <div className="tile-art" aria-hidden="true"><CrewArt template={meta.scene}/></div>
+      <span className="group-icon" aria-hidden="true">{(()=>{const Icon=icons[group]??SlidersHorizontal;return <Icon size={18} strokeWidth={1.7}/>;})()}</span>
       <div className="min-w-0 flex-1 py-3"><h2>{title}</h2><p>{help}</p><div className="mt-2"><Chip tone={on?"on":"off"}>{on} of {entries.length} on</Chip></div></div>
       <ChevronDown className="caret" size={18}/>
     </button>

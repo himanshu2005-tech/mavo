@@ -734,3 +734,18 @@ def test_natural_language_github_draft_stays_unpublished_until_connection_and_ac
     )
     assert not any(p.startswith("google:") for p in ready.json()["permissions"])
     assert ready.json()["configuration_plan"]["first_run"]["status"] == "passed"
+
+
+def test_an_agents_connector_list_replaces_whatsapp_and_slack_grants_too(connected_env):
+    client, auth, *_ = connected_env
+    crew = make_crew(client, auth, ["github:repo:read", "whatsapp:read", "whatsapp:write"])
+    response = client.patch(
+        f"/api/v1/crew/{crew['id']}",
+        headers=auth,
+        json={"connector_capabilities": ["github:repo:read", "whatsapp:read", "slack:read"]},
+    )
+    assert response.status_code == 200, response.text
+    permissions = response.json()["permissions"]
+    assert "whatsapp:write" not in permissions  # switched off on its card: gone
+    assert {"github:repo:read", "whatsapp:read", "slack:read"} <= set(permissions)
+    assert permissions.count("whatsapp:read") == 1

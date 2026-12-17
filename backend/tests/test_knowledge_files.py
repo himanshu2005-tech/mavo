@@ -153,3 +153,31 @@ def test_every_agent_that_can_email_is_told_which_files_it_may_attach(tmp_path, 
     assert "Assignment-3.pdf" not in desk.tool_list(["calendar.create"], calendar=False)
     shared = knowledge_files.files_block(tmp_path)
     assert '"attachments"' in shared and "Assignment-3.pdf: My DBMS assignment" in shared
+
+
+def test_an_agent_finds_the_persons_documents_by_words_and_is_told_how_to_read_them(tmp_path):
+    """The chat said twice it "can't read PDF marksheets" while Mavo held their text. An agent
+    can look first: saved files by what the person said each is, their name or their text, and
+    workplace files; every match says how to read it, and a miss lists what is saved."""
+    from mavo.document_search import find_documents
+
+    data = tmp_path / "data"
+    sheet = knowledge_files.add(
+        data, "edu-2024-III.txt", b"STATEMENT OF MARKS III Semester SGPA 7.96"
+    )
+    knowledge_files.describe(data, sheet["id"], "Mark sheet")
+    knowledge_files.add(data, "paper.txt", b"Agentic Knowledge Graph RAG")
+    work = tmp_path / "work"
+    (work / "charts").mkdir(parents=True)
+    (work / "charts" / "plot_marks.py").write_text("sgpa = [7.83, 7.74]", encoding="utf-8")
+
+    found = find_documents("marksheets", data, work)  # one word for "Mark sheet"
+    assert found.startswith('SAVED FILE "edu-2024-III.txt" (Mark sheet)')
+    assert 'files.read {"path": "edu-2024-III.txt"}' in found
+    assert "paper.txt" not in found
+    assert "SGPA 7.96" in find_documents("sgpa", data, work)  # by its text
+    assert "plot_marks.py" in find_documents("plot marks", data, work)
+    assert "plot_marks.py" not in find_documents("plot marks", data, None)  # no workplace access
+    missed = find_documents("resume", data, work)
+    assert missed.startswith("Nothing in the saved files and the workplace matches 'resume'")
+    assert '"paper.txt"' in missed and '"edu-2024-III.txt" (Mark sheet)' in missed

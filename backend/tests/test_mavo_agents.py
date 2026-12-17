@@ -17,21 +17,18 @@ from mavo.site_skills import (
     web_read,
 )
 from tests.test_planner import planning, turn  # noqa: F401
-from tests.test_tasks import scripted, wait
+from tests.test_tasks import scripted, step_plans, wait
 
 
 def test_a_message_to_an_agent_becomes_its_fixed_task_and_anything_else_is_left_alone():
     web = decision_for("@web best budget laptops in India")
     assert web.reply == "Web is on it." and web.task is not None
     kinds = [(s.kind, s.skill) for s in web.task.steps]
-    assert kinds == [("skill", "web.read"), ("helper", None)]
+    # Web research is done in Mavo's rounds (search, read the results, judge, repeat).
+    assert kinds == [("agent", None), ("helper", None)]
     assert web.task.final == "answer" and web.task.steps[1].uses == ["fetch"]
-    assert web.task.steps[0].params == {
-        "query": "best budget laptops in India",
-        "pages": 3,
-        "also": [],
-        "recent": None,
-    }
+    assert set(web.task.steps[0].actions) == {"browser.search", "browser.fetch"}
+    assert "best budget laptops in India" in web.task.steps[0].instructions
     news = decision_for("@news, Agniveer scheme")
     assert news.task.steps[0].params == {
         "query": "Agniveer scheme",
@@ -66,6 +63,7 @@ def test_the_chat_sends_an_agent_message_to_the_agent_without_a_planning_call(pl
         "/api/v1/routes", headers=auth, json={"name": "A", "provider": "ollama", "model": "m"}
     ).raise_for_status()
     scripted(runtime, helper={"writer": "Agnipath: four years, then a merit-based chance. [1]"})
+    step_plans(runtime)
 
     async def fetched(desktop, rule, owner, params):
         return json.dumps(

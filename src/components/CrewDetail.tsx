@@ -25,7 +25,7 @@ import { useAppStore } from "../store/app";
 import type { CrewInput, CrewInstance, CrewRun, GoogleResource, GoogleCapability, TriggerType } from "../types";
 import { setupCardKey } from "../lib/firstRun";
 
-const triggerNames: Record<TriggerType, string> = { manual: "When I request it", interval: "At a review interval", daily: "At a daily reminder time", gmail_message: "When matching email arrives", calendar_changed: "When calendar events change", tasks_changed: "When Google Tasks change" };
+const triggerNames: Record<TriggerType, string> = { manual: "When I request it", interval: "At a review interval", daily: "At a daily reminder time", gmail_message: "When matching email arrives", calendar_changed: "When calendar events change", tasks_changed: "When Google Tasks change", whatsapp_message: "When a WhatsApp message arrives" };
 const eventResources: Partial<Record<TriggerType, GoogleResource>> = { gmail_message: "gmail", calendar_changed: "calendar", tasks_changed: "tasks" };
 
 /** One agent, in the panel beside the graph: what it is doing, what it found, asking it, and

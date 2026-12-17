@@ -181,24 +181,60 @@ SHOWN_FILES = 2
 SHOWN_CHARS = 8000
 
 
+def stems(text: str) -> set[str]:
+    """Words of three letters or more, a plural taken as its singular ("marks" is "mark"), and
+    two words together as one ("Mark sheet" is also "marksheet", as people write it)."""
+    words = re.findall(r"[a-z0-9]+", (text or "").casefold())
+    joined = [a + b for a, b in zip(words, words[1:], strict=False) if len(a + b) >= 6]
+    return {
+        w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+        for w in [*(w for w in words if len(w) >= 3), *joined]
+    }
+
+
+# Words that say nothing about which file: a calendar job "with their times" pulled in a paper
+# whose name has "with" in it, and its whole text came with every run.
+FILLER = frozenset(
+    "pdf docx txt the and for with from into onto your you our my me his her its their them they "
+    "this that these those there then than what when where which who how all any each every "
+    "one not but are was were has have had will would can could should a an of to in on at by "
+    "is it as or be do does did so if no yes say said tell".split()
+)
+
+
+# A version label says which copy, not what a file is about: "what's the latest Python
+# version" pasted a whole research paper described as "My Research Paper, version 2.0.0".
+VERSION_LABEL = re.compile(r"\b(?:version|ver|v)\s*\.?\s*\d+(?:\.\d+)*\b", re.I)
+
+
+def unversioned(text: str) -> str:
+    return VERSION_LABEL.sub(" ", text)
+
+
 def relevant_files(items: list[dict], about: str) -> list[dict]:
     """The saved files a task is about: named in it, or matching what the person said a file is
     ("my hackathon brief"); with only a word like "PDF" or "résumé" to go on, the newest. Files
     with no text (pictures, scans) are never shown as text."""
-    words = set(re.findall(r"[a-z0-9]{3,}", (about or "").casefold()))
+    words = stems(about) - FILLER
     if not words:
         return []
     scored = []
     for n, item in enumerate(items):
         if not item.get("words"):
             continue
-        own = set(re.findall(r"[a-z0-9]{3,}", (item["name"] + " " + str(item.get("about") or "")).casefold()))
-        own -= {"pdf", "docx", "txt", "the", "and", "for"}
-        score = len(words & own)
+        # What the person said a file is counts more than a word inside its name: "plot my
+        # marks on a graph" is about the "Mark sheet"s, not a paper whose name has "graph" in it.
+        said = stems(unversioned(str(item.get("about") or ""))) - FILLER
+        named = stems(unversioned(item["name"])) - FILLER
+        score = 2 * len(words & said) + len(words & named)
         if score:
             scored.append((score, n, item))
     if not scored and FILE_WORDS.search(about or ""):
         return [i for i in items if i.get("words")][-1:]
+    # Files matching what the person called them: a file matching only by a word in its name
+    # ("graph" in a paper's name, for a graph of the mark sheets) is not what they meant.
+    if any(s >= 2 for s, _, _ in scored):
+        scored = [x for x in scored if x[0] >= 2]
     return [item for _, _, item in sorted(scored, key=lambda x: (-x[0], -x[1]))[:SHOWN_FILES]]
 
 
@@ -211,9 +247,10 @@ def files_block(data_dir: Path | None, about: str = "") -> str:
     if not items:
         return ""
     block = (
-        "\nThe person's saved files, the only files you may send: by name in an email's "
-        '"attachments" (a résumé, an assignment), or into a web form\'s file field with '
-        "browser.upload {ref, file: name}; never any other file:\n"
+        "\nThe person's saved files: send one by name in an email's \"attachments\" (a résumé, "
+        "an assignment), or into a web form's file field with browser.upload {ref, file: name}. "
+        "Besides these, an email may attach only a file in the workplace folder, by its path "
+        "there (such as a chart a script you ran saved):\n"
         + "\n".join(
             f"- {i['name']}" + (f": {i['about']}" if i.get("about") else "") for i in items[-30:]
         )

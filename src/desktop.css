@@ -160,16 +160,15 @@
 .happening-more pre { width: 100%; max-height: 220px; overflow: auto; margin: 0; padding: 10px 12px; border-radius: 6px; background: rgb(var(--ink-rgb) / .04);
   font: 12px/1.55 ui-monospace, "Cascadia Code", monospace; color: var(--muted); white-space: pre-wrap; }
 
-/* An agent is working: a thin arc of light circles the icon, and its dot breathes. It stops the
-   moment the work is done. */
-.status-orb[data-state=working]::before { content: ""; position: absolute; inset: -4px; border-radius: 4px; padding: 2px; pointer-events: none;
-  background: conic-gradient(from var(--sweep), transparent 0deg, var(--clock) 70deg, rgb(from var(--clock) r g b / .15) 140deg, transparent 220deg);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
-  animation: sweep 1.6s linear infinite; }
-.status-orb[data-state=working] .orb-dot { background: var(--clock); transform: scale(1); animation: orb-busy 1.6s ease-in-out infinite; }
-@keyframes orb-busy { 50% { box-shadow: 0 0 0 2px var(--black), 0 0 0 5px rgb(from var(--clock) r g b / .3); } }
-.dmenu-status[data-tone=busy] { color: var(--clock); }
-.dmenu-status[data-tone=busy] i { background: var(--clock); animation: orb-busy-dot 1.2s ease-in-out infinite; }
+/* An agent is working: a plain ink ring round the icon breathes, and its dot with it. No colour
+   and no gradient (the person asked for none). It stops the moment the work is done. */
+.status-orb[data-state=working]::before { content: ""; position: absolute; inset: -4px; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 0 1.5px rgb(var(--ink-rgb) / .55); animation: orb-breathe 1.6s ease-in-out infinite; }
+.status-orb[data-state=working] .orb-dot { background: #f1efe9; transform: scale(1); animation: orb-busy 1.6s ease-in-out infinite; }
+@keyframes orb-breathe { 50% { box-shadow: 0 0 0 1.5px rgb(var(--ink-rgb) / .15); } }
+@keyframes orb-busy { 50% { box-shadow: 0 0 0 2px var(--black), 0 0 0 5px rgb(241 239 233 / .22); } }
+.dmenu-status[data-tone=busy] { color: var(--text); }
+.dmenu-status[data-tone=busy] i { background: var(--text); animation: orb-busy-dot 1.2s ease-in-out infinite; }
 @keyframes orb-busy-dot { 50% { transform: scale(1.6); opacity: .6; } }
 
 /* The icon: a little lift under the pointer, a little give when pressed. */

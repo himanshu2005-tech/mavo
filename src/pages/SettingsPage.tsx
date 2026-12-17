@@ -153,7 +153,7 @@ export function StartOver() {
 export function SettingsPage() {
   return <>
     <PageHeader eyebrow="Settings" title="Settings" description="Models, look and startup." />
-    <div className="page-content space-y-5">
+    <div className="page-content settings-bento">
       <Models />
       <div className="list-card p-4"><MemoryEffort /></div>
       <div className="list-card p-4"><VoiceChoice full /></div>
@@ -260,6 +260,26 @@ export function RouteForm({ existing, onClose, onSaved, hint }: { existing: Mode
     setKeyQuip(next.quip);
   }
 
+  // The service's own model list, read with the key as it is typed (or the saved one), so
+  // the model is picked from a list rather than typed from memory.
+  const [listed, setListed] = useState<{ provider: ProviderId; models: string[] } | null>(null);
+  const [listing, setListing] = useState<{ busy: boolean; note: string | null }>({ busy: false, note: null });
+  const typedKey = form.api_key?.trim() ?? "";
+  const canList = !needsKey || keySaved || (!!existing && existing.provider === form.provider) || typedKey.length >= 20;
+  useEffect(() => {
+    if (!canList) { setListing({ busy: false, note: null }); return; }
+    let live = true;
+    const wait = window.setTimeout(() => {
+      setListing({ busy: true, note: null });
+      api.providerModels(form.provider, typedKey.length >= 20 ? typedKey : undefined)
+        .then(list => { if (!live) return; setListed({ provider: form.provider, models: list.map(m => m.name) }); setListing({ busy: false, note: list.length ? null : "This service listed no models. You can type one." }); })
+        .catch(e => { if (live) setListing({ busy: false, note: e instanceof Error ? e.message : "Couldn't load the models." }); });
+    }, typedKey ? 500 : 0);
+    return () => { live = false; window.clearTimeout(wait); };
+  }, [form.provider, typedKey, canList]);
+  const options = listed?.provider === form.provider && listed.models.length ? listed.models : provider?.models.map(model => model.name) ?? [];
+  const modelHint = listing.busy ? "Loading models…" : options.length ? "Choose a model" : needsKey && !canList ? "Add your key to see the models" : hint ?? "e.g. gpt-5-mini";
+
   function changeProvider(value: ProviderId) {
     const next = status?.providers.find((item) => item.id === value);
     setForm({ ...form, provider: value, model: next?.default_model ?? next?.models[0]?.name ?? "", api_key: "" });
@@ -283,11 +303,13 @@ export function RouteForm({ existing, onClose, onSaved, hint }: { existing: Mode
 
   return <form onSubmit={submit} className="model-form">
     <label>AI service<select aria-label="AI service" value={form.provider} onChange={(event) => changeProvider(event.target.value as ProviderId)} className="form-control">{Object.entries(providerNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-    <label>Model<ModelInput autoFocus value={form.model} onValueChange={model => setForm({ ...form, model })} options={provider?.models.map(model=>model.name)??[]} placeholder={hint ?? "e.g. gpt-5-mini"} className="form-control" required /></label>
     {needsKey && <label>Key<input type="password" autoComplete="off" value={form.api_key} onChange={(event) => keyChanged(event.target.value, (event.nativeEvent as InputEvent).inputType ?? "")} onPaste={() => { keyState.current = { ...keyState.current, pasted: true }; }} placeholder={keySaved ? `Uses your saved ${providerNames[form.provider]} key` : keyRequired ? `Your ${providerNames[form.provider]} key` : "Leave blank to keep the saved key"} className="form-control" required={keyRequired} minLength={8} />
       {keyQuipText && <span className="key-quip" role="status">{keyQuipText}</span>}
       <span className="key-help">{keyHelp(form.provider)}</span></label>}
     {!needsKey && <p className="key-help">{keyHelp(form.provider)}</p>}
+    <label>Model<ModelInput value={form.model} onValueChange={model => setForm({ ...form, model })} options={options} placeholder={modelHint} className="form-control" required />
+      {(listing.busy || listing.note || (listed?.provider === form.provider && listed.models.length > 0)) && <span className="model-list-note" role="status" data-error={!!listing.note && !listing.busy || undefined}>
+        {listing.busy ? <><LoaderCircle size={12} className="animate-spin" />Loading {providerNames[form.provider]}'s models…</> : listing.note ?? `${options.length} model${options.length === 1 ? "" : "s"} from ${providerNames[form.provider]}${options.length > 8 ? ". Type to search." : "."}`}</span>}</label>
     {existing && needsKey && existing.provider === form.provider && <label>Cheaper model for easy steps <span className="text-zinc-500">(optional)</span><ModelInput value={form.step_model ?? ""} onValueChange={step_model => setForm({ ...form, step_model })} options={provider?.models.map(model=>model.name)??[]} placeholder="Off: every step uses the model above" className="form-control" />
       <span className="text-[11px] leading-5 text-zinc-500">Used for simple steps, like reading the next page. Planning, changes and the final report still use the model above.</span></label>}
     {error && <p role="alert" className="notice error-notice">{error}</p>}

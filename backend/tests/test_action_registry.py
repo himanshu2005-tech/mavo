@@ -24,8 +24,9 @@ from tests.test_actions import action_env  # noqa: F401
 
 
 def test_every_advertised_action_has_one_schema_policy_adapter_and_result_contract():
-    # 63 with mark unread, star, unstar, back to inbox, invite; 12 more for Notion and Slack (MCP).
-    assert len(ACTION_SPECS) == 92
+    # 63 with mark unread, star, unstar, back to inbox, invite; 12 more for Notion and Slack (MCP);
+    # one to read a page without the browser; one to delete old temp files.
+    assert len(ACTION_SPECS) == 100
     assert set(CATALOG) == set(MODELS) == set(get_args(Operation)) == set(ACTION_SPECS)
     from mavo.action_rules import CATALOG as policies
     from mavo.verification_preview import PREVIEW_ACTIONS
@@ -180,7 +181,7 @@ def test_preview_unknown_and_legacy_results_are_not_promoted_to_verified():
 def test_bypassing_pydantic_constructor_does_not_bypass_proposal_validation(action_env):
     _, _, engine, provider = action_env
     forged = ActionDraft.model_construct(operation="gmail.send", arguments={"approved": True})
-    with pytest.raises(ActionPolicyError, match="schema"):
+    with pytest.raises(ActionPolicyError, match="do not fit"):
         engine.propose(forged)
     assert not provider["writes"]
 

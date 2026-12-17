@@ -1078,6 +1078,33 @@ def test_up_to_sixteen_actions_run_in_one_step_and_a_bad_reply_gets_one_repair(p
     assert "actions" in repair["error"] and "16" in repair["error"]
 
 
+def test_actions_still_wrong_after_the_repair_get_one_more_try(planning):
+    """A small model fixed one Notion field and broke another: the task failed in 48 seconds."""
+    from unittest.mock import AsyncMock
+
+    crew, runtime = form_crew(planning)
+
+    async def desktop(operation, args, rule, owner, scope_guard=None):
+        return {"url": "https://forms.example.com/", "title": "Form"}
+
+    runtime.actions.desktop.browser = desktop
+    sixteen = [
+        {"operation": "browser.fill", "arguments": {"ref": f"e{i}", "text": "x"}}
+        for i in range(1, 17)
+    ]
+    too_many = {**checkpoint("Filling", state="continue"), "actions": sixteen + sixteen[:1]}
+    valid = checkpoint("Filled all 16 fields", state="continue", actions=sixteen)
+    runtime.router.chat = AsyncMock(
+        side_effect=[json.dumps(too_many), json.dumps(too_many), json.dumps(valid)]
+    )
+    asyncio.run(runtime.work(crew["id"]))
+    with runtime.factory() as session:
+        from mavo.database import ActionRequest
+
+        assert session.query(ActionRequest).filter_by(status="completed").count() == 17
+    assert runtime.router.chat.await_count == 3
+
+
 # 11. A scheduled Crew that finished its cycle keeps its schedule; only a question holds it
 
 

@@ -18,3 +18,11 @@ it("says technical names in a sentence plainly, and leaves links and addresses a
   expect(plainText("Opened report_draft.pdf")).toBe("Opened report_draft.pdf");
   expect(plainText("Nothing technical here.")).toBe("Nothing technical here.");
 });
+
+it("says app actions in plain words, even one not listed yet", () => {
+  expect(actionName("notion.search")).toBe("Search Notion");
+  expect(actionName("notion.create_page")).toBe("Add a Notion page");
+  expect(actionName("whatsapp.send_message")).toBe("Send a WhatsApp message");
+  expect(actionName("notion.archive_page")).toBe("Archive page in Notion");
+  expect(plainText("It used notion.search, notion.fetch and notion.create_page.")).not.toMatch(/notion\./);
+});

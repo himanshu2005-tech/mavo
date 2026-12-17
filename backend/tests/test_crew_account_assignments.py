@@ -49,7 +49,9 @@ def test_temporary_or_unassigned_workers_do_not_gain_account_write_tools(kind, c
         }
     )
     assert step.actions == []
-    assert "ready to copy" in step.instructions
+    # It writes out what to add; Mavo's own step adds it, through the usual review.
+    assert "never say it was done" in step.instructions
+    assert step.params.get("hand_on") == ["calendar.create"]
 
 
 @pytest.mark.parametrize("review", ["pass", "fix", "revoke"])

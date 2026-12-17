@@ -35,6 +35,7 @@ const OTHER: Record<string, string> = {
 const ACTIONS: Record<string, string> = {
   "browser.open": "Open web pages",
   "browser.read": "Read web pages",
+  "browser.fetch": "Read web pages and PDFs",
   "browser.click": "Click on web pages",
   "browser.type": "Type on web pages",
   "terminal.run": "Run commands on this computer",

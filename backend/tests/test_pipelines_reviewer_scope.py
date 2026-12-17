@@ -1,11 +1,12 @@
 from mavo.pipelines import REVIEWER_RULES
 
 
-def test_the_reviewer_accepts_mavos_latex_and_asks_only_for_what_the_job_needs():
+def test_the_reviewer_accepts_mavos_markdown_and_asks_only_for_what_the_job_needs():
     # A Placement Scout review sent a finished report back for "plain-text formatting", per-page
     # coverage notes, a comparison with the last run and the Applied Jobs view: about five
     # extra model calls for nothing the job asked for.
-    assert "never ask for plain text or Markdown" in REVIEWER_RULES
+    assert "never ask for plain text instead" in REVIEWER_RULES
+    assert "LaTeX" not in REVIEWER_RULES
     assert "a comparison with an earlier run" in REVIEWER_RULES
     assert "unless the job itself asks for it" in REVIEWER_RULES
 

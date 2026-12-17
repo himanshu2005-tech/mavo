@@ -16,7 +16,7 @@ const has = (markup: string, ...parts: string[]) => parts.forEach(part => expect
 
 it("shows who does what while a task is running, with a way to stop it", () => {
   const markup = html(base);
-  has(markup, "Microsoft Form", "3 of 15 model calls", "Working", "Create the form", "Agent", "Helper", "Stop");
+  has(markup, "Microsoft Form", "One-time task", "Working", "Create the form", "Agent", "Helper", "Stop");
   expect(markup).not.toContain("Copy");
 });
 
@@ -136,4 +136,26 @@ it("offers Delete once a task has stopped or finished, never while it works", ()
 it("shows which model did each step, so a team of models is visible", () => {
   const markup = html({ ...base, steps: [{ ...base.steps[0], model: "Main Tasks" }, { ...base.steps[1], model: "Higher Model" }] });
   has(markup, "Agent · Main Tasks", "Helper · Higher Model");
+});
+
+it("shows every action a one-time task takes, its thinking and why, live, then folds them away", () => {
+  const act = (n: number, text: string, outcome: string, extra = {}) => ({ label: "", tool: "action", aid: `loop-${n}`, op: "files.read", text, outcome, ...extra }) as never;
+  const lines = [
+    act(1, "Planning the work", "done", { op: "think", thought: "Six marksheets: read each once, then one email." }),
+    ...[2, 3, 4, 5, 6].map(n => act(n, `Reading marksheet ${n - 1}`, "done")),
+    act(7, "Sending the marks", "waiting", { op: "gmail.send", why: "You asked for them by email" }),
+  ];
+  const working: TaskRun = { ...base, title: "Email marks", steps: [{ id: "work", title: "Email marks", run_text: "Working on it", kind: "automation", status: "running", thinking: lines }] };
+  const live = html(working);
+  has(live, "Sending the marks", "You asked for them by email", "Waiting for your OK", "Show 2 earlier", "Reading marksheet 5");
+  expect(live).toContain('data-tone="you"'); // it says it waits for an OK, not "Working"
+  expect(live).not.toContain("Working on it"); // its one step's name is not a line of its own
+  expect(live).not.toContain("Reading marksheet 1");
+  const done = html({ ...working, status: "done", result: "Sent.", steps: [{ ...working.steps[0], status: "done", thinking: lines.map(l => ({ ...(l as object), outcome: "done" }) as never) }] });
+  has(done, "6 steps", "Six marksheets: read each once", "Reading marksheet 1");
+  expect(done).toContain("at-apps"); // the apps it worked in, as small icons beside the count
+  const declined = html({ ...working, status: "done", result: "Not sent.", steps: [{ ...working.steps[0], status: "done", thinking: [...lines.slice(0, 6), { ...(lines[6] as object), outcome: "declined" } as never] }] });
+  has(declined, "Declined by you", ">Declined<");
+  expect(declined).not.toContain('aria-label="Not done"');
+  expect(done).not.toContain("Working on it");
 });

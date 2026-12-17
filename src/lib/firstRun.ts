@@ -11,6 +11,10 @@ export interface FirstRunResult {
   level?: 'quick' | 'standard' | 'thorough';
   /** How long the test may take before it stops by itself. */
   limit_seconds?: number;
+  /** A browsing agent's test: it explores the site on its own, up to its limit (3 minutes). */
+  explore?: boolean;
+  /** It could not find its way on the site: offer to show it once (Let me drive). */
+  teach?: boolean;
   /** A thorough test's second run: whether it would alert again, and with the same words. */
   repeat?: { alert: string; quiet: boolean; repeated: boolean };
   measured_calls?: number;

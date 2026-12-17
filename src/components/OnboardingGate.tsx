@@ -1,4 +1,3 @@
-import { ActionDefaults, GROUPS, groupState } from "./ActionDefaults";
 import { FirstJob, GreetingPreview } from "./SetupLive";
 import { SetupFiles } from "./SetupFiles";
 import {ArrowLeft,ArrowRight,Check,LoaderCircle} from 'lucide-react';
@@ -14,16 +13,17 @@ import {api} from '../lib/api';
 import {validOnboarding,type OnboardingState} from '../lib/onboarding';
 import {PrivacyPolicyLink} from './PrivacyPolicy';
 import {ResourcesPage} from '../pages/ResourcesPage';
+import {ActionRulesSetup} from '../pages/ActionsPage';
 import {MavoMark} from './MavoMark';
 import {useAppStore} from '../store/app';
 
 const steps=['providers','connect','act','about'] as const;
-const titles={providers:'Choose your models',connect:'Connect your accounts',act:'How agents act',about:'A little about you'};
-const labels={providers:'Models',connect:'Connect',act:'How agents act',about:'About you'};
+const titles={providers:'Choose your models',connect:'Connect your accounts',act:'Action rules',about:'A little about you'};
+const labels={providers:'Models',connect:'Connect',act:'Action rules',about:'About you'};
 const lines={
   providers:'Mavo needs an AI model to think. Mavo Core is the assistant you talk to. Your agents are helpers that do jobs for you. Use one model for both, or pick two.',
-  act:'What Mavo may do, and for what you just connected, whether agents ask you first.',
-  connect:'Optional: Google, GitHub and Mavo News for your agents to use. Each agent still asks before using them. You can do this later in Resources.',
+  act:'Every action your agents could take, for what you just connected and for this computer. Turn on what you want new agents to start with. Each agent can still be changed later in Action rules.',
+  connect:'Optional: Google, GitHub, Notion, Slack, WhatsApp and more for your agents to use. What you connect here decides which actions you see next. You can do this later in Connections.',
   about:'So Mavo and your agents speak and work the way you like, and know your files. Only your name is needed.',
 };
 
@@ -82,7 +82,7 @@ export function OnboardingGate({children}:{children:ReactNode}) {
     let live=true;
     void api.routes().then(list=>{const used=list.find(r=>r.id===roles.core)??list.find(r=>r.has_credential);if(live&&used)setDone(d=>({...d,providers:used.name}));}).catch(()=>undefined);
     if(step!=='connect')void api.connectors().then(list=>{const on=list.filter(c=>c.connected).map(c=>c.name.replace(/ Workspace$/,''));if(live)setDone(d=>({...d,connect:on.length?on.join(', '):'Nothing yet'}));}).catch(()=>undefined);
-    if(step==='about')void api.actionPolicies(undefined,true).then(v=>{const on=GROUPS.filter(g=>groupState(g,v.actions).on).length;if(live)setDone(d=>({...d,act:on?`${on} kind${on===1?'':'s'} of action allowed`:'Asks for everything'}));}).catch(()=>undefined);
+    if(step==='about')void api.actionPolicies().then(v=>{const on=v.actions.filter(a=>a.rule.enabled).length;if(live)setDone(d=>({...d,act:on?`${on} of ${v.actions.length} actions on`:'Nothing on yet'}));}).catch(()=>undefined);
     return()=>{live=false;};
   },[state?.step,roles.core]);
   // Enter continues, when not typing in a field or pressing a button.
@@ -189,7 +189,7 @@ export function OnboardingGate({children}:{children:ReactNode}) {
             <p className="ob-note">Your keys stay on this computer, locked by Windows. Mavo sends each new model one short test.</p>
           </div>}
           {state.step==='connect'&&<div className="ob-body"><ResourcesPage setup/></div>}
-          {state.step==='act'&&<div className="ob-body"><ActionDefaults connectedOnly/><ActionAsks connectedOnly/></div>}
+          {state.step==='act'&&<div className="ob-body ob-body-wide"><ActionRulesSetup/><section className="ob-asks" aria-labelledby="ob-asks-title"><h2 id="ob-asks-title">When agents ask you first</h2><ActionAsks connectedOnly/></section></div>}
           {state.step==='about'&&<div className="ob-body"><GreetingPreview about={about}/><AboutYou value={about} onChange={setAbout} onMemory={onMemory}/>
             <FirstJob value={about.want??''} onChange={want=>setAbout(a=>({...a,want}))}/>
             <section className="ob-workplace" aria-labelledby="ob-workplace-title">

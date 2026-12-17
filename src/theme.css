@@ -1,0 +1,106 @@
+/* ───────────────────────────── Mavo ─────────────────────────────
+   The app's one look, the same as mavo's website: warm paper and near-black ink, the violet of
+   the mark as the one accent, Geist to read, Bricolage Grotesque for titles, Geist Mono for
+   small labels and numbers. Loaded after every other stylesheet; it sets the shared tokens, so
+   every older component picks it up, and then the controls they all share. */
+
+:root {
+  --font-text: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Cascadia Code", Consolas, monospace;
+  --violet: #6c4cff;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --fx-radius: 10px;
+  --side-width: 248px;
+}
+
+:root, :root[data-theme=dark] {
+  color-scheme: dark;
+  --ink-rgb: 241 239 233;
+  --background: #111113;
+  --surface: #17171a;
+  --raised: #1d1d21;
+  --sidebar: #0c0c0e;
+  --fill: rgb(var(--ink-rgb) / .055);
+  --fill-hover: rgb(var(--ink-rgb) / .09);
+  --border: rgb(var(--ink-rgb) / .09);
+  --line-strong: rgb(var(--ink-rgb) / .16);
+  --text: #f1efe9;
+  --muted: #a3a09a;
+  --faint: #6f6c67;
+  --accent: #9b85ff;
+  --accent-solid: #f1efe9;
+  --on-accent: #111113;
+  --violet-soft: rgb(108 76 255 / .16);
+  --c-blue: #7aa7ff; --c-violet: #a993ff; --c-teal: #4cc79a; --c-orange: #f0a35e; --c-amber: #e6b450; --c-rose: #f07b86;
+  --good: var(--c-teal); --warn: var(--c-amber); --bad: var(--c-rose);
+  --shadow-card: 0 0 #0000;
+  --shadow-pop: 0 1px 0 rgb(255 255 255 / .04) inset, 0 18px 40px -12px rgb(0 0 0 / .6);
+  --scrim: rgb(0 0 0 / .55);
+  --z50: #f1efe9; --z100: #e4e2dc; --z200: #cfccc5; --z300: #b3b0a9; --z400: #a3a09a; --z500: #85827c; --z600: #6f6c67; --z700: #4f4d49; --z800: #26262a; --z900: #18181b;
+}
+:root[data-theme=light] {
+  color-scheme: light;
+  --ink-rgb: 20 20 20;
+  --background: #f7f6f2;
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --sidebar: #efede7;
+  --fill: rgb(var(--ink-rgb) / .045);
+  --fill-hover: rgb(var(--ink-rgb) / .075);
+  --border: rgb(var(--ink-rgb) / .1);
+  --line-strong: rgb(var(--ink-rgb) / .18);
+  --text: #141414;
+  --muted: #5d5b57;
+  --faint: #8d8a84;
+  --accent: #5b3df0;
+  --accent-solid: #141414;
+  --on-accent: #ffffff;
+  --violet-soft: #ece8ff;
+  --c-blue: #2f6fe0; --c-violet: #5b3df0; --c-teal: #1f8a5f; --c-orange: #b8621c; --c-amber: #9a6a12; --c-rose: #c23b4d;
+  --good: var(--c-teal); --warn: var(--c-amber); --bad: var(--c-rose);
+  --shadow-pop: 0 1px 2px rgb(20 20 20 / .06), 0 16px 40px -16px rgb(20 20 20 / .22);
+  --scrim: rgb(20 20 20 / .28);
+  --z50: #141414; --z100: #1f1f1f; --z200: #2e2d2b; --z300: #45433f; --z400: #5d5b57; --z500: #76736e; --z600: #8d8a84; --z700: #b4b1aa; --z800: #e6e3dc; --z900: #f2f0eb;
+}
+
+/* ── Type ─────────────────────────────────────────────────────────────── */
+:root { font-family: var(--font-text); font-size: 14px; letter-spacing: -.005em; font-feature-settings: "ss01"; }
+:root body, :root :is(button, input, select, textarea) { font-family: var(--font-text); }
+:root :is(h1, h2, h3) { font-family: var(--font-display); font-weight: 650; letter-spacing: -.025em; color: var(--text); }
+:root :is(h4, h5) { font-family: var(--font-text); letter-spacing: -.005em; }
+:root :is(code, kbd, pre, .mono) { font-family: var(--font-mono); }
+:root .mavo-word text { font-family: var(--font-display); }
+::selection { background: color-mix(in srgb, var(--violet) 32%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+::-webkit-scrollbar-thumb { border-color: var(--background); }
+
+/* ── Controls every page shares ───────────────────────────────────────── */
+:root :is(.btn-primary, .btn-secondary, .btn-quiet) { font-family: var(--font-text); font-weight: 550; letter-spacing: -.005em; border-radius: var(--radius-control); transform: none; }
+:root .btn-primary { background: var(--accent-solid); color: var(--on-accent); border: 1px solid transparent; box-shadow: none; }
+:root .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-solid) 86%, var(--violet)); }
+:root .btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); box-shadow: none; }
+:root .btn-secondary:hover:not(:disabled) { background: var(--fill); }
+:root .btn-quiet { color: var(--muted); }
+:root .btn-quiet:hover:not(:disabled) { color: var(--text); background: var(--fill); }
+:root :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 6px 13px; font-size: 13px; }
+:root :is(.field, .form-control, input[type=text], input[type=search], input[type=email], input[type=password], input[type=url], input[type=number], select, textarea):not(.mention-input):not(.side-find input) {
+  border-radius: var(--radius-control); border-color: var(--line-strong); background-color: var(--surface); color: var(--text); }
+:root :is(.field, .form-control, select, textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); outline: none; }
+:root :is(.surface, .list-card, .group-card, .tile, .crew-card, .dialog, .sheet, .menu, .toast-shell) { border-radius: var(--radius-card); background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
+:root :is(.dialog, .menu, .sheet, .toast-shell) { box-shadow: 0 0 0 1px var(--border), var(--shadow-pop); }
+:root input[type=checkbox], :root input[type=radio] { accent-color: var(--violet); }
+/* Nothing lifts or bounces under the pointer: a calm tool, not a toy. */
+:root[data-motion=on] :is(.btn-primary, .btn-secondary, .critique-fix):hover:not(:disabled),
+:root[data-motion=on] :is(.crew-card, .tile, .group-card, .file-card, .surface.interactive, a.list-card, button.list-card):hover { transform: none; box-shadow: 0 0 0 1px var(--line-strong); }
+
+/* A small mono label, wherever an older page used an "eyebrow". */
+:root :is(.hero-eyebrow, .eyebrow, .graph-h, .chat-side-head, .rooms-label) { font-family: var(--font-mono); font-size: 11px !important; font-weight: 500 !important; letter-spacing: .06em !important; text-transform: uppercase; color: var(--faint) !important; }
+
+/* Status words keep one colour each, everywhere. */
+:root .map-state { color: var(--muted); }
+:root .map-state i { background: var(--good); }
+:root .map-state[data-state=working] i { background: var(--c-blue); }
+:root .map-state[data-state=needs] i { background: var(--warn); }
+:root .map-state:is([data-state=stopped], [data-state=draft], [data-state=done]) i { background: var(--faint); }

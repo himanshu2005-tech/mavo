@@ -5,10 +5,12 @@ import { useState } from "react";
 import { api } from "../lib/api";
 import { useAppStore } from "../store/app";
 import type { CrewInstance } from "../types";
-import { agentState, botState } from "./AgentGraph";
-import { CrewAvatar } from "./CrewAvatar";
+import { agentState } from "./AgentGraph";
+import { AgentOrbit, appsOf } from "./Constellation";
+import { nextRun } from "./CrewQuickList";
+import { ago } from "./DesktopUpdateCard";
+import { waitingCount } from "./Rooms";
 import { QuestionAnswer } from "./AlertAnswer";
-import { agentStyle } from "./CrewFan";
 import { CrewAsk } from "./CrewAsk";
 import { AgentInstructions } from "./AgentInstructions";
 import { triggerLine } from "./CrewCard";
@@ -111,22 +113,29 @@ export function AgentRoom({ crew, onSettings }: { crew: CrewInstance; onSettings
     {error && <p className="room-error" role="alert">{error}</p>}
   </>;
   return <section className="room" data-editing={instructionsOpen} aria-label={crew.name}>
-    <header className="room-head">
-      <span className="map-face lg has-bot" style={agentStyle(crew)}><CrewAvatar crew={crew} state={botState(crew)} /></span>
-      <div className="min-w-0 flex-1">
+    <header className="room-head agent-hero" data-state={state}>
+      <div className="agent-hero-who">
+        <span className="agent-hero-state" data-state={state}><i />{workerLabel(crew)}</span>
         <h2>{crew.name}</h2>
-        <p className="room-sub"><span className="map-state" data-state={state}><i />{workerLabel(crew)}</span> · {triggerLine(crew)}{crew.hotkey && <> · <kbd className="hotkey-keys hotkey-small" title={`Press ${crew.hotkey} anywhere to run it now`}>{crew.hotkey.split("+").map(k => <span key={k}>{k}</span>)}</kbd></>}</p>
+        <p className="room-sub">{triggerLine(crew)}{crew.hotkey && <> · <kbd className="hotkey-keys hotkey-small" title={`Press ${crew.hotkey} anywhere to run it now`}>{crew.hotkey.split("+").map(k => <span key={k}>{k}</span>)}</kbd></>}</p>
+        <div className="room-tools">
+          <button type="button" className="btn-quiet !py-1.5" aria-expanded={instructionsOpen} onClick={()=>setInstructionsOpen(v=>!v)}>Instructions</button>
+          {crew.trigger_type !== "daily" && <button className="btn-quiet !py-1.5" disabled={busy || crew.runtime_state === "working"} title={!crew.is_running?'Starts this agent and resumes its schedule':undefined} onClick={() => void check()}>
+            <RotateCw size={13} className={crew.runtime_state === "working" ? "animate-spin" : ""} />Run now</button>}
+          {browses && <button className="btn-quiet !py-1.5" disabled={busy || crew.runtime_state === "working"} title="Open the site, go to the page yourself, then press Read: it reads just that page" onClick={() => void drive()}>
+            <MousePointerClick size={13} />Let me drive</button>}
+          <button className="btn-secondary !py-1.5" disabled={busy} title={crew.is_running ? "Stop this agent and pause future runs" : "Start this agent"} onClick={() => void toggle()}>
+            {busy ? <LoaderCircle size={13} className="animate-spin" /> : crew.is_running ? <Square size={12} /> : <Play size={12} />}{crew.is_running ? "Stop" : "Start"}</button>
+          <button className="btn-quiet !p-1.5" aria-label="Its settings" title="Its settings" onClick={onSettings}><Settings2 size={15} /></button>
+        </div>
       </div>
-      <div className="room-tools">
-        <button type="button" className="btn-quiet !py-1.5" aria-expanded={instructionsOpen} onClick={()=>setInstructionsOpen(v=>!v)}>Instructions</button>
-        {crew.trigger_type !== "daily" && <button className="btn-quiet !py-1.5" disabled={busy || crew.runtime_state === "working"} title={!crew.is_running?'Starts this agent and resumes its schedule':undefined} onClick={() => void check()}>
-          <RotateCw size={13} className={crew.runtime_state === "working" ? "animate-spin" : ""} />Run now</button>}
-        {browses && <button className="btn-quiet !py-1.5" disabled={busy || crew.runtime_state === "working"} title="Open the site, go to the page yourself, then press Read: it reads just that page" onClick={() => void drive()}>
-          <MousePointerClick size={13} />Let me drive</button>}
-        <button className="btn-secondary !py-1.5" disabled={busy} title={crew.is_running ? "Stop this agent and pause future runs" : "Start this agent"} onClick={() => void toggle()}>
-          {busy ? <LoaderCircle size={13} className="animate-spin" /> : crew.is_running ? <Square size={12} /> : <Play size={12} />}{crew.is_running ? "Stop" : "Start"}</button>
-        <button className="btn-quiet !p-1.5" aria-label="Its settings" title="Its settings" onClick={onSettings}><Settings2 size={15} /></button>
-      </div>
+      <div className="agent-hero-map"><AgentOrbit crew={crew} /></div>
+      <dl className="agent-hero-facts">
+        <div><dt>Next run</dt><dd>{crew.status === "draft" ? "—" : nextRun(crew).text}</dd></div>
+        <div><dt>Last run</dt><dd>{crew.last_run_at ? ago(crew.last_run_at) : "Not yet"}</dd></div>
+        <div><dt>Waiting for you</dt><dd data-tone={waitingCount(crew) ? "warn" : undefined}>{waitingCount(crew)}</dd></div>
+        <div><dt>Works with</dt><dd>{appsOf(crew).length ? appsOf(crew).map(a => a.name).join(", ") : "Nothing yet"}</dd></div>
+      </dl>
     </header>
     {browses && <ShownStepsLine crewId={crew.id} reload={reload} />}
 

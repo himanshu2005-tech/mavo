@@ -1218,6 +1218,10 @@ def test_a_step_that_never_ran_is_never_passed_over(client, auth, monkeypatch):
     done = wait(client, auth, start(client, auth, plan))
     later = next(s for s in done["steps"] if s["id"] == "later")
     assert later["status"] == "skipped" and "did not run" in later["error"]
+    # The summary is the result (a plan named the step it uses as final): it did not run, so
+    # the task did not finish; the plan that was written is kept, with what was not done.
+    assert done["status"] == "failed"
+    assert done["result"].startswith("Plan written.")
     assert "Not completed" in done["result"] and "Summary: It did not run." in done["result"]
 
 
@@ -1526,7 +1530,7 @@ async def test_a_correction_keeps_the_time_that_was_chosen(client, auth, monkeyp
     monkeypatch.setattr(
         runner,
         "route",
-        lambda plan, step: SimpleNamespace(provider="ollama", model="m", credential_id=None),
+        lambda plan, step, **_: SimpleNamespace(provider="ollama", model="m", credential_id=None),
     )
     step = SimpleNamespace(operation="gmail.send")
     fixed = await runner.fix_details(
@@ -1540,3 +1544,87 @@ async def test_a_correction_keeps_the_time_that_was_chosen(client, auth, monkeyp
     assert fixed["body"] == "2:00 PM works."
     assert "Change ONLY what was refused" in seen["prompt"]
     assert "the chosen date and time" in seen["prompt"]
+
+
+@pytest.mark.parametrize(
+    ("to", "sent"),
+    [("ravi.k2005@gmail5.com", False), ("ravi.k2005@gmail.co", False), ("ravi.k2005@gmail.com", True)],
+)
+def test_a_mistyped_address_in_the_plan_is_not_mailed(client, auth, monkeypatch, to, sent):
+    """"mail ...@gmail.com" went out to "...@gmail5.com": the planner's goal repeated its own
+    typo, and the check counted that goal as something the person said."""
+    runtime = setup(client, auth)
+    scripted(runtime, crew=[{}])  # shown the refusal, the model finds no other address
+    proposed = []
+
+    def propose(draft, crew_id=None, generation=None, event_key=""):
+        proposed.append(draft.arguments)
+        return {"id": "a1"}
+
+    async def maybe_execute(action_id):
+        return {"id": action_id, "status": "completed"}
+
+    monkeypatch.setattr(runtime.actions, "propose", propose)
+    monkeypatch.setattr(runtime.actions, "maybe_execute", maybe_execute)
+    plan = {
+        "title": "Meeting request",
+        "deliver": f"Email {to} asking for a meeting tomorrow at 11 AM",
+        "final": "mail",
+        "steps": [
+            {
+                "id": "mail",
+                "kind": "act",
+                "operation": "gmail.draft",
+                "args": {"to": to, "subject": "Meeting", "body": "Could we meet tomorrow?"},
+            }
+        ],
+    }
+    made = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={"plan": plan, "request": "mail ravi.k2005@gmail.com asking for a meeting tomorrow"},
+    )
+    assert made.status_code == 201, made.text
+    done = wait(client, auth, made.json()["id"])
+    assert [p["to"] for p in proposed] == ([to] if sent else [])
+    if not sent:
+        assert "not an address in anything this task read" in (done.get("error") or "") + (
+            done.get("result") or ""
+        )
+
+
+def test_the_planner_sees_what_an_earlier_task_came_back_with(client, auth):
+    """"add them to my calendar" planned a different day: the planner had seen only its own
+    "I'll plan your day", never the timetable the task showed."""
+    from mavo.crew_planner import with_task_results
+    from mavo.database import Conversation, CoordinatorSession, TaskRun
+
+    runtime = setup(client, auth)
+    with runtime.factory() as session:
+        session.add(Conversation(id="c-1", title="Chat"))
+        session.flush()
+        thread = CoordinatorSession(id="s-1", conversation_id="c-1", messages=[])
+        session.add(thread)
+        session.add(
+            TaskRun(
+                id="run-12345678",
+                title="Plan transformer day",
+                request="plan my day tomorrow from 11 AM",
+                status="done",
+                result="11:00-12:00 Orientation\n12:30-14:00 Attention",
+                plan={"steps": []},
+                steps=[],
+                conversation_id="c-1",
+            )
+        )
+        session.commit()
+        before = [
+            {"role": "user", "content": "plan my day tomorrow from 11 AM"},
+            {"role": "assistant", "content": "I'll plan your day."},
+        ]
+        seen = with_task_results(session, thread, "s-1", before)
+        assert len(seen) == 2 and seen[0] == before[0]
+        assert seen[1]["content"].startswith("I'll plan your day.")
+        assert "12:30-14:00 Attention" in seen[1]["content"]
+        # Once: the next message does not add it again.
+        assert with_task_results(session, thread, "s-1", seen) == seen

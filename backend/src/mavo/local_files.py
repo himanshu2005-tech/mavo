@@ -218,10 +218,21 @@ def roots(rule) -> list[Path]:
 def inside(path: str, rule, *, must_exist=True) -> Path:
     """The resolved path, if it is inside an allowed folder."""
     allowed = roots(rule)
+    if str(path).strip() in {"", "/", "\\", ".", "~"}:
+        # "/" from a model means the top of what it may use, not the drive's root.
+        return allowed[0]
     raw = Path(path).expanduser()
+    names = raw.parts[1:] if raw.drive or raw.anchor else raw.parts
+    if os.name == "nt" and any(set(n) & set('<>:"|?*') for n in names):
+        # "Draft: Message to Mummy.md" became an empty file named "Draft" on Windows (the rest
+        # went to a hidden stream), and the agent was told "Saved".
+        raise ValueError('A file name can\'t contain any of < > : " | ? * on Windows: use a dash')
     target = (raw if raw.is_absolute() else allowed[0] / raw).resolve(strict=False)
     if not any(target == root or target.is_relative_to(root) for root in allowed):
-        raise ValueError("That path is outside the allowed folders")
+        raise ValueError(
+            "That path is outside the allowed folders. Use one of these, or a path inside "
+            "one: " + "; ".join(str(root) for root in allowed)
+        )
     if any(target == own or target.is_relative_to(own) for own in protected()):
         raise ValueError("That is Mavo's own data: no agent may touch it")
     if must_exist and not target.exists():

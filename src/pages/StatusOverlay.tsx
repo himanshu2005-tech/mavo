@@ -11,7 +11,10 @@ import { MUTE_CHOICES, countdown, useMute } from "../lib/mute";
 import { ReminderWatcher } from "../components/ReminderWatcher";
 import { DesktopUpdateCard, ago, isGlance, needsYou } from "../components/DesktopUpdateCard";
 import { DriveBot, type Driving } from "../components/DriveBot";
+import { CrownAlert } from "../components/CrownAlert";
 import type { Reminder } from "../types";
+import { isActionLog } from "../components/ActionLog";
+import { latexWords, markWords, oneLine } from "../lib/oneLine";
 import { speakText, stopSpeaking } from "../lib/voice";
 /** The desktop icon's mark: always this thin "M" on its dark tile. The person asked for it to
  *  stay this way; the brand logo elsewhere does not replace it. */
@@ -24,8 +27,11 @@ type Status = { paused: boolean; running: number; pending: number; needs?: { id:
 
 /** The first thing an update says, as one plain line. */
 export function firstLine(message: string): string {
-  const line = message.split(/\r?\n/).map(l => l.trim()).find(l => l && !/^(#|note:)/i.test(l)) ?? "";
-  return line.replace(/^([-*•]|\d+[.)])\s+/, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`/g, "").slice(0, 160);
+  // An agent's step log reads as its first step and what came back, never its raw tags
+  // ("windows.clean_temp {…}" showed in the strip until the card was opened).
+  if (isActionLog(message)) return oneLine(message).slice(0, 160);
+  const line = message.split(/\r?\n/).map(l => l.trim()).find(l => l && !/^(note:|picture: )/i.test(l)) ?? "";
+  return markWords(latexWords(line)).replace(/`/g, "").trim().slice(0, 160);
 }
 
 /** The updates that came while the laptop was closed (or Mavo was muted): newest first, each one
@@ -68,13 +74,22 @@ function corner(): string {
   if (typeof window === "undefined" || !window.screen) return "bottom-right";
   const x = window.screenX + window.outerWidth / 2, y = window.screenY + window.outerHeight / 2;
   const s = window.screen as Screen & { availLeft?: number; availTop?: number };
-  const right = x >= (s.availLeft ?? 0) + s.availWidth / 2, bottom = y >= (s.availTop ?? 0) + s.availHeight / 2;
+  const middle = (s.availLeft ?? 0) + s.availWidth / 2;
+  const right = x >= middle, bottom = y >= (s.availTop ?? 0) + s.availHeight / 2;
+  // At the top middle (where the icon starts) a card drops straight down from it.
+  if (!bottom && Math.abs(x - middle) <= window.outerWidth / 2 + 60) return "top-center";
   return `${bottom ? "bottom" : "top"}-${right ? "right" : "left"}`;
 }
 
 /** How long a routine update stays out, and again after the pointer leaves it. */
 export const FOLD_MS = 8000;
 const FOLD_AGAIN_MS = 4000;
+
+/** The pointer is on something to read: the window takes focus, or Windows gives it no mouse
+ *  wheel and a long notification stays where it is. Arriving alerts still never take it. */
+function readHere() {
+  void invoke("focus_status").catch(() => undefined);
+}
 
 function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   missed: Reminder[]; setMissed: React.Dispatch<React.SetStateAction<Reminder[]>>; deliveryError: string | null;
@@ -89,6 +104,11 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   const [reminder, setReminder] = useState<Reminder | null>(null);
   const [voice, setVoice] = useState<"ready" | "speaking" | "unavailable">("ready");
   const [peek, setPeek] = useState(false);
+  // An arriving alert: the crown at the top middle of the screen, until it is opened or folds.
+  const [crown, setCrown] = useState(false);
+  const [fromCrown, setFromCrown] = useState(false);
+  const [foldKey, setFoldKey] = useState(0);
+  const [foldFor, setFoldFor] = useState(FOLD_MS);
   const [reader, setReader] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [morph, setMorph] = useState<"out" | "grow" | "shrink" | null>(null);
@@ -124,6 +144,10 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     if (fading.current) foldTimer.current = window.setTimeout(() => fold.current(), ms);
   }
   useEffect(() => () => window.clearTimeout(foldTimer.current), []);
+  // Where the icon sits decides how what opens from it is laid out: at the top middle (where it
+  // starts) the icon stays on top and the menu drops down from it. Checked after every change,
+  // as the window has moved by then.
+  useEffect(() => { document.documentElement.dataset.dock = corner(); });
 
   async function refresh() {
     try {
@@ -144,10 +168,10 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
       const next = d.driving;
       // The bot is a card of one size; anything else resizing the window (the menu, an update)
       // left it squeezed into the wrong shape, so its size is checked on every look.
-      const wrong = Math.abs(window.innerWidth - 380) > 12 || Math.abs(window.innerHeight - 236) > 12;
+      const wrong = Math.abs(window.innerWidth - 380) > 12 || Math.abs(window.innerHeight - 320) > 12;
       if (next && (shown.current !== next.crew_id || wrong)) {
         shown.current = next.crew_id;
-        void invoke("status_expanded", { expanded: true, peek: false, glance: true }).catch(() => undefined);
+        void invoke("status_expanded", { expanded: true, peek: false, glance: true, drive: true }).catch(() => undefined);
       }
       if (!next && shown.current) { shown.current = null; void expand(false); }
       setDriving(next);
@@ -166,6 +190,7 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
       setReader(false);
       if (value && opening.current) {
         opening.current = false;
+        setCrown(false); setFromCrown(false);
         setExpanded(true); setPeek(false); setShowMissed(false); setError(null);
         void invoke("status_expanded", { expanded: true, peek: false }).catch(e => setError(String(e)));
         return;
@@ -176,8 +201,9 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
         // New work is readable immediately, including while the main app is open. A routine
         // one folds back into the icon after FOLD_MS, still unread there; never one that needs
         // the person.
-        setExpanded(true); setPeek(false); setError(null);
-        void invoke("status_expanded", { expanded: true, peek: false, glance: isGlance(value) }).catch(e => setError(String(e)));
+        setExpanded(true); setPeek(false); setError(null); setCrown(true); setFromCrown(false);
+        setFoldFor(FOLD_MS); setFoldKey(k => k + 1);
+        void invoke("status_expanded", { expanded: true, peek: false, crown: true }).catch(e => setError(String(e)));
         armFold(FOLD_MS);
         window.clearTimeout(peekTimer.current);
         // A reminder is read aloud as before; any other alert when the person chose "Read new
@@ -202,12 +228,23 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
       const glance = value && !list && !!current.current && isGlance(current.current);
       await invoke("status_expanded", { expanded: value, peek: false, missed: value && !!list && !compose, fan: false, glance, compose });
       setReader(false);
+      setCrown(false); if (!value) setFromCrown(false);
       setPeek(false); setExpanded(value); setShowMissed(value && list === true); setShowCrew(value && list === "list"); setShowCreate(compose);
       // Typing an agent's job holds the panel open: moving the pointer away must not fold it.
       if (compose) setPinned(true);
       if (!value) { setPinned(false); setConfirmQuit(false); }
     }
     catch (e) { setError(String(e)); }
+  }
+  /** The crown opened: the full card drops down from it and stays until the person is done. */
+  async function openFromCrown() {
+    const value = current.current;
+    if (!value) return;
+    fading.current = false; window.clearTimeout(foldTimer.current);
+    try {
+      await invoke("status_expanded", { expanded: true, peek: false, glance: isGlance(value) });
+      setFromCrown(true); setCrown(false);
+    } catch (e) { setError(String(e)); }
   }
   async function setReading(value: boolean) {
     if (resizing) return;
@@ -251,10 +288,12 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   // Folded into the icon, the page must be the icon's size; if it was left larger (the icon would
   // be drawn outside its window and vanish), ask for the size again.
   useEffect(() => {
-    if (expanded) return;
+    // Let me drive keeps its one card size: shrinking it to the icon here, then growing it back
+    // on the next look, resized the window over and over while the person used the browser.
+    if (expanded || driving) return;
     const timer = window.setTimeout(() => { if (window.innerWidth > 90 || window.innerHeight > 90) void invoke("status_expanded", { expanded: false, peek: false }).catch(() => undefined); }, 600);
     return () => window.clearTimeout(timer);
-  }, [expanded]);
+  }, [expanded, driving]);
   // The pill goes back into the icon unless the pointer is on it.
   const hide = useRef(() => {});
   hide.current = () => { if (peek && !overPill.current) void expand(false); };
@@ -288,12 +327,12 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   function enter() {
     window.clearTimeout(leaveTimer.current);
     window.clearTimeout(hoverTimer.current);
-    if (!expanded && !reminder && !pointer.current?.dragged) hoverTimer.current = window.setTimeout(() => void expand(true), 200);
+    if (!expanded && !reminder && !driving && !pointer.current?.dragged) hoverTimer.current = window.setTimeout(() => void expand(true), 200);
   }
   function leave() {
     window.clearTimeout(hoverTimer.current);
     window.clearTimeout(leaveTimer.current);
-    if (expanded && !pinned && !reminder) leaveTimer.current = window.setTimeout(() => void expand(false), 500);
+    if (expanded && !pinned && !reminder && !driving) leaveTimer.current = window.setTimeout(() => void expand(false), 500);
   }
   // The icon swaps its own elements when the menu opens, so also listen to the window itself: the
   // pointer leaving the window always closes an unpinned menu.
@@ -312,7 +351,7 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
   // a menu is open and not pinned, look where the pointer really is; outside the window twice
   // in a row (about half a second) and it folds away.
   useEffect(() => {
-    if (!expanded || pinned || reminder) return;
+    if (!expanded || pinned || reminder || driving) return;
     let away = 0, active = true;
     const look = async () => {
       try {
@@ -325,7 +364,7 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     };
     const timer = window.setInterval(() => void look(), 250);
     return () => { active = false; window.clearInterval(timer); };
-  }, [expanded, pinned, reminder]);
+  }, [expanded, pinned, reminder, driving]);
   // A pinned menu folds away like any menu: a click somewhere else, or Esc.
   useEffect(() => {
     if (!expanded || reminder) return;
@@ -353,18 +392,17 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     <QuickCreate onBack={() => void expand(true)} onOpen={id => { void openCrewById(id); void expand(false); }} />
     <div className="orb-foot"><span /><div className="orb-slot">{orb}</div></div>
   </div>;
-  if (expanded && showCrew && !reminder) return <div className="orb-menu-stage" onPointerEnter={enter} onPointerLeave={leave}>
+  if (expanded && showCrew && !reminder) return <div className="orb-menu-stage" onPointerEnter={() => { enter(); readHere(); }} onPointerLeave={leave}>
     <CrewQuickList onBack={() => void expand(true)} onOpen={crew => void openCrewById(crew.id)} />
     <div className="orb-foot"><span /><div className="orb-slot">{orb}</div></div>
   </div>;
 
-  if (expanded && showMissed && !reminder) return <div className="orb-menu-stage" onPointerEnter={enter} onPointerLeave={leave}>
+  if (expanded && showMissed && !reminder) return <div className="orb-menu-stage" onPointerEnter={() => { enter(); readHere(); }} onPointerLeave={leave}>
     <MissedList items={missed} busy={busy} error={error} onBack={() => void expand(true)} onClear={() => void clearMissed()} onOpen={item => void openMissed(item)} />
     <div className="orb-foot"><span /><div className="orb-slot">{orb}</div></div>
   </div>;
 
-  if (driving && !reminder) return <div className="drive-stage"><DriveBot key={driving.crew_id} driving={driving} onHold={() => { holding.current = true; }} onDone={stopDriving}
-    onGrow={() => void invoke("status_expanded", { expanded: true, peek: false, glance: true }).catch(() => undefined)} /></div>;
+  if (driving && !reminder) return <div className="drive-stage"><DriveBot key={driving.crew_id} driving={driving} onHold={() => { holding.current = true; }} onDone={stopDriving} /></div>;
 
   if (!expanded) return <div className="orb-stage" onPointerEnter={enter} onPointerLeave={leave}>{orb}</div>;
 
@@ -379,8 +417,14 @@ function StatusOverlayContent({ missed, setMissed, deliveryError }: {
     </button>
   </div>;
 
-  if (reminder) return <div className="toast-stage" data-reader={reader} data-morph={morph ?? undefined} data-corner={corner()}
-    onPointerEnter={() => { overToast.current = true; window.clearTimeout(foldTimer.current); }}
+  if (reminder && crown) return <CrownAlert reminder={reminder} foldKey={foldKey}
+    foldMs={fading.current ? foldFor : null}
+    onOpen={() => void openFromCrown()} onDismiss={() => void dismiss()}
+    onHold={() => { overToast.current = true; window.clearTimeout(foldTimer.current); }}
+    onRelease={() => { overToast.current = false; setFoldFor(FOLD_AGAIN_MS); setFoldKey(k => k + 1); armFold(FOLD_AGAIN_MS); }} />;
+
+  if (reminder) return <div className="toast-stage" data-reader={reader} data-morph={morph ?? undefined} data-corner={fromCrown && !reader ? "top-center" : corner()}
+    onPointerEnter={() => { overToast.current = true; window.clearTimeout(foldTimer.current); readHere(); }}
     onPointerLeave={() => { overToast.current = false; armFold(FOLD_AGAIN_MS); }}><section className="toast-shell">
     <DesktopUpdateCard key={reminder.id} reminder={reminder} busy={busy} onDismiss={() => void dismiss()} onClose={() => void expand(false)} onOpen={() => void openCrew()} onSetupTelegram={() => void openPage("resources")} onAskMavo={text => void askMavo(text)}
       fullScreen={reader} resizing={resizing} onToggleFullScreen={() => void setReading(!reader)} />

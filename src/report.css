@@ -34,7 +34,8 @@
 
 .report-compact { font-size: 12.5px; line-height: 1.55; }
 .report-compact { gap: 9px; }
-.report-more { font-size: 11.5px; color: var(--faint); }
+.report-more { display: inline-block; margin: 2px 0 6px; padding: 2px 0; font-size: 11.5px; color: var(--faint); background: none; border: 0; cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: color .15s, text-decoration-color .15s; }
+.report-more:hover, .report-more:focus-visible { color: var(--ink, inherit); text-decoration-color: currentColor; outline: none; }
 .report-compact .report-lead { font-size: 13.5px; }
 .report-compact .report-record { padding: 8px 0; }
 .report-compact .report-record h5 { font-size: 13px; line-height: 20px; }

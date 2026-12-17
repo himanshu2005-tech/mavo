@@ -14,6 +14,7 @@ import { CrewAvatar } from "./CrewAvatar";
 import { HotkeySetting } from "./HotkeySetting";
 import { triggerLine } from "./CrewCard";
 import { workerLabel } from "../lib/crewStatus";
+import { limitsLine, sourceOf } from "../lib/gatherLimits";
 import { WireIcon } from "./WireIcon";
 import { wiring } from "./crewWiring";
 import { api } from "../lib/api";
@@ -39,6 +40,7 @@ async function refreshCrew() {
 const ASK: Record<string, string> = {
   "gmail.send": "send email from your Gmail", "gmail.tidy": "archive, mark read or trash your email", "calendar.edit": "create, change and delete calendar events",
   "tasks.edit": "create, change and delete your tasks", "windows.sleep": "put this computer to sleep", "windows.shutdown": "shut down this computer (with a 60-second warning)",
+  "whatsapp.write": "send WhatsApp messages as you", "slack.write": "post and react in Slack as you", "notion.write": "create and change your Notion pages",
   "windows.apps": "type and press keys in other apps", "terminal.run": "run commands on this computer", "project.run": "run project scripts", project: "write files in your projects", "web.act": "click and type on websites",
 };
 const askFor = (key: string, label: string) => ASK[key] ?? (key.startsWith("act:") ? `click and type on ${key.slice(4)}` : label.toLowerCase());
@@ -92,31 +94,45 @@ function Step({ sw, crew, option }: { sw: ReturnType<typeof useSwitch>; crew: Cr
   </div>;
 }
 
-function SwitchRow({ label, icon, hint, on, disabled, busy, onFlip, lead }: { label: string; icon: ReactNode; hint?: string; on: boolean; disabled?: boolean; busy?: boolean; onFlip: () => void; lead?: ReactNode }) {
+function SwitchRow({ label, icon, hint, note, on, disabled, busy, onFlip, lead }: { label: string; icon: ReactNode; hint?: string; /** A plain line, not a warning: what it reads, within what limits. */ note?: string; on: boolean; disabled?: boolean; busy?: boolean; onFlip: () => void; lead?: ReactNode }) {
   return <div className="access-row">
     {lead ?? <span className="map-icon">{icon}</span>}
-    <span className="min-w-0 flex-1"><span className="access-label">{label}</span>{hint && <span className="access-hint">{hint}</span>}</span>
+    <span className="min-w-0 flex-1"><span className="access-label">{label}</span>{hint ? <span className="access-hint">{hint}</span> : note && <span className="access-hint" data-tone="info">{note}</span>}</span>
     {busy ? <LoaderCircle size={14} className="animate-spin text-zinc-500" /> : <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} className="resource-switch" onClick={onFlip}><span /></button>}
   </div>;
 }
 
-/** An agent's switches: what it reads and what it can do. What it does not use is one tap away. */
+/** What starts an agent, as an icon: a WhatsApp message, a mail, a time, or you. */
+const TRIGGER_ICON: Record<string, string> = {
+  whatsapp_message: "chat", gmail_message: "mail", calendar_changed: "calendar", tasks_changed: "tasks", manual: "hand", interval: "clock", daily: "clock",
+};
+
+/** An agent's switches: what starts it, what it reads and what it can do. What it does not use is one tap away. */
 export function AgentAccess({ crew }: { crew: CrewInstance }) {
   const ctx = useAccessContext();
   const sw = useSwitch(ctx);
   const [more, setMore] = useState(false);
   if (!ctx) return <p className="access-loading"><LoaderCircle size={13} className="animate-spin" />Loading access…</p>;
   const options = accessOptions(crew, ctx);
-  const shown = (kind: AccessOption["kind"]) => options.filter(o => o.kind === kind && (more || o.on || (sw.pending?.option.key === o.key)));
-  const hidden = options.filter(o => !o.on).length;
+  // What it uses, and what it asked for but was not given (off, saying so): never tucked away.
+  const asked = (o: AccessOption) => o.on || wiringAsked(crew, o.key);
+  const shown = (kind: AccessOption["kind"]) => options.filter(o => o.kind === kind && (more || asked(o) || (sw.pending?.option.key === o.key)));
+  const hidden = options.filter(o => !asked(o)).length;
   const group = (kind: AccessOption["kind"], title: string, empty: string) => <div>
     <h4 className="graph-h">{title}</h4>
     {shown(kind).length ? <div className="access-list">{shown(kind).map(o => <div key={o.key}>
-      <SwitchRow label={o.label} icon={<WireIcon name={o.icon} />} hint={o.blocked ?? (wiringAsked(crew, o.key) ? "Asked for, not allowed yet" : undefined)} on={o.on} disabled={!!o.blocked && !o.on} busy={sw.busy === crew.id + o.key} onFlip={() => sw.flip(crew, o)} />
+      <SwitchRow label={o.label} icon={<WireIcon name={o.icon} />} hint={o.blocked ?? (wiringAsked(crew, o.key) ? "Asked for, not allowed yet" : undefined)} note={o.kind === "resource" && o.on ? limitsLine(sourceOf(o.key), crew.configuration_plan?.draft?.gather) ?? undefined : undefined} on={o.on} disabled={!!o.blocked && !o.on} busy={sw.busy === crew.id + o.key} onFlip={() => sw.flip(crew, o)} />
       <Step sw={sw} crew={crew} option={o} />
     </div>)}</div> : <p className="graph-empty">{empty}</p>}
   </div>;
   return <section className="access-box" aria-label="Access" data-kind="agent">
+    <div>
+      <h4 className="graph-h">Starts</h4>
+      <div className="access-list"><div className="access-row">
+        <span className="map-icon"><WireIcon name={TRIGGER_ICON[crew.trigger_type] ?? "clock"} /></span>
+        <span className="min-w-0 flex-1"><span className="access-label">{triggerLine(crew)}</span></span>
+      </div></div>
+    </div>
     {group("resource", "Reads", "Nothing of yours.")}
     {group("action", "Can do", "Only report back to you.")}
     <ToolCatalog key={crew.id} crewId={crew.id} />

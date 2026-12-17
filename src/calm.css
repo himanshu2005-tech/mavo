@@ -728,3 +728,52 @@ li[data-state=running] .la-row, li[data-state=running] .la-row:disabled { color:
 .decision-state { margin: 8px 0 0; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
 .decision-state[data-tone="good"] { color: var(--text); }
 .decision-state[data-tone="bad"] { color: var(--danger, #e06c6c); }
+
+/* A one-time task's actions, as it works (ActionTrail): the model's own words per action, its
+   reason small underneath, thoughts marked with a bulb. Quiet: no boxes, one column. */
+.at-trail { margin: 8px 0 0; }
+.at-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.at-rows > li { display: flex; align-items: flex-start; gap: 10px; padding: 5px 2px; animation: la-in .32s var(--ease-out) both; }
+.at-mark { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; }
+.at-think { background: var(--fill); color: var(--muted); }
+.at-body { min-width: 0; flex: 1; display: grid; gap: 1px; }
+.at-text { font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.at-rows > li[data-state=running] .at-text { color: var(--text); }
+.at-rows > li[data-state=failed] .at-text { text-decoration: line-through; text-decoration-color: rgb(var(--ink-rgb) / .25); }
+.at-rows > li[data-thinking] .at-text { font-style: italic; }
+.at-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.at-line > .at-text { flex: 1; min-width: 0; }
+.at-result { flex: none; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.at-rows > li.at-who { display: block; padding: 8px 2px 1px; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--faint); animation: none; }
+.at-rows > li.at-who:first-child { padding-top: 0; }
+.at-fail-why { color: var(--muted); }
+.at-why, .at-thought { font-size: 12px; line-height: 1.45; color: var(--faint); overflow-wrap: anywhere; }
+.at-thought { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.at-more { border: 0; background: none; padding: 2px 2px 4px 30px; font-size: 12px; color: var(--faint); cursor: pointer; }
+.at-more:hover { color: var(--text); }
+.at-done > summary { cursor: pointer; font-size: 12.5px; color: var(--faint); list-style: none; padding: 2px 0; }
+.at-done > summary::-webkit-details-marker { display: none; }
+.at-done > summary::before { content: "›"; display: inline-block; width: 12px; transition: transform .15s; }
+.at-done[open] > summary::before { transform: rotate(90deg); }
+.at-done[open] > .at-rows { margin-top: 4px; }
+.at-done .at-thought { -webkit-line-clamp: unset; }
+@media (prefers-reduced-motion: reduce) { .at-rows > li { animation: none; } }
+.at-declined { background: var(--fill); color: var(--muted); }
+.at-tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--fill); color: var(--muted); font-size: 11px; font-style: normal; vertical-align: 1px; }
+
+/* A change an agent makes (send, delete, run): three plain buttons, nothing chosen for the
+   person. The chosen one is solid; "Don't allow" reads as off, "Ask me each time" as amber. */
+:root .needs-list li[data-change] { flex-wrap: wrap; row-gap: 8px; }
+/* A row answered with three buttons: its words keep the full width, the buttons go under them. */
+:root .needs-list li[data-change] > span { flex: 1 1 100%; }
+:root .list-row:has(> .change-choice) { flex-wrap: wrap; row-gap: 8px; }
+:root .list-row:has(> .change-choice) > div:first-child { flex: 1 1 100%; }
+.change-choice { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--fill); }
+.change-choice button { padding: 5px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .15s, color .15s; }
+.change-choice button:hover:not([data-on]) { color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); }
+.change-choice button:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 1px; }
+.change-choice button[data-on] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+.change-choice button[data-on][data-choice="ask"] { color: var(--warn); }
+.change-choice button[data-on][data-choice="allow"] { color: var(--good); }
+.change-note { font-style: normal; font-size: 12px; color: var(--muted); }
+.change-wait { margin-top: 8px; color: var(--warn); }

@@ -162,6 +162,12 @@ div.wf-head{cursor:default}
 .act-state{font-size:10.5px;padding:1px 7px;border-radius:999px;color:var(--act);background:color-mix(in srgb,var(--act) 14%,transparent)}
 .act-about{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .act-why{font-size:11.5px;color:var(--faint);overflow-wrap:anywhere}
+.act-links summary{cursor:pointer;list-style:none;text-decoration:underline dotted;text-underline-offset:3px}
+.act-links summary::-webkit-details-marker{display:none}
+.act-links ol{margin:6px 0 2px;padding-left:0;list-style:none;display:grid;gap:4px;font-size:12px;color:var(--muted)}
+.act-links li{display:flex;align-items:baseline;gap:6px;min-width:0}
+.act-link-mark{flex:none;width:12px;display:inline-flex;justify-content:center;color:var(--text)}
+.act-links li small{margin-left:6px;color:var(--faint)}
 @keyframes act-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.act-card{animation:none}}
 

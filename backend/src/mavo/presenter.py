@@ -2,7 +2,7 @@
 
 The agents that do the work write for each other: rows read off a page, notes for a reviewer,
 "Done:" lines. Shown as they were, a placement portal's jobs arrived as a wall of raw rows. The
-Presenter turns that into a short, professional report in Mavo's report LaTeX (a headline, a
+Presenter turns that into a short, professional report in Markdown (a headline, a
 table, a few sections, links), which the app and the desktop alert draw as a styled report.
 
 It is one model call, only when the result needs it (long or unstructured, or a raw fallback),
@@ -25,15 +25,15 @@ professional report, like a good analyst's note. You add nothing: every fact com
 
 THE JOB: {job}
 
-Write it in this small LaTeX, which Mavo draws as a styled report:
-- First line: the answer in one sentence, its key figure in \textbf{} (for example
-  "\textbf{6 open roles} on your placement portal close in the next 3 days.").
-- \section{...} for at most three short headings.
-- A table for several items with the same details: \begin{tabular}{llll} Header & Header & ...
-  \\ one row per item \\ \end{tabular}. Short cells; at most 12 rows; most important first
-  (for openings: open ones first, soonest deadline first). Write & inside a cell as \&.
-- \begin{itemize} \item ... \end{itemize} for a few points; \href{url}{short words} for a link.
-- \textbf{} for what matters most, sparingly.
+Write it in Markdown (never LaTeX), which Mavo draws as a styled report:
+- First line: the answer in one sentence, its key figure in **bold** (for example
+  "**6 open roles** on your placement portal close in the next 3 days.").
+- ## for at most three short headings.
+- A Markdown table for several items with the same details: | Header | Header | ... |, one row
+  per item. Short cells; at most 12 rows; most important first (for openings: open ones first,
+  soonest deadline first).
+- - for a few points; [short words](url) for a link.
+- **bold** for what matters most, sparingly.
 
 Rules:
 - Keep every name, number, amount, date and status exactly as written below. Never invent a
@@ -41,17 +41,22 @@ Rules:
 - You may leave out items that clearly do not matter for the job (for openings: ones closed for
   applications), and say how many you left out in one line.
 - Only when what they found has lines starting "Done", "Not done" or "Waiting for your OK":
-  keep each of them, in a short list under \section{What happened}. Otherwise write no such
+  keep each of them, in a short list under ## What happened. Otherwise write no such
   section and no "Done" lines of your own: reading and reporting are not actions.
 - Keep cells short: a company's name once, the role in a few words.
-- Leave out the workers' notes to each other ("ROWS READ", "could not be checked", "EVIDENCE",
-  "VERDICT", how pages were read).
+- Leave out the workers' notes to each other ("ROWS READ", "THE AGENT SAID", "could not be
+  checked", "EVIDENCE", "VERDICT", how pages were read), and never name a section after them.
+- When the agent's own answer (after "THE AGENT SAID") already answers the job, give that
+  answer, in a line or two, and leave the rows out: a balance check is the balance, not the
+  page's purchase history. Use the rows only when the job is to list such things.
 - No emoji, no exclamation marks, no closing pleasantries. Reply with the report only."""
 
 URL = re.compile(r"https?://[^\s)}\]>\"']+")
 FIGURE = re.compile(r"\d[\d,.]*\d|\d")
-RAW = ("ROWS READ", "FOUND ", "Partial source results", "UNCHECKED LEADS")
-STRUCTURED = re.compile(r"\\(?:section|begin\{(?:tabular|itemize|enumerate)\})")
+RAW = ("ROWS READ", "FOUND ", "Partial source results", "UNCHECKED LEADS", "THE AGENT SAID")
+STRUCTURED = re.compile(
+    r"\\(?:section|begin\{(?:tabular|itemize|enumerate)\})|^#{1,3} |^\|.*\|\s*$", re.M
+)
 
 
 def needs_presenting(text: str) -> bool:
@@ -111,7 +116,7 @@ async def present(chat, route, job: str, text: str, timeout: float = 90) -> str:
         logger.warning("Presenter call failed; showing the agents' own result", exc_info=True)
         return text
     written = re.sub(r"<think>.*?</think>", "", str(written or ""), flags=re.S).strip()
-    written = re.sub(r"^```(?:latex|tex)?\s*|\s*```$", "", written).strip()
+    written = re.sub(r"^```(?:latex|tex|markdown|md)?\s*|\s*```$", "", written).strip()
     if faithful(text, written):
         return written
     logger.info("Presenter's report did not match its source; showing the original")

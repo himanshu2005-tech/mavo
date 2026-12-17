@@ -19,6 +19,41 @@ from mavo.ollama import OllamaClient
 TOKEN = "test-token-with-at-least-24-characters"
 
 
+@pytest.fixture(autouse=True)
+def searches_stay_offline(monkeypatch):
+    """A search is read without the browser in the app (a real web request). Tests never reach
+    the web: searches go through the browser path, which each test stubs. test_web_fetch tests
+    the browserless search itself, against a fake site."""
+    from mavo.desktop_actions import DesktopActions
+
+    async def offline(self, args, rule=None, **_):
+        return None
+
+    # The real one stays reachable for the tests of searching itself (against a fake site).
+    monkeypatch.setattr(
+        DesktopActions, "real_search_plainly", DesktopActions.search_plainly, raising=False
+    )
+    monkeypatch.setattr(DesktopActions, "search_plainly", offline)
+
+
+@pytest.fixture(autouse=True)
+def agents_made_the_earlier_way(monkeypatch):
+    """As the test app's settings say (three_stage=False): a drafted team stays a team. A test
+    that makes an app with three stages on turns it on again."""
+    import mavo.three_stage as three_stage
+
+    monkeypatch.setattr(three_stage, "ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def agents_think_in_three_stages(monkeypatch):
+    """The tests of three stages test them: an agent's think and do stay two stages. The tests
+    of the action loop for agents (test_action_loop) turn it on again."""
+    import mavo.action_loop as action_loop
+
+    monkeypatch.setattr(action_loop, "AGENT_LOOP", False)
+
+
 @pytest.fixture
 def client(tmp_path) -> Iterator[TestClient]:
     def handler(request: httpx.Request) -> httpx.Response:

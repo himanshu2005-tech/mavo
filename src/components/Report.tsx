@@ -1,4 +1,5 @@
 import katex from "katex";
+import { ActionLog, isActionLog } from "./ActionLog";
 import "katex/dist/katex.min.css";
 import React, { type ReactNode } from "react";
 import { useMemo, useState } from "react";
@@ -282,7 +283,7 @@ export function reportLinkUrl(value: string): string | null {
   } catch { return null; }
 }
 
-function ReportLink({url, label}: {url: string; label: string}) {
+export function ReportLink({url, label}: {url: string; label: string}) {
   const [error, setError] = useState(false);
   const safe = reportLinkUrl(url);
   if (!safe) return <span className="report-link" title="This link cannot be opened safely">{label}</span>;
@@ -341,43 +342,53 @@ function latexInline(text: string): string {
 const itemLines = (item: string) => item.split("\n").map((line, n) => <React.Fragment key={n}>{n > 0 && <br />}{inline(line)}</React.Fragment>);
 const CAP = { records: 2, items: 3, rows: 4 };
 const GIST = { records: 1, items: 2, rows: 3 };
-const more = (n: number) => n > 0 ? <p className="report-more">+{n} more</p> : null;
+/** "+7 more" opens the rest of that one list, table or set of records, right there; "Show less"
+ *  folds it again. It was a label only: the rest could not be read in the alert. */
+function More({ hidden, open, onToggle }: { hidden: number; open: boolean; onToggle: () => void }) {
+  if (hidden <= 0 && !open) return null;
+  return <button type="button" className="report-more" aria-expanded={open} onClick={onToggle}>
+    {open ? "Show less" : `+${hidden} more`}</button>;
+}
 
 function Blocks({ blocks, compact, gist, truncate }: { blocks: Block[]; compact: boolean; gist: boolean; truncate: boolean }) {
   const cap = gist ? GIST : CAP;
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set());
+  const cut = (index: number) => compact && truncate && !opened.has(index);
+  const toggle = (index: number) => setOpened(now => { const next = new Set(now); if (next.has(index)) next.delete(index); else next.add(index); return next; });
+  const more = (index: number, hidden: number) => <More hidden={hidden} open={opened.has(index)} onToggle={() => toggle(index)} />;
   return <>{blocks.map((block, index) => {
     switch (block.kind) {
       case "heading": return <h4 key={index} className={"report-h report-h" + Math.min(block.level, 3)}>{inline(block.text)}</h4>;
       case "paragraph": return <p key={index} className={index === 0 ? "report-lead" : undefined}>{inline(block.text)}</p>;
       case "callout": return <aside key={index} className="report-callout" role="note"><b>{block.label}</b><div>{block.text && <span>{inline(block.text)}</span>}{block.items && <ul className="report-list">{block.items.map((item, i) => <li key={i}>{inline(item)}</li>)}</ul>}</div></aside>;
       case "rule": return <hr key={index} />;
-      case "stat": return <div key={index} className="report-stat"><span>{block.label}</span><b>{inline(block.value)}</b></div>;
+      case "stat": return <div key={index} className="report-stat" data-word={/^[\s$₹€£+\-−]*\d/.test(block.value.replace(/\\[a-z]+\{|[{}\\]/g, "")) ? undefined : true}><span>{block.label}</span><b>{inline(block.value)}</b></div>;
       case "math": return <div key={index} className="report-math" dangerouslySetInnerHTML={{ __html: tex(block.tex, true) }} />;
       case "list": {
-        const items = compact && truncate ? block.items.slice(0, cap.items) : block.items;
-        const rest = more(block.items.length - items.length);
+        const items = cut(index) ? block.items.slice(0, cap.items) : block.items;
+        const rest = more(index, block.items.length - items.length);
         return <React.Fragment key={index}>{block.ordered
           ? <ol className="report-list">{items.map((item, i) => <li key={i}>{itemLines(item)}</li>)}</ol>
           : <ul className="report-list">{items.map((item, i) => <li key={i}>{itemLines(item)}</li>)}</ul>}{rest}</React.Fragment>;
       }
       case "records": {
-        const records = compact && truncate ? block.records.slice(0, cap.records) : block.records;
+        const records = cut(index) ? block.records.slice(0, cap.records) : block.records;
         return <React.Fragment key={index}><div className="report-records">{records.map((record, i) =>
           <article key={i} className="report-record"><span className="report-index">{i + 1}</span>
             <h5>{inline(record.title)}</h5>
-            <dl>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{inline(field.value)}</dd></div>)}</dl></article>)}</div>{more(block.records.length - records.length)}</React.Fragment>;
+            <dl>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{inline(field.value)}</dd></div>)}</dl></article>)}</div>{more(index, block.records.length - records.length)}</React.Fragment>;
       }
       case "table": {
-        const rows = compact && truncate ? block.rows.slice(0, cap.rows) : block.rows;
+        const rows = cut(index) ? block.rows.slice(0, cap.rows) : block.rows;
         const story = storyColumns(block.head);
         if (story) return <React.Fragment key={index}><ol className="report-stories">{rows.map((row, r) =>
           <li key={r} className="report-story">
             <h5>{inline(row[story.title] ?? "")}</h5>
             {story.summary >= 0 && row[story.summary] && <p>{inline(row[story.summary])}</p>}
             {story.meta.length > 0 && <small>{story.meta.map(i => row[i]).filter(Boolean).map((m, i) => <React.Fragment key={i}>{i > 0 && <span aria-hidden="true"> · </span>}{inline(m)}</React.Fragment>)}</small>}
-          </li>)}</ol>{more(block.rows.length - rows.length)}</React.Fragment>;
+          </li>)}</ol>{more(index, block.rows.length - rows.length)}</React.Fragment>;
         return <React.Fragment key={index}><div className="report-table"><table><thead><tr>{block.head.map((h, i) => <th key={i}>{inline(h)}</th>)}</tr></thead>
-          <tbody>{rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c} data-label={block.head[c] ?? ""}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>{more(block.rows.length - rows.length)}</React.Fragment>;
+          <tbody>{rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c} data-label={block.head[c] ?? ""}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>{more(index, block.rows.length - rows.length)}</React.Fragment>;
       }
     }
   })}</>;
@@ -386,6 +397,8 @@ function Blocks({ blocks, compact, gist, truncate }: { blocks: Block[]; compact:
 /** Compact typography is independent of truncation: scrollable readers retain all items. */
 export function Report({ text, compact, digest, truncate = true }: { text: string; compact?: boolean; digest?: boolean; truncate?: boolean }) {
   const all = useMemo(() => parseReport(text), [text]);
+  // An agent's own log of what ran: shown as its steps, never re-read as prose or a heading.
+  if (isActionLog(text)) return <ActionLog text={text} />;
   // A digest is the gist for a small window: the opening line and the first few items, no notes.
   const blocks = digest ? all.filter(b => b.kind !== "callout" && b.kind !== "heading" && b.kind !== "rule").filter((b, i, kept) => b.kind !== "paragraph" || kept.findIndex(k => k.kind === "paragraph") === i) : all;
   const small = !!compact || !!digest;

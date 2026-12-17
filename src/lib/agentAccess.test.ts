@@ -98,3 +98,20 @@ it("lock, volume, music and speaking are on or off, and moving files asks first"
   expect(options["windows.media"]).toMatchObject({ risky: false, label: "Play & pause music" });
   expect(options.notes).toMatchObject({ kind: "resource", on: false });
 });
+
+it("shows WhatsApp as something it reads and sending as something it does, waiting on its rule", () => {
+  const relay = crew({ trigger_type: "whatsapp_message", permissions: ["whatsapp:read", "whatsapp:write", "google:calendar:read"],
+    configuration_plan: { phase: "needs_access", missing: ["Allow whatsapp.send_message"], draft: { requested_actions: [{ operation: "whatsapp.read_messages" }, { operation: "whatsapp.send_message" }] } } as never });
+  const byKey = Object.fromEntries(accessOptions(relay, { ...ctx, connectors: [...ctx.connectors, "whatsapp:read", "whatsapp:write"] }).map(o => [o.key, o]));
+  expect(byKey.whatsapp).toMatchObject({ kind: "resource", label: "WhatsApp", on: true });
+  expect(byKey["whatsapp.write"]).toMatchObject({ kind: "action", label: "Send WhatsApp messages", on: false, risky: true });
+  expect(poolIdFor("whatsapp.write")).toBe("whatsapp");
+});
+
+it("switches WhatsApp sending on with its rule, keeping its other connector grants", async () => {
+  rules["whatsapp.send_message"] = off({ mode: "unrestricted" }); rules["whatsapp.read_messages"] = off({ enabled: true, mode: "unrestricted" });
+  const relay = crew({ permissions: ["whatsapp:read", "github:repo:read"] });
+  await changeAccess(relay, "whatsapp.write", true, ctx);
+  expect(calls.rules.map(([op, rule]) => [op, rule.enabled])).toEqual([["whatsapp.send_message", true]]);
+  expect(calls.update[0]).toEqual(["c1", { connector_capabilities: ["whatsapp:read", "github:repo:read", "whatsapp:write"] }]);
+});

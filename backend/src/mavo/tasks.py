@@ -31,7 +31,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import case, delete, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 
 from mavo.action_rules import LOOKS_ONLY
 from mavo.crew_templates import CREW_TEMPLATES_BY_ID
@@ -99,6 +99,221 @@ SECRET = re.compile(
     r"password|passcode|passphrase|\bpin\b|\botp\b|one[- ]time (?:code|pass)|verification code"
     r"|security code|authenticator|2fa|two[- ]factor|api[ -]?key|secret|\btoken\b|card number|cvv",
     re.I,
+)
+# Questions an agent can settle itself: which site, source, link, year or format to use. Asked
+# "Which primary official site should I use to fetch the GATE CSE syllabus PDF and the 2016-2025
+# papers?", the person rightly said the agent should work that out. Mavo tells it to decide.
+SELF_DECIDE = re.compile(
+    r"\b(?:which|what)\b[^?]{0,100}\b(?:sites?|websites?|sources?|urls?|links?|pages?|portals?"
+    r"|archives?|pdfs?|formats?|years?|versions?|editions?|layout|structure|columns?|fields?"
+    r"|properties)\b"
+    r"|\b(?:should|shall|may|can) i (?:use|fetch|search|open|read|pick|choose|go with|include)\b"
+    r"|\bdo you (?:prefer|want me to use)\b"
+    # "Please provide the source output (or confirm where to fetch the 2016-2025 papers)":
+    # where to find public material, or the material itself, is the agent's to find.
+    r"|\bwhere (?:to|should i|can i|do i|i can|i should) (?:fetch|find|get|download|look|search"
+    r"|source|obtain)\b"
+    r"|\b(?:provide|share|send|give|supply|upload|paste)\b[^?.]{0,40}\b(?:sources?|links?|urls?"
+    r"|pdfs?|papers?|data|dataset|syllabus|documents?|files?|source output|material)\b",
+    re.I,
+)
+# Still the person's to answer: their accounts, who gets something, money, and when.
+PERSONAL_CHOICE = re.compile(
+    r"\baccounts?\b|e-?mail|\baddress|phone|recipient|\bwho(?:m)?\b|budget|price|\bpay|card"
+    r"|\bdate|\btime\b|\bwhen\b|password|sign[ -]?in|log[ -]?in"
+    # Their own things: "send me your resume" is theirs to answer.
+    r"|\byour (?:own )?(?:files?|documents?|resume|cv|photos?|notes?|details|profile|location"
+    r"|city|home|work|company|school|college|preferences?)\b|\bresume\b|\bcv\b"
+    # About the person themselves: where they are, what they have, what they want.
+    r"|\b(?:are you|you are|you're|where do you|do you live|you live|do you work|you work"
+    r"|do you study|you study|do you have|have you|did you)\b"
+    # Whether something is done that cannot be taken back.
+    r"|\b(?:send|post|publish|delete|remove|buy|book|purchase|submit|apply|share it)\b",
+    re.I,
+)
+# Where to look, never the person's to answer: "Would you like me to search the web, or do you
+# already have approved sources to share?" reached the person (it says "do you have") and the
+# team waited fifteen minutes. A question about their sign-in, account or own files still does.
+SOURCE_ASK = re.compile(
+    r"\b(?:search|look (?:it |this |them )?up|browse|sources?|websites?|sites?|links?|urls?"
+    r"|references?|official (?:page|site|data))\b",
+    re.I,
+)
+THEIRS = re.compile(
+    r"sign[ -]?in|log[ -]?in|password|\baccounts?\b|\byour (?:own )?(?:files?|documents?|resume"
+    r"|cv|notes?|photos?|email|mail|calendar)\b",
+    re.I,
+)
+
+
+# An agent asking for access it already has: "authorize the workspace", "grant access".
+ACCESS_ASK = re.compile(
+    r"\b(?:token|api key|authori[sz]e|authori[sz]ation|grant (?:me )?access|integration access"
+    r"|connect (?:your |the )?(?:notion|slack|whatsapp|workspace)|access (?:to|for) (?:your |the )?"
+    r"(?:notion|slack|whatsapp|workspace))\b",
+    re.I,
+)
+APP_IS_CONNECTED = (
+    "Mavo checked: {app} is connected and your {app} tools work now; no token, sign-in or "
+    "authorization is needed from the person, and you have not tried them yet. Use them now "
+    "(leave out a parent to put a new page at the top of their workspace), then answer."
+)
+
+
+# How to lay out or hand on its work: the agent's choice. "Would you like a Notion API payload,
+# or a Markdown/JSON export per your preference?" reached the person as a question.
+FORMAT_ASK = re.compile(
+    r"\b(?:formats?|export|payload|markdown|json|csv|table|layout|structure|template"
+    r"|summary or|full or|short or|detailed or|which style|how (?:detailed|long))\b",
+    re.I,
+)
+
+
+def about_sources(question: str) -> bool:
+    """A question only about where to find something public, or how to lay out the work: the
+    agent decides it. Never one about the person's sign-in, accounts or own files."""
+    return bool(SOURCE_ASK.search(question) or FORMAT_ASK.search(question)) and not THEIRS.search(
+        question
+    )
+
+
+# Steps on the person's own things, whose questions stay theirs.
+PERSONAL_ACTIONS = {
+    "browser.click", "browser.fill", "browser.select", "browser.upload", "browser.press",
+    "gmail.send", "gmail.draft", "calendar.create", "calendar.update", "calendar.delete",
+    "tasks.create", "files.write", "files.delete", "whatsapp.send_message", "whatsapp.send_file",
+    "whatsapp.react",
+}
+PERSONAL_STEP = re.compile(
+    r"\b(?:my|mine|sign[ -]?in|log[ -]?in|account|apply|application|resume|cv|book|purchase"
+    r"|buy|pay)\b",
+    re.I,
+)
+# What a one-time task always asks the person about first, whatever their defaults: anything
+# that reaches other people or cannot be undone. Searching, reading and making things (a page, a
+# draft, an event) go ahead as the task was asked to.
+ASK_FIRST_KINDS = {
+    "send", "send_message", "send_file", "schedule_message", "trash", "delete", "comment",
+    "create_issue", "invite", "react", "shutdown", "sleep", "run", "clean_temp",
+}
+
+
+def _ask_first() -> frozenset:
+    from mavo.action_registry import ACTION_SPECS
+
+    return frozenset(
+        op for op in ACTION_SPECS
+        if op.rsplit(".", 1)[-1] in ASK_FIRST_KINDS and op not in {"user.remind", "terminal.run"}
+    )
+    # A command line has its own gate (the person chose this): a separate safety reviewer checks
+    # it against what they asked, and anything it does not plainly allow, or any hard stop, still
+    # waits for them (terminal_safety). Asking first as well made every one-time command wait.
+
+
+ASK_FIRST = _ask_first()
+# Tools that do the work a step is for: an agent that has them and gives up without using one
+# has not tried.
+WORK_TOOLS = {
+    "browser.search", "browser.fetch", "browser.open", "browser.navigate", "browser.read",
+    "notion.search", "notion.fetch", "notion.create_page", "notion.create_database",
+}
+GAVE_UP = re.compile(
+    r"\bunable\b|\bcould(?:n't| not)\b|\bcannot (?:find|retrieve|access|locate|complete|be)"
+    r"|\bno (?:public|results|sources|data|pdfs?)\b|\bplease provide\b|\bnot (?:able|possible)\b"
+    r"|\bno (?:other |trusted |reliable |direct |concrete )+(?:sources?|pdfs?|data|evidence)\b"
+    r"|\binsufficient\b|\bwithout (?:concrete|sufficient|reliable|trusted)\b"
+    r"|\bnot enough (?:data|information|evidence)\b|\bis blocked\b|\baccess (?:is )?blocked\b"
+    # "Awaiting authorization to fetch... Please grant permission to access the IISc site":
+    # reading public pages needs no one's permission.
+    r"|\bawaiting (?:authori[sz]ation|permission|access|approval)\b|\bgrant (?:me )?permission\b"
+    r"|\bpermission to (?:access|fetch|read|open)\b"
+    # "Need further details." after its searches were refused: nothing found is not an answer.
+    r"|\bneed (?:further|more|additional) (?:details|information|info|data|context|sources)\b",
+    re.I,
+)
+TRY_FIRST = (
+    "Mavo checked: you have not used any of your tools in this step yet, so nothing was searched "
+    "or read. Do the work now: search the web, fetch and read the pages and PDFs you find, then "
+    "answer from what you actually read. Say you could not find something only after you tried."
+)
+# A model that could not do the step (it is not the step's fault): another model may.
+MODEL_FAULT = re.compile(
+    r"wrote no answer|took too long|is not reachable|returned invalid data|returned an empty",
+    re.I,
+)
+ONLY_A_PLAN = re.compile(
+    r"^\W*(?:planned (?:to|next|actions?|steps?|searches)|i plan to|i will|i'll|i am going to"
+    # Its next move, not its answer: "I need to read the existing database first".
+    r"|i need to|i must|i have to|i still need|let me|next i"
+    r"|i'm going to|going to|plan:|next,? "
+    r"(?:i|perform|search|read)|first,? i|to do this,? i)",
+    re.I,
+)
+# Words that say the work is still to come, anywhere in the answer: "Further analysis required
+# to fetch and parse all 10 years of papers", "I will cite sources once pages are read in the
+# next steps". Such an answer was passed on as finished, and the next step had nothing to use.
+NOT_DONE_YET = re.compile(
+    r"\b(?:further|more|additional) (?:analysis|research|work|searching|reading|investigation)"
+    r" (?:is |are |will be )?(?:required|needed|necessary)\b"
+    r"|\b(?:in|during) (?:the|my) next steps?\b|\bonce (?:the )?(?:pages?|sources?|results?)"
+    r" (?:are|is|have been) (?:opened|read|fetched)\b"
+    r"|\b(?:pending|awaiting) (?:further )?(?:research|analysis|reading|data|results?"
+    r"|responses?)\b|\bno (?:dataset|data|results|findings) (?:yet|so far)\b",
+    re.I,
+)
+DO_IT_NOW = (
+    "Mavo checked: that is a plan, not the work. Do it now with your tools (search, read the "
+    "pages), and answer with what you found."
+)
+DIG_DEEPER = (
+    "Mavo checked: you stopped without the data the task needs. You need no one's permission "
+    "to read public pages: browser.fetch reads any of them now. Do not give up because the "
+    "official site failed: search again with other words, read reputable secondary sources "
+    "(well-known reference and review sites, established publications, community archives, "
+    "published comparisons, analyses and tables) with browser.fetch, and build the answer "
+    "from them, marking estimates and naming each source. Report missing data only for the "
+    "parts no source covers."
+)
+USE_THE_NOTES = (
+    "Mavo checked: you stopped short. research_notes are the sources, read for you: build the "
+    "full answer from them now (every subject, figure and table the job asks for), using "
+    "reputable secondary sources there when official ones are missing, marking estimates as "
+    "estimates and naming each source. Say in one line what no source covered. No blockers, "
+    "no next steps: the work itself."
+)
+# Words of an answer that stops at its obstacles instead of doing the work.
+BLOCKED_WORDS = re.compile(r"\b(?:blockers?|next steps?|not yet (?:verified|available))\b", re.I)
+PAGE_READS = ("browser.fetch", "browser.read")
+# What a step is there to make. Ending with none of it made is not done: a Notion step wrote
+# "Notion access blocked for direct creation" without trying once, handed over a CSV, and the
+# task was marked done with nothing in Notion.
+MAKES = ("notion.create_page", "notion.create_database", "files.write")
+MADE = (*MAKES, "notion.update_page")
+MAKE_IT_NOW = (
+    "Mavo checked: nothing has been made yet (no Notion database or page, no file). Your tools "
+    "for it are on and working, and nothing is blocked: do not hand the person a list or CSV "
+    "to add themselves, and do not ask them where to put it (a new Notion page or database with "
+    "no parent goes at the top of their workspace). Make it now with your tools, with the best "
+    "content you have (estimates marked as estimates), then answer with what you made and its "
+    "link."
+)
+READ_FIRST = (
+    "Mavo checked: you have not read any page yet, only search results, and snippets are not "
+    "enough to answer. Now read the results that fit with browser.fetch (several in one batch, "
+    "official sources first, PDFs too), search again with other words if they do not cover the "
+    "task, and answer from what those pages say, naming where each fact came from."
+)
+DECIDE_YOURSELF = (
+    "Mavo answers for the person: do not ask them this. Decide it yourself. For a source, use "
+    "the official one if you can find it (search for it), otherwise the most reliable public "
+    "one; for a format or layout, the sensible usual one. Say in your answer what you chose, "
+    "and carry on."
+)
+# The same, for an agent that cannot search: it works from what it was given.
+WORK_WITH_WHAT_YOU_HAVE = (
+    "Mavo answers for the person: do not ask them this; they expect Mavo to find it. You cannot "
+    "search in this step, so work from what you were given and from what you reliably know, "
+    "mark estimates as estimates, and say in one line what was missing."
 )
 # Questions Mavo itself raises: a text box cannot settle them, so they stop the task as before.
 FOR_YOU_TO_DO = re.compile(
@@ -206,7 +421,9 @@ def calendar_window(read: dict, today=None) -> dict:
     return {
         **read,
         "items": items,
-        "window": f"{today:%a %d %b %Y} to {today + timedelta(days=30):%a %d %b %Y} (the next 30 "
+        # A read kept to its setup's limits says its own window ("Sat 06 Dec to Sat 13 Dec").
+        "window": read.get("window")
+        or f"{today:%a %d %b %Y} to {today + timedelta(days=30):%a %d %b %Y} (the next 30 "
         "days). Count only the events whose days_from_today fall inside the range the job asks "
         "for; with none there, say that range is free.",
     }
@@ -344,6 +561,80 @@ def now_line() -> str:
 EMAIL = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 
 
+# Other names models give an action's fields: "title" for an event's summary, Google's own
+# {"dateTime": ...} for a time. Three study blocks planned with "title" were sent to a model to
+# rename: one came back {} (nothing added) and one as broken JSON.
+# Only renames that lose nothing: a task's "due_date" may need its format changed too, which
+# a model does with the action's real fields in front of it.
+FIELD_ALIASES = {"calendar": {"title": "summary", "name": "summary", "event": "summary"}}
+
+
+def event_time(value: dict):
+    """An event time written as Google's {"dateTime": ...} or as {"date", "time"}, as one time
+    in the person's own zone. Anything else is left as it was, for a model to correct: a date
+    alone, taken as the time, put "Recap" at 10 AM the next day instead of 4:30 PM."""
+    if isinstance(value.get("dateTime"), str):
+        return value["dateTime"]
+    date, clock = value.get("date"), value.get("time")
+    if isinstance(date, str) and isinstance(clock, str):
+        try:
+            moment = datetime.fromisoformat(f"{date.strip()}T{clock.strip()}")
+        except ValueError:
+            return value
+        return (moment if moment.tzinfo else moment.astimezone()).isoformat()
+    return value
+
+
+def action_fields(operation: str, row: dict) -> dict:
+    """One action's details under the action's own names: other names mapped, Google's
+    {"dateTime": ...} times flattened, fields the action does not take left out."""
+    from mavo.google_actions import MODELS
+
+    if operation not in MODELS or operation.split(".")[0] not in FIELD_ALIASES:
+        return row
+    fields = set(MODELS[operation].model_json_schema().get("properties") or {})
+    aliases = FIELD_ALIASES.get(operation.split(".")[0], {})
+    out = {}
+    for key, item in row.items():
+        key = aliases.get(key, key)
+        if isinstance(item, dict) and key in {"start", "end"}:
+            item = event_time(item)
+        if key in fields and key not in out:
+            out[key] = item
+    return out
+
+
+def fields_by_code(operation: str, inputs: dict) -> str | None:
+    """The action's details, when what came before already holds them, with other names for
+    the same fields mapped by code. None when they are not all there: a model extracts them."""
+    from mavo.google_actions import MODELS, validate_arguments
+    from mavo.recipes import parse_json
+
+    if operation not in MODELS:
+        return None
+    rows = []
+    for given in inputs.values():
+        try:
+            value = parse_json(str(given))
+        except ValueError:
+            return None
+        for row in value if isinstance(value, list) else [value]:
+            if not isinstance(row, dict):
+                return None
+            out = action_fields(operation, row)
+            try:
+                validate_arguments(operation, out)
+            except Exception:  # noqa: BLE001 - not all there: the model extracts them
+                return None
+            rows.append(out)
+    return json.dumps(rows[:10], ensure_ascii=False) if rows else None
+
+
+def addresses_in(text: str) -> list[str]:
+    """Every whole email address in a text, lower-cased."""
+    return [a.casefold() for a in re.findall(EMAIL, text or "")]
+
+
 # The facts of a read kept for the rest of its run: who and what, never a message's body.
 FACT_FIELDS = {
     "gmail": ("id", "thread_id", "sender", "to", "subject", "date"),
@@ -370,6 +661,96 @@ def facts_of(snapshots: dict) -> dict:
         if kept := [k for k in kept if k]:
             out[resource] = kept
     return out
+
+
+def reads_sources(agent, worker) -> bool:
+    """Can this agent read a source itself (a web page, the person's Google data)? Only then is
+    its report checked against what it read. A Match Planner with Notion searches and a Listing
+    Verifier with no actions work from the checked results of the steps before them: held to
+    pages they never could read, every run failed at step 2 ("It could not read the site")."""
+    actions = set((agent.definition or {}).get("actions") or [])
+    if actions & {
+        "browser.open", "browser.read", "browser.search", "browser.navigate", "browser.fetch"
+    }:
+        return True
+    # Sources Mavo reads for it (Google, feeds, GitHub: "<source>:read"). Notion, Slack and
+    # WhatsApp reads are its own actions, which the source check does not count.
+    return any(
+        str(p).endswith(":read") and str(p).split(":")[0] not in {"notion", "slack", "whatsapp"}
+        for p in (getattr(worker, "permissions", None) or [])
+    )
+
+
+def app_named(operation: str) -> str | None:
+    """The connected app an action works in, when its arguments are that app's own."""
+    return {"notion": "Notion", "slack": "Slack", "whatsapp": "WhatsApp"}.get(
+        operation.split(".")[0]
+    )
+
+
+def app_details(arguments: dict) -> list[str]:
+    """What a person reads about an action in Notion or Slack: the titles, a short preview of
+    the words, where it went. Never the call's own fields."""
+    lines: list[str] = []
+
+    def short(value) -> str:
+        text = re.sub(r"<br\s*/?>", " ", str(value))
+        # Markdown's own marks ("## Heading", "| a | b |", "---") are not words to read.
+        text = re.sub(r"-{3,}|[#*_`>|]+|\[ ?x? ?\]", " ", text)
+        text = " ".join(text.split())
+        return text if len(text) <= 160 else text[:157].rstrip() + "..."
+
+    def titled(properties) -> str | None:
+        if not isinstance(properties, dict):
+            return None
+        for key in ("title", "Title", "Name", "name"):
+            if isinstance(properties.get(key), str) and properties[key].strip():
+                return properties[key]
+        return None
+
+    pages = arguments.get("pages") if isinstance(arguments.get("pages"), list) else []
+    names = [t for p in pages if isinstance(p, dict) and (t := titled(p.get("properties")))]
+    named = titled(arguments.get("properties")) or arguments.get("title") or arguments.get("name")
+    if names:
+        lines.append("Pages: " + ", ".join(short(n) for n in names[:5]))
+    elif isinstance(named, str) and named.strip():
+        lines.append("Title: " + short(named))
+    updates = [u for u in arguments.get("content_updates") or [] if isinstance(u, dict)]
+    candidates = [
+        *(p.get("content") for p in pages if isinstance(p, dict)),
+        *(u.get("new_str") for u in updates),
+        arguments.get("new_str"),
+        arguments.get("content"),
+        arguments.get("text"),
+        arguments.get("message"),
+    ]
+    words = next((v for v in candidates if isinstance(v, str) and v.strip()), None)
+    if words:
+        lines.append("Text: " + short(words))
+    for key, label in (("query", "Search"), ("channel", "Channel"), ("channel_id", "Channel")):
+        if isinstance(arguments.get(key), str) and arguments[key].strip():
+            lines.append(f"{label}: {short(arguments[key])}")
+    return lines
+
+
+def app_links(result) -> list[str]:
+    """Where what an action made can be opened (a Notion page's link), from what the app said
+    it made: an agent wrote "the page URL is recorded below", and no link was there."""
+    found: list[str] = []
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == "url" and isinstance(item, str) and item.startswith("https://"):
+                    found.append(item)
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(result.get("data") if isinstance(result, dict) else None)
+    return ["Link: " + url for url in dict.fromkeys(found)][:5]
 
 
 def readable(text: str) -> str:
@@ -603,8 +984,30 @@ def plain(text: str) -> str:
     return re.sub(r"`([^`\n]+)`", r"\1", unbolded).strip()
 
 
+AGENT_TURN = re.compile(
+    r"\s*protocol:\s*mavo\.agent-turn\s+version:\s*\d+\s+text:\s*(.*)", re.I | re.S
+)
+
+
+def unwrapped(text: str) -> str:
+    """An answer a model wrapped in Mavo's own message envelope, copying the shape of the
+    messages it is sent ('{"protocol": "mavo.agent-turn", "version": 1, "text": "..."}'): its
+    text only. A Notion task's result showed the envelope to the person."""
+    value = (text or "").strip()
+    if value.startswith("{") and "mavo.agent-turn" in value[:80]:
+        try:
+            found = json.loads(value)
+        except ValueError:
+            found = None
+        if isinstance(found, dict) and isinstance(found.get("text"), str):
+            return found["text"].strip()
+    said = AGENT_TURN.match(value)
+    return said.group(1).strip() if said else text or ""
+
+
 def clean_answer(text: str) -> str:
     """What an agent concluded, without the bookkeeping the worker appends to a checkpoint."""
+    text = unwrapped(text)
     kept = [
         line
         for line in (text or "").splitlines()
@@ -627,6 +1030,178 @@ BAD_REPLY = "returned an invalid work checkpoint"
 
 def slipped(message: str | None) -> bool:
     return PLAN_SLIP in (message or "") or BAD_REPLY in (message or "")
+
+
+# A failed change that may still have happened: cut off, timed out, or the answer lost.
+UNSURE_FAILURE = re.compile(
+    r"time(?:d)? ?out|took too long|not reachable|connection|interrupted|unknown|no response",
+    re.I,
+)
+# Sources with their addresses: a laptop comparison named its shops and lost every link.
+WRITE_FROM_NOTES = (
+    "Mavo has already searched the web and read the pages for you: research_notes holds what "
+    "each page says, with its address. Do the job from those notes only, now: give the actual "
+    "content (numbers, lists, tables), name the sources you use with their addresses, mark "
+    "estimates as estimates, "
+    "and say in one line what the notes did not cover. Do not describe searching or plans."
+)
+DO_FROM_NOTES = (
+    "Mavo has already searched the web and read the pages: research_notes holds what each page "
+    "says, with its address. Do the job now from those notes, with your tools (do not search "
+    "again): put the actual content in, name sources with their addresses, and mark estimates as "
+    "estimates."
+)
+
+
+def strip_research_way(instructions: str) -> str:
+    """A step's instructions without the how-to-research note planning added to them: the
+    research is done by Mavo's rounds."""
+    from mavo.task_plan import RESEARCH_WAY
+
+    return (instructions or "").replace(RESEARCH_WAY, "").strip()
+
+
+def is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+COUNT_WORDS = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+               "seven": 7, "ten": 10, "few": 3, "couple of": 2}
+SPAN = re.compile(
+    r"\b(?:last|past|previous)\s+(\d{1,3}|a|one|two|three|four|five|six|seven|ten|few|couple of)?"
+    r"\s*(hours?|days?|weeks?|months?)\b",
+    re.I,
+)
+
+# The share of a step's inputs a read may take (inputs_block fits a list to 20,000).
+MAIL_WINDOW_ROOM = 19000
+
+
+def mail_when(mail: dict) -> str:
+    """When an email came, in the person's time ("Wed 09 Dec 23:10"), from Gmail's own clock."""
+    try:
+        stamp = int(mail.get("internal_date") or 0) / 1000
+    except (TypeError, ValueError):
+        stamp = 0
+    if stamp:
+        return datetime.fromtimestamp(stamp).astimezone().strftime("%a %d %b %H:%M")
+    return str(mail.get("date") or "")[:22]
+
+
+def mail_line(mail: dict) -> str:
+    """An email as one line: when, who, what (and the start of what it says, when read)."""
+    sender = str(mail.get("sender") or mail.get("from") or "")
+    name, _, address = sender.partition("<")
+    who = (name.strip().strip('"') or address.rstrip(">"))[:40] + (
+        f" <{address.rstrip('>').split('@')[-1]}>" if "@" in address else ""
+    )
+    said = str(mail.get("snippet") or mail.get("text") or mail.get("body") or "")
+    said = " ".join(said.split())[:240]
+    unread = " (unread)" if "UNREAD" in (mail.get("labels") or []) else ""
+    return " | ".join(
+        part
+        for part in (
+            mail_when(mail),
+            who,
+            str(mail.get("subject") or "(no subject)")[:140] + unread,
+            said,
+            f"id {mail.get('id')}" if mail.get("id") else "",
+        )
+        if part
+    )
+
+
+# A step about offers or newsletters wants the Promotions tab too; any other skips it.
+OFFERS = re.compile(
+    r"\b(?:offers?|deals?|sales?|coupons?|discounts?|promotions?|promos?|newsletters?)\b", re.I
+)
+
+
+def mail_window(text: str) -> dict:
+    """The mail a step names by time ("the last 3 days", "this week", "yesterday's", "unread"),
+    as Gmail search limits; empty when it names none (then the newest mail is enough)."""
+    text = text or ""
+    limits: dict = {}
+    if m := SPAN.search(text):
+        n = m.group(1) or "1"
+        n = int(n) if n.isdigit() else COUNT_WORDS.get(n.lower(), 1)
+        unit = m.group(2).lower().rstrip("s")
+        if unit == "hour":
+            limits["last_hours"] = min(n, 8760)
+        else:
+            limits["past_days"] = min(n * {"day": 1, "week": 7, "month": 30}[unit], 366)
+    elif re.search(r"\bthis week\b", text, re.I):
+        limits["past_days"] = 7
+    elif re.search(r"\byesterday\b", text, re.I):
+        limits["day"] = "yesterday"
+    elif re.search(r"\btoday(?:'s)?\b", text, re.I):
+        limits["day"] = "today"
+    if re.search(r"\bunread\b", text, re.I):
+        limits["unread"] = True
+    return limits
+
+
+def window_bounds(limits: dict, now: datetime | None = None) -> tuple[datetime, datetime | None]:
+    """The start and end (or None: until now) of a mail window, in the person's local time."""
+    now = (now or datetime.now().astimezone())
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if limits.get("last_hours"):
+        return now - timedelta(hours=float(limits["last_hours"])), None
+    if limits.get("day") == "today":
+        return midnight, None
+    if limits.get("day") == "yesterday":
+        return midnight - timedelta(days=1), midnight
+    if limits.get("past_days") is not None:
+        return midnight - timedelta(days=int(limits["past_days"])), None
+    return now - timedelta(days=1), None
+
+
+def part_of(plan, step) -> str:
+    """What this step is responsible for, and what it is not: what earlier steps hand it, who
+    gets its answer, and what is left to the others. Each step was given only the whole task's
+    goal, so each did all of it: the researcher wrote the Notion page, the topic weigher wrote an
+    email, and the step meant to save the page got a half-made one."""
+    titled = {s.id: (s.title or s.id).strip() for s in plan.steps}
+    given = [titled[u] for u in step.uses if u in titled]
+    to = [s.title or s.id for s in plan.steps if step.id in s.uses]
+    rest = [
+        titled[s.id]
+        for s in plan.steps
+        if s.id != step.id and s.id not in step.uses and s.kind != "read"
+    ]
+    # A task of one step was told it was "one step of several".
+    alone = len(plan.steps) == 1
+    lines = [] if alone else [f'YOUR PART (one step of several; do only this): "{step.title}".']
+    if given:
+        lines.append(
+            "Given to you: what " + ", ".join(f'"{g}"' for g in given) + " produced (below). "
+            "Build on it; do not redo it, and keep every fact, number and source it gives."
+        )
+    if to:
+        lines.append(
+            "Your answer goes to " + ", ".join(f'"{t}"' for t in to) + ", not to the person: "
+            "hand on the complete content itself (every fact, number, list, table and source), "
+            "plainly. Not a message, email or letter, not a plan of what you will do, and not "
+            "their work."
+        )
+    else:
+        lines.append(
+            ("What you write is what the person reads. Say what was made or found and where "
+             "(its link); never name Mavo's notes, and never call the person by name.")
+            if alone
+            else (
+                "Yours is the last step: what you write is what the person reads. Say what was "
+                "made or found and where (its link); never name the other steps, their ids or "
+                "Mavo's notes, and never call the person by name."
+            )
+        )
+    if rest:
+        lines.append("Done by the other steps, not you: " + "; ".join(rest[:6]) + ".")
+    return "\n".join(lines) + "\n"
 
 
 class TaskRunner:
@@ -661,9 +1236,23 @@ class TaskRunner:
         return run_id
 
     def prepare(
-        self, session, plan, request="", run_id=None, conversation_id=None, *, verification=False
+        self,
+        session,
+        plan,
+        request="",
+        run_id=None,
+        conversation_id=None,
+        *,
+        verification=False,
+        from_chat=False,
     ):
         """Called in the coordinator transaction: a saved chat can never lose its task."""
+        if from_chat:
+            from mavo.action_loop import as_loop, loop_mode
+
+            if loop_mode(session):
+                # Asked in chat: one loop of actions, the model choosing each (action_loop.py).
+                plan = as_loop(plan)
         request_plan = plan.model_dump(mode="json")
         request_digest = hashlib.sha256(
             json.dumps(request_plan, sort_keys=True).encode()
@@ -1050,6 +1639,13 @@ class TaskRunner:
         return {
             "orchestration": orchestration_view(run.id, TaskPlan.model_validate(run.plan)),
             "crew_id": run.crew_id,
+            # Which of Mavo's three ways it runs, by name: a task from chat (One-time), several
+            # agents handing work on (Team), or one agent (Solo).
+            "kind": "one_time"
+            if not run.crew_id
+            else "team"
+            if len((run.plan or {}).get("steps", [])) > 1
+            else "solo",
             "id": run.id,
             "title": run.title,
             "status": run.status,
@@ -1077,8 +1673,24 @@ class TaskRunner:
             run = session.get(TaskRun, run_id)
             if not run or run.status in {"running", "done"} or run.attempts >= 3:
                 return None
-            if any(s.get("interrupted") and s.get("status") != "done" for s in run.steps):
-                return None
+            steps = []
+            for s in run.steps:
+                if s.get("interrupted") and s.get("status") != "done":
+                    # Stopped with no record of its actions (Mavo closed mid-step): what it was
+                    # doing is unknown, so the person checks it first, as before.
+                    # Mavo closed mid-step keeps no list of them: they are found by the run's
+                    # own access (a one-time task waiting on an email to send was stuck).
+                    ids = s.get("action_ids") or self.changes_of_run(session, run)
+                    made = self.known_outcomes(session, ids) if ids is not None else None
+                    if made is None:
+                        return None  # an outcome is uncertain: the person checks it first
+                    # Every change it made is known (a Notion page and its database, made
+                    # before its reply broke): the step runs again, told what is there, so it
+                    # builds on them rather than making them twice.
+                    made = "\n".join(x for x in (s.get("made_before"), made) if x)
+                    s = {**s, "interrupted": False, "made_before": made}
+                steps.append(s)
+            run.steps = steps
             if run.crew_id:
                 parent = session.get(CrewInstance, run.crew_id)
                 if (
@@ -1113,6 +1725,75 @@ class TaskRunner:
         self.schedule(run_id)
         return run_id
 
+    @staticmethod
+    def changes_of_run(session, run) -> list[str] | None:
+        """The changes a run's own access proposed since it began, reads left out. None for a
+        team's run: its members' workers are checked as before."""
+        from mavo.action_registry import READ_ACTIONS
+        from mavo.database import ActionRequest
+
+        if run.crew_id:
+            return None
+        holders = [
+            crew.id
+            for crew in session.scalars(select(CrewInstance).where(CrewInstance.hidden.is_(True)))
+            if (crew.configuration_plan or {}).get("task_run_id") == run.id
+        ]
+        if not holders:
+            return []
+        rows = session.scalars(
+            select(ActionRequest).where(
+                ActionRequest.crew_id.in_(holders), ActionRequest.created_at >= run.created_at
+            )
+        ).all()
+        return [row.id for row in rows if row.operation not in READ_ACTIONS]
+
+    @staticmethod
+    def known_outcomes(session, action_ids) -> str | None:
+        """What a stopped step's changes did, when every one has a known end: the ones made,
+        each with its link, in plain words ("" when it made none). None when one may still be
+        running or may have half happened (timed out, connection lost): the person checks."""
+        from mavo.action_registry import get_action
+        from mavo.database import ActionRequest
+
+        rows = (
+            session.scalars(
+                select(ActionRequest)
+                .where(ActionRequest.id.in_(list(action_ids)))
+                .order_by(ActionRequest.created_at)
+            ).all()
+            if action_ids
+            else []
+        )
+        lines = []
+        for row in rows:
+            if row.status == "pending":
+                # Never approved, so never made: withdrawn, so an OK given later cannot make it
+                # beside the one the step makes again.
+                row.status = "rejected"
+                row.error = "Withdrawn: the task was stopped before you answered."
+                row.finished_at = utcnow()
+                continue
+            if row.status == "failed" and not UNSURE_FAILURE.search(row.error or ""):
+                continue
+            if row.status in {"rejected", "refused", "previewed"}:
+                continue
+            if row.status != "completed":
+                return None
+            try:
+                label = get_action(row.operation).label
+            except Exception:  # noqa: BLE001 - an action no longer listed keeps a plain word
+                label = "A change"
+            links = list(
+                dict.fromkeys(re.findall(r"https?://[^\s\"'<>\\]+", json.dumps(row.result or {})))
+            )[:2]
+            lines.append(
+                f"- {label}"
+                + (f": {row.target_summary}" if row.target_summary else "")
+                + (f" ({', '.join(links)})" if links else "")
+            )
+        return "\n".join(lines)
+
     # ---- the run ---------------------------------------------------------------------------
 
     def add_thought(self, run_id: str, step_id: str | None, thought: dict) -> None:
@@ -1127,7 +1808,20 @@ class TaskRunner:
                 else None
             )
         if step is not None:
-            self.change(run_id, step_id, thinking=[*(step.get("thinking") or []), thought][-40:])
+            shown = list(step.get("thinking") or [])
+            at = next(
+                (
+                    i for i, t in enumerate(shown)
+                    if thought.get("aid") and isinstance(t, dict) and t.get("aid") == thought["aid"]
+                ),
+                None,
+            )
+            if at is not None:
+                # The same line again, updated (a search whose results are ticked as read).
+                shown[at] = thought
+            else:
+                shown.append(thought)
+            self.change(run_id, step_id, thinking=shown[-40:])
 
     def change(self, run_id: str, step_id: str | None = None, **fields) -> None:
         # CAS prevents parallel completions overwriting a sibling step's checkpoint.
@@ -1291,7 +1985,7 @@ class TaskRunner:
         branching = any(s.returns or s.kind == "automation" for s in plan.steps)
 
         def nothing_upstream(step: TaskStep) -> bool:
-            if step.automation == "pipeline.think":
+            if step.automation in {"pipeline.think", "actions.loop"}:
                 # It thinks unless nothing at all came in: no source had anything, no email
                 # woke it, and the person asked nothing (one empty source is no reason).
                 context = plan.trigger_context or {}
@@ -1301,9 +1995,15 @@ class TaskRunner:
                     # a reminder), so every run thinks. "Nothing new" skipped every run of a
                     # poem-mailer, which never wrote or sent anything.
                     return False
+                if any(u in by_id and not by_id[u].new_only for u in sources):
+                    # A window of the calendar or tasks is not "new items": empty, it says
+                    # nothing is planned, and the planner may read the dates its job names.
+                    # A holiday-week agent whose week ahead was empty never thought at all.
+                    return False
                 return (
                     not context.get("events")
                     and not context.get("user_request")
+                    and not context.get("run_now")
                     and all(
                         u in quiet_steps or (u in outputs and is_empty(outputs[u])) for u in sources
                     )
@@ -1317,7 +2017,7 @@ class TaskRunner:
 
         def answer_waits(step: TaskStep) -> bool:
             # Woken by the person's answer to its agent, with no new mail: the agent still runs.
-            if step.automation not in {"agent.desk", "pipeline.think"}:
+            if step.automation not in {"agent.desk", "pipeline.think", "actions.loop"}:
                 return False
             from mavo.desk import answers_waiting
 
@@ -1336,7 +2036,11 @@ class TaskRunner:
                 step.id == plan.final and step.kind in {"crew", "agent"} and not step.actions
             )
             if failed_inputs and not (
-                (step.kind == "helper" or step.automation == "pipeline.think" or writes_only)
+                (
+                    step.kind == "helper"
+                    or step.automation in {"pipeline.think", "actions.loop"}
+                    or writes_only
+                )
                 and any(use in outputs for use in step.uses)
             ):
                 # A failure upstream is a failure, never "nothing to do".
@@ -1517,7 +2221,7 @@ class TaskRunner:
     @staticmethod
     def explain(exc: Exception) -> str:
         if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
-            return "The agent connection took too long to answer."
+            return "It ran out of time before it finished."
         text = str(exc).strip()
         return (text or type(exc).__name__)[:300]
 
@@ -1665,9 +2369,7 @@ class TaskRunner:
                 message = run.result
             elif any(s.get("interrupted") and s.get("status") != "done" for s in run.steps):
                 run.status = "needs_you"
-                run.error = (
-                    "Review uncertain tool outcomes before resuming. Completed steps are retained."
-                )
+                run.error = self.unsure_words(session, run)
                 message = run.error
             elif answer is not None:
                 # Partly done is said, never hidden: which parts did not finish, and why.
@@ -1697,6 +2399,30 @@ class TaskRunner:
                     or "The task did not finish."
                 )
                 message = "Could not finish. " + run.error
+                # Its last step did not finish (the Notion page was not made): the work that
+                # did finish is kept for the person, with what was not done, never lost.
+                work = next(
+                    (
+                        outputs[s.id]
+                        for s in reversed(plan.steps)
+                        if s.id in outputs and s.kind in {"agent", "helper", "crew"}
+                    ),
+                    None,
+                )
+                if work:
+                    from mavo.pipelines import without_verdict
+
+                    missing = [
+                        f"- {s.title}: {stopped_at[s.id]}"
+                        for s in plan.steps
+                        if s.id in stopped_at
+                        and stopped_at[s.id] != "A step it reads did not finish."
+                    ]
+                    run.result = (
+                        without_verdict(readable(answer_of(work)))
+                        + "\n\nNot completed:\n"
+                        + "\n".join(dict.fromkeys(missing))
+                    )
             run.finished_at = utcnow()
             run.lease_until, run.lease_token = None, None
             from mavo.crew_composition import finish_cycle
@@ -1847,6 +2573,10 @@ class TaskRunner:
             BEFORE_DISPATCH.reset(token)
 
     async def _perform(self, run_id, plan, step, inputs) -> str:
+        if step.kind == "automation" and step.automation == "actions.loop":
+            from mavo.action_loop import ActionLoop
+
+            return await ActionLoop(self, run_id, plan, step, inputs).run()
         if step.kind == "read":
             return await self.read_source(run_id, plan, step)
         if step.kind == "act":
@@ -1957,11 +2687,21 @@ class TaskRunner:
             owner = session.get(CrewInstance, run.crew_id) if run and run.crew_id else None
             sample = sample_for(session, owner) if owner else {}
         dry = (plan.trigger_context or {}).get("dry_run")
+        limits = (step.params or {}).get("limits")
+        window = None
         if dry is not None:
             # A workflow's test scenario: its own inputs, never the person's data.
             sample = {str(k): list(v) for k, v in (dry.get("inputs") or {}).items()}
             sample.setdefault(source, [])
             items = list(sample[source])
+        elif source in GOOGLE_READS and limits is not None and source not in sample:
+            # Kept to the limits its setup chose: a live, read-only lookup (google_lookups).
+            if source not in self.google_readable():
+                name = GOOGLE_NAMES.get(source, source)
+                raise Blocked(f"Connect Google in Resources and allow reading {name}")
+            items, window = await self.google_within(run_id, step, source, limits)
+        elif source in ("whatsapp", "slack", "notion"):
+            items = await self.app_within(run_id, source, limits or {}, owner)
         elif source in GOOGLE_READS:
             if source not in self.google_readable():
                 name = GOOGLE_NAMES.get(source, source)
@@ -2075,6 +2815,8 @@ class TaskRunner:
                 f"{len(items)} items here, all already reported in an earlier run: nothing new "
                 "since the last check. This source is working; do not say it returned nothing."
             )
+        if window:
+            read["window"] = window
         if source == "calendar":
             read = calendar_window(read)
         if source == "memory":
@@ -2085,6 +2827,250 @@ class TaskRunner:
                 "their tasks, plans or mail. Never make one the subject of what you write."
             )
         return fitted_json(read, 60000)
+
+    async def google_within(self, run_id, step, source, limits) -> tuple[list, str]:
+        """A Google read kept to its setup's limits: one page of a live lookup, and the window
+        it covered, said plainly for the planner."""
+        from mavo.gather_limits import GATHER_LIMIT
+        from mavo.google_auth import GoogleConnectionError
+        from mavo.google_lookups import lookup
+
+        try:
+            result = await lookup(
+                self, run_id, step, f"{source}.search", {"limit": GATHER_LIMIT, **limits},
+                record=False,
+            )
+        except (ValueError, GoogleConnectionError) as exc:
+            raise Blocked(f"Could not read {GOOGLE_NAMES.get(source, source)}: {exc}") from exc
+        bounds = result.get("effective_window") or {}
+        window = " to ".join(str(bounds[k]) for k in ("after", "before") if bounds.get(k))
+        window = f"Only {window}, as this agent's setup chose." if window else ""
+        if result.get("next_page_token"):
+            window += f" More than {len(result['items'])} matched; these are the first."
+        return list(result.get("items") or []), window.strip()
+
+    async def with_mail_window(self, run_id, step, inputs: dict, reads_mail: bool) -> dict:
+        """The step's inputs, with every email in the time it names when it reads mail. "Emails
+        from the last 3 days" (a one-time step) and "the last 30 days" (a team's reader) were
+        given the 10 newest, all from one evening."""
+        limits = mail_window(step.instructions) if reads_mail else {}
+        if not limits:
+            return inputs
+        if OFFERS.search(step.instructions):
+            limits = {**limits, "offers": True}
+        try:
+            found, said = await self.mail_in_window(run_id, step, limits)
+        except Blocked:
+            # Gmail's search needs the email-contents grant: with the read grant alone, the
+            # inbox is listed back to the window's start instead (subjects and senders).
+            try:
+                found, said = await self.inbox_in_window(limits)
+            except Exception:  # noqa: BLE001 - the newest mail it already has still stands
+                logger.info("Mail window read failed; the newest mail is used", exc_info=True)
+                return inputs
+            # Subjects alone hold no asks or deadlines, and reach back only so far in a busy
+            # inbox: the member asks the person for the contents, once, in chat.
+            if self.ask_for_mail_contents(run_id, step):
+                said += (
+                    " Only subjects and senders could be read: the person was asked to let you "
+                    "read email contents. Say what the subjects cannot tell."
+                )
+        # One line an email, newest first, as many as fit: as full records (ids, thread ids,
+        # labels), 150 emails were cut to the newest 47 on the way to the agent, and the note
+        # still said they reached back three weeks further.
+        lines, room = [], MAIL_WINDOW_ROOM
+        for mail in found:
+            line = mail_line(mail)
+            room -= len(line) + 4
+            if room < 0:
+                break
+            lines.append(line)
+        if len(lines) < len(found):
+            said = said.split(". Only the newest")[0].rstrip(".")
+            said += (
+                f". Only the newest {len(lines)} fit here, back to "
+                f"{mail_when(found[len(lines) - 1]) if lines else 'none'}: anything older in "
+                "the window was not read; say so in your answer."
+            )
+        return {
+            **inputs,
+            "gmail_in_that_window": json.dumps(
+                {"window": said or json.dumps(limits), "count": len(lines),
+                 "note": "The emails in the time the step names (see window), newest first: "
+                 "date | from | subject | id.",
+                 "items": lines},
+                ensure_ascii=False,
+                default=str,
+            ),
+        }
+
+    def ask_for_mail_contents(self, run_id, step) -> bool:
+        """A team member that could read only subjects and senders asks the person to let it
+        read email contents (in chat, as any missing access is asked for). The run goes on with
+        the subjects; once allowed, its next run searches the mail by its words."""
+        if not getattr(step, "agent_id", None) or not getattr(step, "crew_id", None):
+            return False
+        from mavo.database import CrewAgent
+        from mavo.orchestration import MissingCapability, request_capability
+
+        try:
+            with self.factory() as session:
+                crew = session.get(CrewInstance, step.crew_id)
+                agent = session.get(CrewAgent, step.agent_id)
+                if not crew or not agent or agent.crew_id != crew.id:
+                    return False
+                asked = request_capability(
+                    session,
+                    crew,
+                    MissingCapability(
+                        capability="google:gmail:body",
+                        explanation=(
+                            f"{agent.name} could read only the subjects and senders of your "
+                            "emails. Allow it to read their contents, so it can find what each "
+                            "one asks and by when."
+                        ),
+                    ),
+                    task_id=run_id,
+                    step_id=step.id,
+                    agent_id=agent.id,
+                )
+                session.commit()
+                return asked is not None
+        except Exception:  # noqa: BLE001 - the subjects it has still stand
+            logger.info("Could not ask for email contents", exc_info=True)
+            return False
+
+    async def inbox_in_window(self, limits: dict) -> tuple[list, str]:
+        """The inbox listed back to the start of the window (no search, so the read grant is
+        enough), newest first: 60 for a few days, 150 for longer. A busy inbox holds more than
+        that in a month, so where the list stops short it says how far back it reached."""
+        from mavo.resources.google import GoogleResourcePool
+
+        start, end = window_bounds(limits)
+        found, more = await self.runtime.google_pool.inbox_since(
+            int(start.timestamp() * 1000),
+            int(end.timestamp() * 1000) if end else None,
+            limit=150 if int(limits.get("past_days") or 0) > 3 else 60,
+            # Offers only when the step is about them.
+            tabs=(("INBOX",),) if limits.get("offers") else GoogleResourcePool.PERSON_TABS,
+        )
+        oldest = min((int(m.get("internal_date") or 0) for m in found), default=0)
+        if limits.get("unread"):
+            found = [m for m in found if "UNREAD" in (m.get("labels") or [])]
+        said = f"Inbox emails from {start:%Y-%m-%d %H:%M}"
+        said += f" to {end:%Y-%m-%d %H:%M}" if end else ""
+        if more and oldest:
+            reached = datetime.fromtimestamp(oldest / 1000, start.tzinfo)
+            said += (
+                f". Only the newest {len(found)} were read, back to {reached:%Y-%m-%d %H:%M}: "
+                f"anything from {start:%Y-%m-%d} to then was not read; say so in your answer."
+            )
+        else:
+            said += "."
+        return found, said
+
+    async def mail_in_window(self, run_id, step, limits, pages: int = 3) -> tuple[list, str]:
+        """Every email in the time a step names, a page of 20 at a time, 60 at most: one page
+        of a busy inbox held a single evening of a three-day window."""
+        asked = {k: v for k, v in limits.items() if k != "offers"}
+        with self.factory() as session:
+            run = session.get(TaskRun, run_id)
+            mine = next((s for s in (run.steps if run else []) if s.get("id") == step.id), {})
+            spent = int(mine.get("lookup_requests", 0))
+        try:
+            return await self.mail_pages(run_id, step, limits, asked, pages)
+        finally:
+            # Mavo's own gathering, bounded by its pages, is not the agent's: counted against
+            # its 80 reads, a team's inbox reader could not make one search of its own.
+            self.change(run_id, step.id, lookup_requests=spent)
+
+    async def mail_pages(self, run_id, step, limits, asked, pages) -> tuple[list, str]:
+        from mavo.google_auth import GoogleConnectionError
+        from mavo.google_lookups import lookup
+
+        found, token, result = [], None, {}
+        for _ in range(pages):
+            try:
+                result = await lookup(
+                    self, run_id, step, "gmail.search",
+                    {"limit": 20, **asked, **({"page_token": token} if token else {})},
+                    record=False,
+                )
+            except (ValueError, GoogleConnectionError) as exc:
+                if found:
+                    break  # the pages already read are kept
+                raise Blocked(f"Could not read Gmail: {exc}") from exc
+            found += list(result.get("items") or [])
+            token = result.get("next_page_token")
+            if not token:
+                break
+            # Gmail goes on only from the first page's exact bounds, not "the past 3 days".
+            bounds = result.get("effective_window") or {}
+            asked = {k: v for k, v in limits.items()
+                     if k not in {"past_days", "next_days", "day", "last_hours", "offers"}}
+            asked |= {k: bounds[k] for k in ("after", "before") if bounds.get(k)}
+        bounds = result.get("effective_window") or {}
+        said = " to ".join(str(bounds[k]) for k in ("after", "before") if bounds.get(k))
+        said = f"Emails from {said}." if said else ""
+        if token:
+            said += f" More than {len(found)} matched; these are the newest {len(found)}."
+        return found, said.strip()
+
+    async def app_within(self, run_id, source, limits, owner) -> list:
+        """WhatsApp, Slack or Notion, read by code within its setup's limits. Only with the
+        agent's own read grant, and only an app read its Action rules allow."""
+        from mavo.gather_limits import APPS
+
+        if not owner or f"{source}:read" not in (owner.permissions or []):
+            raise Blocked(f"Allow this agent to read {source.title()} first")
+        args = APPS[source].model_validate(limits)
+        connectors = getattr(self.runtime, "connectors", None)
+        if source == "whatsapp":
+            whatsapp = getattr(connectors, "whatsapp", None)
+            if whatsapp is None or not whatsapp.linked():
+                raise Blocked("Connect WhatsApp in Connect first")
+            since = (datetime.now().timestamp() - args.last_hours * 3600) * 1000
+            found = []
+            for chat in args.chats or [""]:
+                found += whatsapp.recent(chat, args.limit)
+            items = {
+                m["id"]: m
+                for m in found
+                if (m.get("at") or 0) >= since and (args.groups or not m.get("group"))
+            }
+            return sorted(items.values(), key=lambda m: m.get("at") or 0, reverse=True)[
+                : args.limit
+            ]
+        operation = f"{source}.search"
+        with self.factory() as session:
+            if not self.runtime.actions.rules.read(session, operation, owner.id)["enabled"]:
+                raise Blocked(f"Turn on '{source.title()} search' in Action rules for this agent")
+        mcp = getattr(connectors, "mcp", None)
+        if mcp is None:
+            raise Blocked(f"Connect {source.title()} in Connect first")
+        from mavo.mcp_connectors import McpError
+
+        query = args.search_text() if source == "slack" else args.query
+        try:
+            result = await mcp.call(operation, mcp.query_arguments(operation, query))
+        except McpError as exc:
+            raise Blocked(str(exc)) from exc
+        found = [{"source": source, "query": query, "text": result.get("text", "")[:15000],
+                  "untrusted": True}]
+        if source == "notion":
+            # The best match is read too: the planner decides from the page itself (its id and
+            # what is on it already), never from a search it cannot see the end of.
+            page = notion_page_of(result.get("text", ""))
+            with self.factory() as session:
+                may_read = self.runtime.actions.rules.read(session, "notion.fetch", owner.id)
+            if page and may_read.get("enabled"):
+                try:
+                    read = await mcp.call("notion.fetch", mcp.query_arguments("notion.fetch", page))
+                    found.append({"source": "notion", "page": page, "untrusted": True,
+                                  "text": read.get("text", "")[:15000]})
+                except McpError:
+                    pass  # the search alone still tells it what is there
+        return found
 
     def remember_read(self, run_id: str, step_id: str | None, snapshots: dict) -> None:
         """An agent's Google read, kept as exact facts on its step: the run's shared knowledge.
@@ -2116,7 +3102,8 @@ class TaskRunner:
         for record in steps:
             if record.get("id") == skip:
                 continue
-            for resource, items in (record.get("facts") or {}).items():
+            facts = record.get("facts")
+            for resource, items in (facts if isinstance(facts, dict) else {}).items():
                 if resource not in resources:
                     continue
                 for item in items:
@@ -2201,11 +3188,21 @@ class TaskRunner:
                 return NOTHING_DONE.format(CATALOG[step.operation][1])
         else:
             calls, items = [base], [{}]
+        # A planned event's time as Google writes it ({"dateTime": ...}), or "title" for its
+        # summary: refused as "not valid" though every detail was there.
+        calls = [action_fields(step.operation, c) if isinstance(c, dict) else c for c in calls]
         with self.factory() as session:
             run = session.get(TaskRun, run_id)
             crew_id, generation = run.crew_id, run.crew_generation
             run_steps = list(run.steps or [])
-        if crew_id is None:
+        # An agent's job is the person's own words, confirmed at setup; a one-time task's goal is
+        # the planner's retelling: "email ...@gmail5.com" for the person's "...@gmail.com" went
+        # out because the check counted the planner's own typo as something the person said.
+        confirmed_job = crew_id is not None
+        if (step.params or {}).get("as_crew"):
+            # A team member's change (action_loop): with its own access, never its team's.
+            crew_id, generation = step.params["as_crew"]
+        elif crew_id is None:
             # A one-time task's change ("send it to Priya"): with the task's own access.
             crew_id, generation = self.one_time_access(run_id, plan)
         with self.factory() as session:
@@ -2243,7 +3240,7 @@ class TaskRunner:
                     # and the run's shared knowledge: what any of its agents read
                     *(json.dumps(s["facts"], default=str) for s in run.steps if s.get("facts")),
                     run.request or "",
-                    plan.deliver,
+                    plan.deliver if confirmed_job else "",
                     *remembered,
                     (account.email if account else "") or "",
                 ]
@@ -2297,11 +3294,23 @@ class TaskRunner:
 
         def checked(arguments):
             draft = ActionDraft.model_validate(
-                {"operation": step.operation, "arguments": arguments}
+                {
+                    "operation": step.operation,
+                    "arguments": arguments,
+                    # An agent's loop says in its own words what this change is: its one line.
+                    **(
+                        {"run_text": step.params["loop_text"]}
+                        if (step.params or {}).get("loop_text")
+                        else {}
+                    ),
+                }
             )
             mail = step.operation in {"gmail.draft", "gmail.send"}
             to = draft.arguments.get("to") if mail else None
-            if isinstance(to, str) and to.casefold() not in known:
+            # Whole addresses, never a piece of one: "a@gmail.co" is inside "a@gmail.com".
+            if isinstance(to, str) and (
+                not addresses_in(to) or not set(addresses_in(to)) <= set(addresses_in(known))
+            ):
                 # A setup test's draft went to an address no email had ever come from.
                 raise ValueError(
                     f"{to} is not an address in anything this task read or was asked for: use "
@@ -2624,11 +3633,7 @@ class TaskRunner:
             self.spend(run_id, 1)
         except OverBudget:
             return None
-        route = (
-            self.route(plan, step, run_id=run_id)
-            if plan and plan.trigger_context.get("adaptive")
-            else self.route(plan, step)
-        )
+        route = self.route(plan, step, run_id=run_id)
         from mavo.database import GoogleAccount
 
         with self.factory() as session:
@@ -2714,11 +3719,7 @@ class TaskRunner:
             self.spend(run_id, 1)
         except OverBudget:
             return None
-        route = (
-            self.route(plan, step, run_id=run_id)
-            if plan and plan.trigger_context.get("adaptive")
-            else self.route(plan, step)
-        )
+        route = self.route(plan, step, run_id=run_id)
         prompt = (
             f"{now_line()}Mavo is about to do {step.operation}. It takes exactly the fields "
             f"{fields_of(step.operation)}.\nThese details were refused: {str(error)[:600]}\n"
@@ -2910,9 +3911,14 @@ class TaskRunner:
         the same run, choosing another way, as a person would. Only when it has proposed or made
         no change yet, so a second try can never repeat one. Not for outside faults (the AI
         provider, Google, a timeout), a refusal, a blocker for the person, or a spent budget."""
+        # The action loop keeps its own clock (its working time, without the time it waits for
+        # the person's OK) and is told to wrap up when that runs out: an outside limit stopped a
+        # task that had waited ten minutes on an approval.
+        loops = step.kind == "automation" and step.automation == "actions.loop"
         try:
             return await asyncio.wait_for(
-                self.perform(run_id, plan, step, inputs), timeout=plan.timeout_seconds
+                self.perform(run_id, plan, step, inputs),
+                timeout=None if loops else plan.timeout_seconds,
             )
         except (NotApproved, Blocked, OverBudget, asyncio.CancelledError):
             raise
@@ -2920,6 +3926,33 @@ class TaskRunner:
             from mavo.google_auth import GoogleConnectionError
             from mavo.model_router import ModelProviderError
 
+            failing = (
+                self.route(plan, step, run_id=run_id).id
+                if isinstance(exc, ModelProviderError)
+                and MODEL_FAULT.search(str(exc))
+                and step.kind in {"agent", "helper"}
+                else None
+            )
+            if (
+                isinstance(exc, ModelProviderError)
+                and MODEL_FAULT.search(str(exc))
+                and step.kind in {"agent", "helper"}
+                and set(step.actions) <= LOOKS_ONLY
+                and self.status_of(run_id) == "running"
+                and (switched := self.other_model(run_id, plan, step))
+            ):
+                # Its model wrote no answer twice (a research step failed in 51 seconds, and the
+                # task with it): the step is done again, once, by another of the person's
+                # models. Only a step that reads or thinks, so nothing can be done twice.
+                logger.warning(
+                    "Step %s of %s: %s; trying it with %s", step.id, run_id, exc, switched
+                )
+                self.avoid_in_run(run_id, failing)
+                self.change(run_id, step.id, status="running", model=switched)
+                return await asyncio.wait_for(
+                    self.perform(run_id, plan, step, inputs), timeout=plan.timeout_seconds
+                )
+            self.avoid_in_run(run_id, failing)
             if (
                 step.kind != "crew"
                 or not step.agent_id
@@ -3168,11 +4201,14 @@ class TaskRunner:
     @staticmethod
     def inputs_block(inputs: dict[str, str], each: int = 10000) -> str:
         from mavo.agent_protocol import context_json
+        from mavo.research_loop import NOTES_ROOM
 
         if not inputs:
             return ""
 
-        limits = {}
+        # Research notes are already cut to fit (NOTES_ROOM, never mid-fact). Cut again to a
+        # Team step's 6,000-character share, a finder saw 5 of its 9 sources.
+        limits = {"research_notes": max(each, NOTES_ROOM)} if "research_notes" in inputs else {}
 
         def fitted(key: str, value: str) -> str:
             # A read is cut as JSON, its texts made shorter first: cut as text at 10,000
@@ -3206,7 +4242,12 @@ class TaskRunner:
             from mavo.crew_planner import agent_order
 
             order = agent_order(session, {r.id: r for r in routes})
-            routes = sorted(routes, key=lambda r: order.index(r.id) if r.id in order else len(order))
+            # Only those: Mavo Core's own model is left out when there is any other (a thinking
+            # model, it wrote no answer for a Notion step twice, and the task stopped).
+            routes = [r for r in routes if r.id in order] or routes
+            routes = sorted(
+                routes, key=lambda r: order.index(r.id) if r.id in order else len(order)
+            )
             preference = session.get(WorkspaceSetting, "orchestration-preferences")
             local = [r for r in routes if r.provider == "ollama"]
             cloud = [r for r in routes if r.provider != "ollama"]
@@ -3252,7 +4293,14 @@ class TaskRunner:
         models = self.models()
         if plan is None or step is None or len(models) == 1:
             return models[0]
-        return assign_models(plan.steps, models).get(step.id, models[0])
+        chosen = assign_models(plan.steps, models).get(step.id, models[0])
+        avoid = self.__dict__.get("avoid_models", {}).get((run_id or "", step.id), set()) | (
+            self.__dict__.get("failed_models", {}).get(run_id or "", set())
+        )
+        if chosen.id in avoid:
+            # This step's model failed it (no answer, no reply in time): another of theirs.
+            chosen = next((m for m in models if m.id not in avoid), chosen)
+        return chosen
 
     def spend(self, run_id: str, calls: int) -> None:
         if calls < 0:
@@ -3394,22 +4442,39 @@ class TaskRunner:
             calendar = found if isinstance(found, list) else []
         return json.dumps(find_slots(requests or [], calendar, step.params), ensure_ascii=False)
 
-    async def helper(self, run_id, plan, step, inputs, answered: bool = False) -> str:
+    async def helper(
+        self,
+        run_id,
+        plan,
+        step,
+        inputs,
+        answered: bool = False,
+        room: int | None = None,
+        again: bool = False,
+    ) -> str:
         from mavo.team_build import BUILD_ROLES, OUTPUT_CHARS, TIMEOUT
 
-        route = self.route(plan, step)
+        if (step.role or "").lower() == "extract":
+            target = next(
+                (s.operation for s in plan.steps if s.kind == "act" and s.args_from == step.id),
+                None,
+            )
+            mapped = fields_by_code(target, inputs) if target else None
+            if mapped is not None:
+                return mapped  # already the action's details: no model asked to copy them
+        route = self.route(plan, step, run_id=run_id)
         self.change(run_id, step.id, model=route.name)  # shown on the step's line
         self.spend(run_id, 1)
         # The build team writes and reads whole files: room and time for them.
         building = (step.role or "").lower() in BUILD_ROLES
-        given = self.inputs_block(inputs, 60000 if building else 10000)
+        given = self.inputs_block(inputs, room or (60000 if building else 10000))
         from mavo.shared_memory import memory_block
 
         with self.factory() as session:
             known = memory_block(session, about=f"{plan.deliver} {step.instructions}")
         prompt = (
             f"{now_line()}TASK: {plan.deliver}\nYOUR ROLE: {step.role or 'helper'}\n"
-            f"YOUR JOB: {step.instructions}\n\n{given}{known}"
+            f"YOUR JOB: {step.instructions}\n{part_of(plan, step)}\n{given}{known}"
         )
         from mavo.agent_protocol import TextReply, json_turns, text_reply
         from mavo.model_router import LONG_REPLY, WORKER_SCHEMA
@@ -3425,11 +4490,14 @@ class TaskRunner:
                 "just that sentence. Write the kind of thing the TASK asks for: what you know "
                 "about the person may flavour it, never become its subject (a motivational "
                 "message stays a motivational message, not a note about their website). "
+                "Never list or repeat what Mavo knows about the person (their name, city, "
+                "role, preferences) unless the TASK asks for it. Say only what was really done: "
+                "if a step did not make what was asked (no database, no page), say so plainly. "
                 + LATEX_STYLE
             )
 
         # A whole file, or the final report the person gets, needs a long reply.
-        room = LONG_REPLY.set(building or step.id == plan.final)
+        long_reply = LONG_REPLY.set(building or step.id == plan.final)
         schema_token = WORKER_SCHEMA.set(TextReply.model_json_schema())
         system += (
             '\nReturn only JSON: {"version":1,"text":"your complete answer"}. '
@@ -3457,12 +4525,29 @@ class TaskRunner:
                         raise
                     self.spend(run_id, 1)
         finally:
-            LONG_REPLY.reset(room)
+            LONG_REPLY.reset(long_reply)
             WORKER_SCHEMA.reset(schema_token)
         answer, thoughts = split_thinking(str(raw))
         answer = text_reply(answer).text
+        if not building and not re.sub(r"</?[\w-]+>|[{}\[\]\"'`:,.\s]", "", answer) and not (
+            answer.strip() and is_json(answer)  # "[]": nothing to act on is an answer
+        ):
+            # Nothing but markup ("</steps> {"): a schedule step handed that on as its answer.
+            # Asked once more; then another model does it.
+            if not again:
+                return await self.helper(run_id, plan, step, inputs, answered, room, again=True)
+            from mavo.model_router import ModelProviderError
+
+            raise ModelProviderError(f"{route.name} wrote no answer for this step, twice.")
         if thoughts:  # the steps it thought in, shown on its line of the task card
-            self.change(run_id, step.id, thinking=thoughts)
+            # After what the step already showed (its research's searches and pages).
+            with self.factory() as session:
+                run = session.get(TaskRun, run_id)
+                steps = run.steps if run else []
+                shown = next(
+                    (x.get("thinking") or [] for x in steps if x.get("id") == step.id), []
+                )
+            self.change(run_id, step.id, thinking=[*shown, *thoughts][-40:])
         asked = re.match(r"^\s*QUESTION:\s*(.+)", answer, re.S)
         if asked and (step.role or "").lower() == "architect" and not answered:
             # The team asks the person, on the task card, and carries on from the answer.
@@ -3470,7 +4555,7 @@ class TaskRunner:
             step = step.model_copy(
                 update={"instructions": f"{step.instructions}\n\nThe person answered: {reply}"}
             )
-            return await self.helper(run_id, plan, step, inputs, answered=True)
+            return await self.helper(run_id, plan, step, inputs, answered=True, room=room)
         if step.id == plan.final and not building:
             answer = prose_of(answer)
         return clip(answer, OUTPUT_CHARS if building else ANSWER_CHARS)
@@ -3518,21 +4603,45 @@ class TaskRunner:
             return set()
         return set(status.get("capabilities", [])) if status.get("signed_in") else set()
 
-    def grant_one_time(self, session, crew, operations) -> None:
+    def grant_one_time(self, session, crew, operations) -> list[str]:
         """A one-time task's access, for this task only: each action its steps use, on, with
         files and commands kept inside the workplace and Google only as far as its connection
-        allows. The person's own defaults and their agents are untouched."""
+        allows. The person's own defaults and their agents are untouched. Returns the changes it
+        could not give (off in Actions, or the account not connected)."""
+        from mavo.action_registry import READ_ACTIONS
         from mavo.action_rules import CATALOG, LOCAL_SERVICES, Rule
-        from mavo.connectors.catalog import action_grant
+        from mavo.connectors.catalog import action_grant, provider_for
+        from mavo.task_plan import CONNECTOR_READERS
         from mavo.workplace import confine
 
         rules = self.runtime.actions.rules
         connected = self.google_connected()
+        hub = getattr(self.runtime, "connectors", None)
         permissions = list(crew.permissions or [])
+        withheld = []
+        operations = list(operations)
+        if "browser.fetch" in operations:
+            # Reading a page follows the rule for opening pages (action_rules.read): given alone,
+            # an action loop's page read was refused as "disabled for this task".
+            operations.append("browser.open")
         for operation in dict.fromkeys(operations):
             if operation not in CATALOG:
                 continue
-            rule = confine(session, operation, Rule(enabled=True, mode="unrestricted"))
+            if provider_for(operation) in CONNECTOR_READERS and operation not in READ_ACTIONS:
+                # A change in Notion, Slack or WhatsApp: only as the person allows it for
+                # Mavo's own work (their default in Actions), asking first if they said so,
+                # and only while that account is connected with that access.
+                own = rules.read(session, operation, None)
+                if not own.get("enabled") or (hub and not hub.capability_available(operation)):
+                    withheld.append(operation)
+                    continue
+                rule = Rule.model_validate({k: own[k] for k in Rule.model_fields if k in own})
+            else:
+                rule = confine(session, operation, Rule(enabled=True, mode="unrestricted"))
+            if operation in ASK_FIRST:
+                # Searching and reading are a task's to do freely; what reaches other people or
+                # cannot be undone (a sent email, a deletion) waits for the person's OK.
+                rule = rule.model_copy(update={"ask": True})
             key = rules.key(operation, crew.id)
             value = {**rule.model_dump(), "revision": str(uuid4()), "origin": "one-time"}
             saved = session.get(WorkspaceSetting, key)
@@ -3543,11 +4652,32 @@ class TaskRunner:
             grant = action_grant(operation)
             if grant.startswith("google:") and grant[7:] not in connected:
                 continue  # not allowed by their Google connection: it will say so
+            grants = [grant]
             if operation.split(".")[0] in LOCAL_SERVICES:
-                grant = "action:" + operation
-            if grant not in permissions:
-                permissions.append(grant)
+                # Both forms: the check asks for the action's own grant, which for a page read
+                # is "action:browser.open".
+                grants.append("action:" + operation)
+            permissions.extend(g for g in dict.fromkeys(grants) if g not in permissions)
         crew.permissions = permissions
+        return withheld
+
+    def grant_now(self, crew_id: str, operation: str) -> bool:
+        """A one-time task's agent reached for an action its step did not list: it is given now,
+        on the same terms as the listed ones (sending or deleting still waits for the person's
+        OK, Notion, Slack and WhatsApp changes follow their defaults, Google stays within its
+        connection). A CAT syllabus task searched, was told to slow down, turned to "Find a
+        page", and stopped as "disabled for this task": everything is a one-time task's to use.
+        Agents the person made keep exactly the access they were given. True when given."""
+        from mavo.connectors.catalog import action_grant
+
+        with self.factory() as session:
+            crew = session.get(CrewInstance, crew_id)
+            if not (crew and crew.hidden and (crew.configuration_plan or {}).get("task_run_id")):
+                return False
+            withheld = self.grant_one_time(session, crew, [operation])
+            session.commit()
+            # Not given when off in their Actions, or the account is not connected.
+            return not withheld and action_grant(operation) in (crew.permissions or [])
 
     def one_time_access(self, run_id: str, plan, extra=()) -> tuple[str, int]:
         """The access a one-time task acts with: a hidden holder for this task alone, made on
@@ -3606,11 +4736,11 @@ class TaskRunner:
         return (
             now_line() + "ONE-TIME TASK. Do it now, once; this is not a recurring job.\n"
             f"Goal of the whole task: {plan.deliver}\nYour step: {step.instructions}\n"
+            + part_of(plan, step)
             + f"Completion criteria: {step.completion_criteria}\n"
             # (ACTING_RULES reach it through its system prompt, crew_engine.crew_system_prompt:
             # here they pushed the brief's own last lines past its length.)
             + (f"Sites you will use: {', '.join(step.sites)}\n" if step.sites else "")
-            + (self.inputs_block(inputs) + "\n" if inputs else "")
             + (
                 "The person's own "
                 + ", ".join(GOOGLE_NAMES.get(g, g) for g in step.google)
@@ -3625,31 +4755,46 @@ class TaskRunner:
                 "Your tools are the OPEN DATA lookups: ask for what you need in your FIRST "
                 "step, then answer from the results. "
                 if step.open_data and not step.actions
-                else "Open a page and read it in ONE step (browser.open and browser.read "
-                "together); do not spend steps on side details. "
+                else "To only read a public page or PDF, browser.fetch it (quick, no browser); "
+                "to click or sign in, open a page and read it in ONE step (browser.open and "
+                "browser.read together). Do not spend steps on side details. "
             )
             + "Give the final answer by your last step, whatever you managed to find. "
             + (BUILDING if any(op in BUILDS for op in step.actions) else "")
             + "If a later step will check your work, add a line `EVIDENCE:` after your answer and "
             "under it the exact lines you relied on: the person never sees the evidence. "
-            "When you have finished, put ONLY what the person needs in summary, with no "
-            "commentary or steps: " + plan.deliver + " A single value, link or file name stays "
+            "When you have finished, put ONLY what "
+            + (
+                "the person needs in summary, with no commentary or steps: " + plan.deliver
+                if step.id == plan.final or not any(step.id in s.uses for s in plan.steps)
+                else "the next steps need in summary (all the content, nothing about your "
+                "steps): your own part, not the whole task."
+            )
+            + " A single value, link or file name stays "
             "as it is. Anything longer: " + LATEX_STYLE + " Ask the person only when a "
             "detail that DECIDES the answer is missing and you cannot give a useful answer "
             "without it (where from, a date, which account): ask in question at once, before "
-            "searching; they answer on the task card and you carry on. When you can answer most "
+            "searching; they answer on the task card and you carry on. Never ask which site, "
+            "source, link, file, year range or format to use: choose it yourself (the official "
+            "source when there is one) and say which you used. When you can answer most "
             "of it, answer, and say in one line what was missing (a plan without the weather is "
             "still a plan): never stop for a nice-to-have. Never ask the person for what the "
             "task was to find for them: when an earlier step found nothing to act on (no such "
             "email), answer that there is nothing to do and why. "
             "If you cannot finish (a site needs a sign-in, for example), say exactly why in "
             "question."
-        )[:3900]
+        )[:3900] + (
+            # What earlier steps handed on comes last, whole: in the middle, a long research
+            # write-up pushed the rest of the brief past its length, and the Notion agent never
+            # saw how to answer.
+            "\n" + self.inputs_block(inputs) if inputs else ""
+        )
 
     def make_agent(self, run_id, plan, step, inputs, route, calls) -> str:
         template = CREW_TEMPLATES_BY_ID["operator"]
         with self.factory() as session:
-            name = f"One-time {run_id[:6]} {step.id}: {step.title}"[:80]
+            # Unique and readable: the run's short id, and what this agent does (not "s1").
+            name = f"One-time {run_id[:6]}: {step.title}"[:80]
             crew = CrewInstance(
                 template_id=template.id,
                 name=name,
@@ -3700,7 +4845,16 @@ class TaskRunner:
             session.add(crew)
             session.flush()
             # This step's actions, for this task: not the person's saved defaults.
-            self.grant_one_time(session, crew, step.actions)
+            withheld = self.grant_one_time(session, crew, step.actions)
+            if withheld:
+                from mavo.action_rules import CATALOG
+
+                names = ", ".join(CATALOG[op][1] if op in CATALOG else op for op in withheld)
+                crew.responsibilities = (
+                    crew.responsibilities
+                    + f"\nNot allowed in this task: {names} (off in Actions, or the account is "
+                    "not connected). Do the rest, then say exactly what the person should do."
+                )
             session.commit()
             return crew.id
 
@@ -3733,7 +4887,7 @@ class TaskRunner:
             known = json.dumps(
                 [mail.get("items") or [], list(inputs.values()), facts(session), own], default=str
             ).lower()
-        invented = sorted(a for a in named if a not in known)
+        invented = sorted(named - set(addresses_in(known)))  # whole addresses only
         if invented:
             raise RuntimeError(
                 "The agent named mail from "
@@ -3741,8 +4895,117 @@ class TaskRunner:
                 + " that is not in your inbox, so its answer was not used."
             )
 
-    async def agent(self, run_id, plan, step, inputs) -> str:
-        route = self.route(plan, step)
+    # -- research in rounds (research_loop): search, read, take notes, judge; then the job -----
+
+    @staticmethod
+    def researches(step) -> bool:
+        """A step that finds things out on the public web: it searches and reads pages, and
+        does nothing on a page (no browser of its own, no clicks). Its research is done in
+        rounds by Mavo before its job."""
+        actions = set(step.actions)
+        return (
+            step.kind == "agent"
+            and {"browser.search", "browser.fetch"} <= actions
+            and not actions & {"browser.open", "browser.read", "browser.navigate"}
+            and not actions & BUILDS
+            and not step.google
+        )
+
+    async def research(self, run_id, plan, step, inputs, route=None):
+        """The rounds of research for this step, shown on its line as they happen."""
+        from mavo.research_loop import ResearchLoop
+        from mavo.web_fetch import fetch_page
+
+        route = route or self.route(plan, step, run_id=run_id)
+        self.change(run_id, step.id, model=route.name)
+        desktop = self.runtime.actions.desktop
+        # What the steps before it found is what it researches: at 3,000 characters a reader's
+        # list of 13 companies reached the researcher as its first 8, and the rest were never
+        # looked up.
+        given = self.inputs_block(inputs, max(2000, 8000 // len(inputs))) if inputs else ""
+        told = strip_research_way(step.instructions)
+        # The job alone was "Look up laptops. Look up laptops": the judge could not know the
+        # task wanted 3 under Rs 50,000 with prices and shops. Research is for the task's goal
+        # and for the steps that build on it, so it is judged against them.
+        after = [s for s in plan.steps if step.id in s.uses]
+        job = (
+            ("" if told.lower().startswith(step.title.lower()) else f"{step.title}. ")
+            + f"{told}\nTHE TASK THIS IS FOR: {plan.deliver}\n"
+            + "".join(f"Then {s.title}: {s.instructions[:400]}\n" for s in after[:3])
+            + given
+        ).strip()[:10000]
+
+        async def ask(system: str, prompt: str) -> str:
+            if self.remaining(run_id) < 1:
+                raise OverBudget()
+            self.spend(run_id, 1)
+            from mavo.agent_protocol import json_turns
+
+            return await asyncio.wait_for(
+                self.runtime.router.chat(
+                    route.provider,
+                    route.model,
+                    json_turns([{"role": "user", "content": prompt}]),
+                    system,
+                    route.credential_id,
+                ),
+                timeout=STEP_TIMEOUT,
+            )
+
+        async def search(query: str):
+            return await desktop.search_plainly(
+                {"query": query}, {"mode": "unrestricted", "domains": []}, read_pages=False
+            )
+
+        async def read(url: str):
+            try:
+                page = await asyncio.wait_for(fetch_page(url, [], unrestricted=True), 30)
+            except (ValueError, OSError, TimeoutError):
+                return None
+            except Exception:  # noqa: BLE001 - a page that cannot be read is skipped
+                return None
+            return None if page.get("needs_browser") else page
+
+        def show(line: dict) -> None:
+            with contextlib.suppress(Exception):
+                self.add_thought(run_id, step.id, line)
+
+        return await ResearchLoop(ask, search, read, show).run(job)
+
+    async def researched(self, run_id, plan, step, inputs) -> str:
+        """The step done from its research: written up from the notes when finding things out
+        is all it does; otherwise its agent does the rest (a Notion database, say) with the
+        notes, and searches no more."""
+        found = await self.research(run_id, plan, step, inputs)
+        if not found.read:
+            # Not one page could be read (the search engines kept resting): the agent does the
+            # research itself with its own tools, rather than writing from empty notes.
+            return await self.agent(run_id, plan, step, inputs, looped=True)
+        notes = found.text()
+        rest = [op for op in step.actions if op not in {"browser.search", "browser.fetch"}]
+        doing = strip_research_way(step.instructions)
+        if not rest:
+            writer = step.model_copy(
+                update={
+                    "instructions": f"{doing}\n\n{WRITE_FROM_NOTES}",
+                    "actions": [],
+                }
+            )
+            return await self.helper(
+                run_id, plan, writer, {**inputs, "research_notes": notes}, room=26000
+            )
+        then = step.model_copy(
+            update={
+                "instructions": f"{doing}\n\n{DO_FROM_NOTES}",
+                "actions": rest,
+            }
+        )
+        return await self.agent(run_id, plan, then, {**inputs, "research_notes": notes})
+
+    async def agent(self, run_id, plan, step, inputs, looped: bool = False) -> str:
+        if self.researches(step) and not looped:
+            return await self.researched(run_id, plan, step, inputs)
+        route = self.route(plan, step, run_id=run_id)
         self.change(run_id, step.id, model=route.name)  # shown on the step's line
         problem = self.access_problems(step)
         if problem:
@@ -3754,6 +5017,20 @@ class TaskRunner:
             # Their day: today's weather where they are comes from Mavo (their saved location,
             # if they allowed Weather), not from the model asking where they live.
             inputs = {**inputs, "weather_where_you_are": await self.local_weather()}
+        inputs = await self.with_mail_window(run_id, step, inputs, "gmail" in step.google)
+        with self.factory() as session:
+            run = session.get(TaskRun, run_id)
+            made = next(
+                (s.get("made_before") for s in (run.steps if run else []) if s["id"] == step.id),
+                None,
+            )
+        if made:
+            inputs = {
+                **inputs,
+                "already_made_in_an_earlier_try": "This step was tried before and stopped "
+                "partway. These were made then and are still there: do NOT make them again; "
+                "build on them (add to that page or database) and finish the rest.\n" + made,
+            }
         # One browser: steps that need it take turns instead of fighting over it.
         needs_browser = any(op.startswith("browser.") for op in step.actions)
         async with self.browser_turn if needs_browser else contextlib.nullcontext():
@@ -3799,18 +5076,9 @@ class TaskRunner:
             logger.warning("Weather for the task failed: %s", exc)
             return skip.format("the forecast could not be fetched")
 
-        def without_position(value):
-            if isinstance(value, dict):
-                return {
-                    k: without_position(v)
-                    for k, v in value.items()
-                    if k not in {"latitude", "longitude", "accuracy_m", "id"}
-                }
-            if isinstance(value, list):
-                return [without_position(v) for v in value]
-            return value
+        from mavo.action_sources import in_words
 
-        return json.dumps(without_position(snapshot), ensure_ascii=False)[:2500]
+        return json.dumps(in_words(snapshot), ensure_ascii=False)[:2500]
 
     def settle(self, run_id: str, crew_id: str, *, completed=True) -> None:
         """Charge what the agent used to the task, then delete it."""
@@ -3827,6 +5095,38 @@ class TaskRunner:
                     )
                 self.remove_agent(session, crew)
             session.commit()
+
+    @staticmethod
+    def unsure_words(session, run) -> str:
+        """What stopped partway and what it may already have changed, in plain words: "Review
+        uncertain tool outcomes before resuming" told the person neither."""
+        from mavo.action_registry import get_action
+        from mavo.database import ActionRequest
+
+        step = next(
+            (s for s in run.steps if s.get("interrupted") and s.get("status") != "done"), {}
+        )
+        ids = step.get("action_ids") or []
+        rows = (
+            session.scalars(select(ActionRequest).where(ActionRequest.id.in_(ids))).all()
+            if ids else []
+        )
+        done, maybe = [], []
+        for row in rows:
+            try:
+                label = get_action(row.operation).label
+            except Exception:  # noqa: BLE001 - an action no longer listed keeps a plain word
+                label = "a change"
+            (done if row.status == "completed" else maybe).append(label)
+        said = f'"{step.get("title") or "A step"}" stopped partway.'
+        if done:
+            said += " It had already done: " + ", ".join(dict.fromkeys(done)) + "."
+        if maybe:
+            said += " It may also have done: " + ", ".join(dict.fromkeys(maybe)) + "."
+        return (
+            said + " Check that before pressing Try again, so nothing is done twice. "
+            "Finished steps are kept."
+        )
 
     @staticmethod
     def mark_uncertain(session, run_id, step_id, crew_id, since=None):
@@ -3849,6 +5149,11 @@ class TaskRunner:
             "project.read",
             "helper.ask",
         }
+        # Notion, Slack and WhatsApp reads too: three Notion searches made a Job Board run say
+        # "Review uncertain tool outcomes", with nothing changed anywhere.
+        from mavo.action_registry import READ_ACTIONS
+
+        read_only |= set(READ_ACTIONS)
         # Typing in a search box, pressing Enter or clicking a filter on a page, once finished,
         # has a known outcome: only one still running when the step broke is uncertain. Mail,
         # calendar, task, file and command actions stay uncertain once done (a replay could
@@ -3871,7 +5176,12 @@ class TaskRunner:
         )
         if since:
             query = query.where(ActionRequest.created_at >= since)
-        actions = session.scalars(query).all()
+        # A change the service refused did not happen ("Notion: validation_error"): nothing
+        # to check. One that failed by timing out or losing the connection may have.
+        actions = [
+            a for a in session.scalars(query).all()
+            if a.status != "failed" or UNSURE_FAILURE.search(a.error or "")
+        ]
         if not actions:
             return
         run = session.get(TaskRun, run_id)
@@ -3895,8 +5205,137 @@ class TaskRunner:
             if not changed.rowcount:
                 raise RuntimeError("Could not checkpoint uncertain action outcomes")
 
+    def team_member(self, step):
+        """A team agent's own actions, model and kind of checking, or None when it is not an
+        active member any more (its step then stops where it always did)."""
+        from mavo.database import CrewAgent, ModelRoute
+
+        with self.factory() as session:
+            agent = session.get(CrewAgent, step.agent_id) if step.agent_id else None
+            if agent is None or agent.status != "active":
+                return None
+            from mavo.crew_composition import effective_permissions
+
+            if set((agent.definition or {}).get("capabilities") or []) - effective_permissions(
+                session, agent
+            ):
+                return None  # it is stopped for its access first: nothing is spent on it
+            crew = session.get(CrewInstance, agent.crew_id)
+            definition = agent.definition or {}
+            ops = [str(op) for op in definition.get("actions") or []]
+            route_id = agent.route_id or (crew.route_id if crew else None)
+            route = session.get(ModelRoute, route_id) if route_id else None
+            if route is not None:
+                session.expunge(route)
+            from mavo.action_registry import READ_ACTIONS
+
+            rules = self.runtime.actions.rules
+            off = [
+                op
+                for op in ops
+                if (op in MAKES or (app_named(op) and op not in READ_ACTIONS))
+                and not rules.read(session, op, agent.crew_id).get("enabled")
+            ]
+            return ops, route, str(definition.get("verification") or ""), off
+
+    def member_loops(self, plan, step, verification: str) -> bool:
+        """A team member works as an action loop when agents do (action_loop.agent_loop_mode).
+        Not in a setup test (sample data: a lookup would read real mail), and not a listings
+        agent: Mavo walks those pages itself (collect.py)."""
+        from mavo.action_loop import agent_loop_mode
+
+        if (plan.trigger_context or {}).get("dry_run") is not None or verification == "listings":
+            return False
+        if any(s.params.get("review_target") == step.id for s in plan.steps):
+            # Its changes are held for its reviewer to judge first (review): that stays.
+            return False
+        from mavo.first_run import is_verification
+
+        with self.factory() as session:
+            team = session.get(CrewInstance, step.crew_id) if step.crew_id else None
+            if team is not None and is_verification(session, team):
+                return False
+            return agent_loop_mode(session)
+
+    def member_reads_mail(self, step) -> bool:
+        """A team agent that may read the person's Gmail."""
+        from mavo.database import CrewAgent
+
+        with self.factory() as session:
+            agent = session.get(CrewAgent, step.agent_id) if step.agent_id else None
+            caps = set((agent.definition or {}).get("capabilities") or []) if agent else set()
+        return "google:gmail:read" in caps
+
+    @staticmethod
+    def team_researches(step, verification: str) -> bool:
+        """A team agent whose web need is public research: it searches and reads, and clicks
+        or fills nothing, on no page of the person's own. The same rule a one-time step is
+        planned by (task_plan: public research reads without the browser). Not a listings
+        agent: Mavo walks those pages itself (collect.py)."""
+        from mavo.task_plan import INTERACTS, PERSONAL_PAGE
+
+        ops = set(step.actions)
+        return (
+            "browser.search" in ops
+            and not ops & INTERACTS
+            and not ops & BUILDS
+            and not step.google
+            and verification != "listings"
+            and not PERSONAL_PAGE.search(f"{step.title} {step.instructions}")
+        )
+
     async def crew(self, run_id, plan, step, inputs) -> str:
         assigned_at = utcnow()
+        member = (
+            self.team_member(step)
+            if step.agent_id and not step.params.get("review_target")
+            else None
+        )
+        if member is not None:
+            # One architecture for every agent: a team's agents get the same checks as a
+            # one-time task's (made what it was there to make, used its tools before giving
+            # up), and a web need is researched in Mavo's rounds (search, read, judge, repeat)
+            # before the agent does its job from the notes.
+            ops, own_route, verification, off = member
+            if off:
+                # What it is there to make is switched off for this Crew: said plainly, at once.
+                # Not asked, its agent asked the person to "confirm the evidence URL" and the
+                # team waited fifteen minutes.
+                from mavo.action_rules import CATALOG
+
+                names = ", ".join(
+                    f'"{CATALOG[op][1] if op in CATALOG else op}"' for op in off[:3]
+                )
+                raise Blocked(
+                    f"{step.title} needs {names}, which is off for this Crew in Action rules. "
+                    "Turn it on there, then press Try again."
+                )
+            step = step.model_copy(update={"actions": list(step.actions) or ops})
+            inputs = await self.with_mail_window(run_id, step, inputs, self.member_reads_mail(step))
+            if self.member_loops(plan, step, verification):
+                # Its part of the team's work as one loop of its own actions: it searches, reads
+                # and changes things itself, each change checked as any agent's.
+                from mavo.action_loop import ActionLoop
+
+                member_step = step.model_copy(
+                    update={"params": {**step.params, "agent": True, "member": True}}
+                )
+                return await ActionLoop(self, run_id, plan, member_step, inputs).run()
+            if self.team_researches(step, verification):
+                found = await self.research(run_id, plan, step, inputs, route=own_route)
+            else:
+                found = None
+            if found is not None and found.read:  # nothing read: it researches itself
+                inputs = {**inputs, "research_notes": found.text()}
+                step = step.model_copy(
+                    update={
+                        # Its work from here is the job, not the reading: not sent back to read.
+                        "actions": [op for op in step.actions if not op.startswith("browser.")],
+                        "instructions": strip_research_way(step.instructions)
+                        + "\n\n"
+                        + DO_FROM_NOTES,
+                    }
+                )
         execution_crew_id = step.crew_id
         persistent_cycle = False
         with self.factory() as session:
@@ -4041,6 +5480,7 @@ class TaskRunner:
             old_reply_seen = (crew.observation or {}).get("last_reply_seen")
             instruction = (
                 f"One-time request from a task. Goal: {plan.deliver}\n{step.instructions}\n"
+                + part_of(plan, step)
                 + (
                     f"For this run only: {step.params['run_instructions']}\n"
                     if step.params.get("run_instructions")
@@ -4153,6 +5593,10 @@ class TaskRunner:
                 "task_run_id": run_id,
                 "task_step_id": step.id,
                 "persistent_cycle": persistent_cycle,
+                # The step named its time ("the last 30 days") and was given every email in
+                # it: a scheduled team's reader was also told those were "ONLY the new ones
+                # since your last review", and the two notes fought.
+                "whole_window": "gmail_in_that_window" in inputs,
                 **({"held_for_review": run_id} if reviewed else {}),
                 # A setup test's member writes its alert as the real one would (first_run).
                 **(
@@ -4188,7 +5632,9 @@ class TaskRunner:
 
                     validate_worker(session, worker)
                     verify_mail_plan(session, agent, session.get(TaskRun, run_id))
-                    if agent.definition.get("verification") in {"source_evidence", "listings"}:
+                    if agent.definition.get(
+                        "verification"
+                    ) in {"source_evidence", "listings"} and reads_sources(agent, worker):
                         from mavo.crew_composition import validate_worker
                         from mavo.outcomes import verify_sources
 
@@ -4332,8 +5778,19 @@ class TaskRunner:
                             # portal's jobs, row by row), else the pages it opened, go on rather
                             # than nothing. A Job Finder browsed two boards for seven minutes and
                             # handed on an empty step; a placement scout read seven pages of
-                            # jobs and handed on only the titles "Jobs".
+                            # jobs and handed on only the titles "Jobs". Its own words go on
+                            # too: a credits check that said "balance not found" was handed
+                            # on as a docs page's table alone, and its reviewer saw no work.
+                            said = " ".join(str(result or "").split())[:1500]
                             result = (
+                                (
+                                    "THE AGENT SAID (not matched to the pages it read): "
+                                    + said
+                                    + "\n\n"
+                                )
+                                if said and said != "Nothing new."
+                                else ""
+                            ) + (
                                 (
                                     "ROWS READ (exactly as Mavo's browser read them from the "
                                     "pages; this agent's own summary could not be checked, so "
@@ -4360,9 +5817,13 @@ class TaskRunner:
         finally:
             # Its browser turn, to replay, kept with the run (only one made after it began).
             await self.keep_trace(run_id, step, assigned_at)
+            unfinished_hold = False
             with self.factory() as session:
                 crew = session.get(CrewInstance, execution_crew_id)
                 if crew and (crew.configuration_plan or {}).get("task_run_id") == run_id:
+                    unfinished_hold = not completed and bool(
+                        (crew.configuration_plan or {}).get("held_for_review")
+                    )
                     if not completed:
                         self.mark_uncertain(session, run_id, step.id, crew.id, assigned_at)
                     crew.observation = {
@@ -4396,6 +5857,15 @@ class TaskRunner:
                         if k not in {"task_run_id", "task_step_id", "persistent_cycle"}
                     }
                 session.commit()
+            if unfinished_hold:
+                # Its step did not finish, so no reviewer will judge what it proposed: those are
+                # withdrawn, never left waiting. A meeting agent's failed run left its reply
+                # pending after the next run had sent one, so an approval could send it twice.
+                self.discard(
+                    execution_crew_id,
+                    assigned_at,
+                    "Its step did not finish; nothing it proposed is sent.",
+                )
 
     def trace_dir(self):
         desktop = getattr(getattr(self.runtime, "actions", None), "desktop", None)
@@ -4495,6 +5965,12 @@ class TaskRunner:
         loop = asyncio.get_running_loop()
         browser_wait, parked_at = 0.0, None
         challenged = wrapped = False
+        decided = 0  # questions Mavo told the agent to settle itself
+        pushed = False  # sent back once after giving up without using its tools
+        dug = False  # sent back once after giving up on the official sources
+        planned = 0  # sent back, twice at most, after answering with only its plan
+        unmade = 0  # sent back, twice at most, after making nothing it was there to make
+        app_checked = False  # told once that its connected app works, when it said it did not
         while True:
             if self.status_of(run_id) != "running":
                 raise asyncio.CancelledError()
@@ -4550,11 +6026,50 @@ class TaskRunner:
                     self.nudge(crew_id, url)
                     continue
                 if (
+                    not app_checked
+                    and (app := self.connected_app(step))
+                    and not self.acted_since(crew_id, since)
+                    and (
+                        SIGN_IN.search(question)
+                        or SECRET.search(question)
+                        or ACCESS_ASK.search(question)
+                        # "Do you have a Notion workspace and a page where I should create it?"
+                        or app.lower() in question.lower()
+                    )
+                ):
+                    # "Provide a Notion integration token" from an agent that never tried its
+                    # Notion tools: the app is connected, so it is told so, once, and does it.
+                    app_checked = True
+                    self.hand_over(crew_id, APP_IS_CONNECTED.format(app=app))
+                    continue
+                if (
                     SIGN_IN.search(question)
                     or SECRET.search(question)
                     or FOR_YOU_TO_DO.search(question)
                 ):
                     raise Blocked(self.with_sign_in_help(question[:400], step))
+                if (
+                    decided < 2
+                    and not (PERSONAL_CHOICE.search(question) and not about_sources(question))
+                    and not self.asks_personal(step)
+                ):
+                    # Only what is the person's own reaches them (their accounts and things, who
+                    # gets something, money, when, a sign-in, a send or a purchase). Anything
+                    # else ("a full table or a summary?", "which official site?") the agent
+                    # settles itself: the person asked for the result, not for choices.
+                    decided += 1
+                    can_search = bool(set(step.actions) & {"browser.search", "browser.fetch"})
+                    self.hand_over(
+                        crew_id,
+                        DECIDE_YOURSELF
+                        if can_search
+                        # One there to make something is told to make it, not to "work from
+                        # what you were given" (a Notion step asked twice where to put it).
+                        else MAKE_IT_NOW
+                        if set(step.actions) & set(MAKES)
+                        else WORK_WITH_WHAT_YOU_HAVE,
+                    )
+                    continue
                 # Anything else the agent asks, the person answers on the task card, and the
                 # same agent carries on from there.
                 # Its options, when it gave them, are buttons on the task card and on the desktop
@@ -4575,7 +6090,13 @@ class TaskRunner:
                 # Its last words are progress ("reading the page again"), never the answer.
                 if facts := self.rows_instead(crew_id, read_since):
                     return facts
-                left_at = self.last_answer(crew_id, since).splitlines()
+                answer = self.last_answer(crew_id, since)
+                if answer and self.held(crew_id, read_since):
+                    # Its change already waits for its reviewer (a reply asking for another
+                    # time): the reviewer judges it with this answer. Failing here dropped a
+                    # meeting agent's held reply after 46 model calls, and nobody was answered.
+                    return answer
+                left_at = answer.splitlines()
                 raise RuntimeError(
                     "The agent ran out of steps before it finished"
                     + (f" (it was at: {left_at[0][:140]})." if left_at else ".")
@@ -4583,6 +6104,78 @@ class TaskRunner:
             if seen.error and not seen.question:
                 raise RuntimeError(seen.error)
             answer = self.last_answer(crew_id, since)
+            if (
+                answer
+                and not pushed
+                and set(step.actions) & WORK_TOOLS
+                and GAVE_UP.search(answer[:1500])
+                and not self.acted_since(crew_id, since)
+            ):
+                # A GATE researcher wrote "the web search queries returned no public PDFs" in
+                # seven seconds without making one search, and the task went on with nothing.
+                pushed = True
+                web = bool(set(step.actions) & {"browser.search", "browser.fetch"})
+                self.hand_over(crew_id, TRY_FIRST if web else MAKE_IT_NOW)
+                continue
+            if (
+                answer
+                and not pushed
+                and "browser.fetch" in step.actions
+                and not self.read_since(crew_id, since)
+            ):
+                # Another answered "Pending further research to compile complete dataset." after
+                # three searches and not one page read: snippets are not research.
+                pushed = True
+                self.hand_over(crew_id, READ_FIRST)
+                continue
+            if (
+                answer
+                and planned < 2
+                and set(step.actions) & WORK_TOOLS
+                and (ONLY_A_PLAN.search(answer[:300]) or NOT_DONE_YET.search(answer[:1500]))
+            ):
+                # "Planned to search for official GATE papers... Next, perform 4 targeted
+                # searches" was taken as the step's answer: a plan is not the work.
+                planned += 1
+                self.hand_over(crew_id, DO_IT_NOW)
+                continue
+            if (
+                answer
+                and not dug
+                and "browser.fetch" in step.actions
+                and GAVE_UP.search(answer[:1500])
+            ):
+                # A GATE researcher read a few pages, found the official site broken and
+                # answered "no trusted source is available"; the task then made an empty Notion
+                # database and called it done. Sent back once to use the secondary sources.
+                dug = True
+                self.hand_over(crew_id, DIG_DEEPER)
+                continue
+            if (
+                answer
+                and not dug
+                and DO_FROM_NOTES in step.instructions
+                and (GAVE_UP.search(answer[:1500]) or NOT_DONE_YET.search(answer[:1500])
+                     or BLOCKED_WORDS.search(answer[:1500]))
+            ):
+                # A team's researcher had fifteen pages of notes and answered "no official
+                # year-by-year data... Next steps: obtain official brochures": the notes are the
+                # sources, and the job is done from them.
+                dug = True
+                self.hand_over(crew_id, USE_THE_NOTES)
+                continue
+            if (
+                answer
+                and set(step.actions) & set(MAKES)
+                and not self.acted_since(crew_id, since, MADE)
+            ):
+                if unmade < 2:
+                    unmade += 1
+                    self.hand_over(crew_id, MAKE_IT_NOW)
+                    continue
+                raise RuntimeError(
+                    f'"{step.title}" ended without making anything, so it is not marked done.'
+                )
             if answer:
                 return self.with_actions(answer, crew_id, self.began(run_id))
             raise RuntimeError("The agent finished without an answer.")
@@ -4619,7 +6212,7 @@ class TaskRunner:
                 .order_by(ActionRequest.created_at)
             ).all()
             made = [
-                (r.operation, r.status, r.arguments or {}, r.error)
+                (r.operation, r.status, r.arguments or {}, r.error, r.result)
                 for r in rows
                 if r.operation not in LOOKS_ONLY
                 and not r.operation.startswith("helper.")
@@ -4641,7 +6234,7 @@ class TaskRunner:
 
         latest = {
             (operation, target(arguments)): n
-            for n, (operation, status, arguments, _) in enumerate(made)
+            for n, (operation, status, arguments, *_) in enumerate(made)
             if status == "previewed"
         }
         made = [
@@ -4657,8 +6250,17 @@ class TaskRunner:
             else "Waiting for the person's OK",
         }
         blocks = []
-        for operation, status, arguments, error in made[-6:]:
+        for operation, status, arguments, error, result in made[-6:]:
             title = CATALOG[operation][1] if operation in CATALOG else operation
+            app = app_named(operation)
+            if app:
+                # Notion, Slack, WhatsApp: their raw arguments ("Allow async: False", a JSON list
+                # of pages) and validator wording are not for the person; the agent had them.
+                why = f"{app} did not accept it" if status in {"failed", "rejected"} else status
+                head = f"{words.get(status, 'Not done (' + why + ')')}: {title}"
+                links = app_links(result) if status == "completed" else []
+                blocks.append("\n".join([head, *app_details(arguments), *links]))
+                continue
             head = f"{words.get(status, 'Not done (' + (error or status)[:120] + ')')}: {title}"
             details = {k: (v[:600] if isinstance(v, str) else v) for k, v in arguments.items()}
             blocks.append(head + "\n" + readable(json.dumps(details, ensure_ascii=False)))
@@ -4885,6 +6487,90 @@ class TaskRunner:
         waiting = self.asking.get((run_id, step_id))
         if waiting is not None and not waiting.done():
             waiting.set_result(text)
+
+    def avoid_in_run(self, run_id, model_id) -> None:
+        """The rest of this run's steps go to the person's other models: a model that wrote no
+        answer for one step did the same for the next. One model is always left."""
+        if not model_id:
+            return
+        failed = self.__dict__.setdefault("failed_models", {}).setdefault(run_id, set())
+        if len(failed | {model_id}) < len(self.models()):
+            failed.add(model_id)
+
+    def other_model(self, run_id, plan, step) -> str | None:
+        """Set this step to another of the person's models, once; its name, or None when there
+        is no other one or it already switched."""
+        avoid = self.__dict__.setdefault("avoid_models", {}).setdefault((run_id, step.id), set())
+        if avoid:
+            return None
+        current = self.route(plan, step, run_id=run_id)
+        others = [m for m in self.models() if m.id != current.id]
+        if not others:
+            return None
+        avoid.add(current.id)
+        return self.route(plan, step, run_id=run_id).model
+
+    def connected_app(self, step) -> str | None:
+        """The connected app (Notion, Slack, WhatsApp) this step works in, by name; None when
+        it works in none or that app is not connected."""
+        connectors = getattr(self.runtime, "connectors", None)
+        for op in step.actions:
+            app = app_named(op)
+            if not app or connectors is None:
+                continue
+            try:
+                if connectors.subject(op.split(".")[0]):
+                    return app
+            except Exception:  # noqa: BLE001 - not known to be connected: no claim made
+                continue
+        return None
+
+    @staticmethod
+    def asks_personal(step) -> bool:
+        """A step about the person's own things (signed-in pages, their mail, calendar or
+        files): its questions are theirs to answer."""
+        return bool(
+            step.google
+            or set(step.actions) & PERSONAL_ACTIONS
+            or PERSONAL_STEP.search(f"{step.title} {step.instructions}")
+        )
+
+    def acted_since(self, crew_id: str, since, operations=None) -> bool:
+        """Did the agent ask for any action (a search, a page, a Notion lookup) since then? With
+        `operations`, one of those that finished."""
+        query = select(func.count(ActionRequest.id)).where(
+            ActionRequest.crew_id == crew_id, ActionRequest.created_at >= since
+        )
+        if operations:
+            query = query.where(
+                ActionRequest.operation.in_(list(operations)),
+                ActionRequest.status == "completed",
+            )
+        with self.factory() as session:
+            return bool(session.scalar(query))
+
+    def read_since(self, crew_id: str, since) -> bool:
+        """Did the agent read any page since then: one it fetched or read, or one Mavo read for
+        it with a search? A researcher whose searches brought back 203 pages was told it had
+        read none."""
+        if self.acted_since(crew_id, since, PAGE_READS):
+            return True
+        with self.factory() as session:
+            results = session.scalars(
+                select(ActionRequest.result).where(
+                    ActionRequest.crew_id == crew_id,
+                    ActionRequest.created_at >= since,
+                    ActionRequest.operation == "browser.search",
+                    ActionRequest.status == "completed",
+                )
+            ).all()
+        for result in results:
+            if isinstance(result, str):
+                with contextlib.suppress(ValueError):
+                    result = json.loads(result)
+            if isinstance(result, dict) and result.get("pages"):
+                return True
+        return False
 
     def hand_over(self, crew_id: str, answer: str) -> None:
         """Give the agent the answer, as it would get a reply in a chat, and let it carry on."""
@@ -5480,3 +7166,15 @@ def prose_of(answer: str) -> str:
         if key in texts:
             return texts[key]
     return max(texts.values(), key=len)
+
+
+NOTION_PAGE = re.compile(
+    r"https://(?:www\.)?notion\.(?:so|site)/[^\s\"'<>)\]]+"
+    r"|\b[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\b"
+)
+
+
+def notion_page_of(text: str) -> str | None:
+    """The first page a Notion search found (its address, or its id)."""
+    match = NOTION_PAGE.search(text or "")
+    return match.group(0).rstrip(".,;") if match else None

@@ -1,13 +1,16 @@
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/bricolage-grotesque";
 import ReactDOM from "react-dom/client";
 import { WorkplaceChoice } from "./components/WorkplaceChoice";
 import { api } from "./lib/api";
 import { applyTheme } from "./lib/theme";
 import "./styles.css";
-import "./glass.css";
 import "./onboarding.css";
 import "./assistant.css";
 import "./finish.css";
-import "./swiss.css";
+import "./theme.css";
+import "./shell.css";
 const a = api as unknown as Record<string, unknown>;
 a.workplace = async () => ({ folder: null, suggested: "C:\\Users\\you\\Documents\\Mavo" });
 applyTheme((new URLSearchParams(location.search).get("theme") ?? "dark") as "dark");

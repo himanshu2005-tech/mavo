@@ -17,24 +17,24 @@ GoogleCapability = Literal[
 ]
 BASE = "https://www.googleapis.com/auth/"
 CAPABILITIES = {
-    "gmail:read": ("Gmail", "Read inbox headers", "gmail.metadata"),
-    "gmail:body": ("Gmail", "Read email contents", "gmail.readonly"),
-    "gmail:send": ("Gmail", "Send email under saved Actions policy", "gmail.send"),
+    "gmail:read": ("Gmail", "See who emailed you and the subject", "gmail.metadata"),
+    "gmail:body": ("Gmail", "Read your emails", "gmail.readonly"),
+    "gmail:send": ("Gmail", "Send emails (follows your Action rules)", "gmail.send"),
     "gmail:modify": (
         "Gmail",
-        "Draft, archive, mark read, or move to trash under saved Actions policy",
+        "Write drafts, archive, mark as read, delete emails (follows your Action rules)",
         "gmail.modify",
     ),
-    "calendar:read": ("Calendar", "Read upcoming events", "calendar.readonly"),
+    "calendar:read": ("Calendar", "See your calendar", "calendar.readonly"),
     "calendar:write": (
         "Calendar",
-        "Create, edit, or delete events under saved Actions policy",
+        "Add, change and delete events (follows your Action rules)",
         "calendar.events",
     ),
-    "tasks:read": ("Tasks", "Read tasks", "tasks.readonly"),
+    "tasks:read": ("Tasks", "See your to-do list", "tasks.readonly"),
     "tasks:write": (
         "Tasks",
-        "Create, edit, complete, or delete tasks under saved Actions policy",
+        "Add, change, tick off and delete to-dos (follows your Action rules)",
         "tasks",
     ),
     "drive:read": (

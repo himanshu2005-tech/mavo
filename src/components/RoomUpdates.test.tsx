@@ -12,7 +12,7 @@ it("puts automatic updates among messages and deduplicates direct run replies by
   expect(entries.map(e => e.kind)).toEqual(["update","ask"]);
 });
 
-it("renders a distinct timestamped update with work details collapsed", () => {
+it("renders a distinct timestamped update with one quiet footer, no work details", () => {
   const html = renderToStaticMarkup(<RoomUpdate run={run} />);
   expect(html).toContain('aria-label="Agent update"');
   expect(html).toContain("Your morning plan is ready.");
@@ -20,5 +20,6 @@ it("renders a distinct timestamped update with work details collapsed", () => {
   expect(html).not.toContain('<details open');
   expect(html).toContain('<span>Agent update</span>');
   expect(html).toContain('lucide-clock3');
-  expect(html).toContain('<summary>Work details</summary>');
+  expect(html).not.toContain('Work details');
+  expect(html).toContain('class="room-update-foot"');
 });

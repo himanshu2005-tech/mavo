@@ -534,9 +534,9 @@ def test_on_telegram_a_waiting_change_offers_the_agents_own_answers(client, auth
         assert session.get(ActionRequest, change).status == "rejected"
 
 
-def test_typing_slash_lists_every_agent_and_its_command_talks_to_it(client, auth):
-    """Telegram has no list for "@" in a bot's chat; "/" lists the bot's commands, so each agent
-    is one, and "/mail_day_desk ..." talks to it."""
+def test_an_agents_shortcut_talks_to_it_and_the_menu_stays_short(client, auth):
+    """"/mail_day_desk ..." talks to that agent. The "/" menu is Mavo's everyday commands only:
+    with one line per agent it ran long; /agents lists the shortcuts."""
     import json as _json
 
     runtime, bridge, tg = linked(client, auth)
@@ -560,11 +560,13 @@ def test_typing_slash_lists_every_agent_and_its_command_talks_to_it(client, auth
     tg["inbox"] = [message("/mail_day_desk did Rahul reply?")]
     asyncio.run(bridge.tick(0))
     assert asked == [(crew_id, "did Rahul reply?")]
-    names = [c["command"] for c in sent_commands[-1]]
-    assert {"help", "agents", "fact", "new", "run", "stop"} <= set(names)
-    assert "mail_day_desk" in names
+    with bridge.factory() as session:  # the menu Telegram was given
+        names = [c["command"] for c in bridge.state(session)["commands"]]
+    assert {"help", "agents", "remember", "new", "run", "stop"} <= set(names)
+    assert "mail_day_desk" not in names
+    assert "/mail_day_desk" in bridge.agents_text()
     asyncio.run(bridge.tick(0))
-    assert len(sent_commands) == 1  # sent again only when the agents change
+    assert len(sent_commands) <= 1  # not sent again every round
 
 
 def test_from_the_phone_a_fact_and_a_file_go_to_knowledge(client, auth, tmp_path, monkeypatch):
@@ -738,3 +740,80 @@ def test_remember_saves_a_fact_like_fact(client, auth):
     assert "Kept in Knowledge" in tg["sent"][-1]["text"]
     with runtime.factory() as session:
         assert any("exams end on 20 December" in f["text"] for f in facts(session))
+
+
+def test_a_one_time_tasks_change_waiting_for_the_ok_comes_with_buttons(client, auth):
+    """A one-time task's "Approve or decline: …" alert reached Telegram as plain text: it names
+    no change, so Telegram never knew what to answer. The run says which wait, as on the
+    desktop; a command shows its text and is approved in the app; an answered one is not sent."""
+    from mavo.database import ActionRequest, TaskRun
+
+    runtime, bridge, tg = linked(client, auth)
+    crew_id = add_crew(runtime, name="Send files on WhatsApp")
+    now = utcnow()
+
+    def waiting(operation, arguments, said):
+        with runtime.factory() as session:
+            row = ActionRequest(
+                crew_id=crew_id,
+                operation=operation,
+                arguments=arguments,
+                status="pending",
+                account_subject="local",
+                source="agent",
+                fingerprint=operation + said,
+                policy_revision="r",
+            )
+            session.add(row)
+            session.flush()
+            run = TaskRun(
+                crew_id=crew_id,
+                title="Send files on WhatsApp",
+                plan={},
+                steps=[{"id": "work", "thinking": [{"aid": row.id, "outcome": "waiting"}]}],
+            )
+            session.add(run)
+            session.flush()
+            session.add(
+                ReminderEvent(
+                    crew_id=crew_id,
+                    crew_name=run.title,
+                    kind="crew_update",
+                    message=f"Approve or decline: {said}",
+                    scheduled_for=now,
+                    local_date=now.date().isoformat(),
+                    deduplication_key=f"t:{row.id}",
+                    status="pending",
+                    task_run_id=run.id,
+                    task_step_id="work",
+                )
+            )
+            session.commit()
+            return row.id
+
+    message = waiting(
+        "whatsapp.send_message", {"to": "918000000000", "text": "hi (test)"}, "Sending hi"
+    )
+    asyncio.run(bridge.tick(0))
+    sent = [m for m in tg["sent"] if "Sending hi" in m["text"]][-1]
+    buttons = sent["reply_markup"]["inline_keyboard"]
+    assert [b["callback_data"] for row in buttons for b in row] == [
+        f"p:{message}:y",
+        f"p:{message}:n",
+    ]
+
+    command = waiting("terminal.run", {"shell": "winget install --id Zoom.Zoom -e"}, "Installing")
+    asyncio.run(bridge.tick(0))
+    sent = [m for m in tg["sent"] if "Installing" in m["text"]][-1]
+    assert "winget install --id Zoom.Zoom -e" in sent["text"]
+    assert "in the Mavo app" in sent["text"]
+    assert sent["reply_markup"]["inline_keyboard"] == [
+        [{"text": "Deny", "callback_data": f"p:{command}:n"}]
+    ]
+
+    answered = waiting("whatsapp.send_message", {"to": "918000000000", "text": "x"}, "Gone")
+    with runtime.factory() as session:
+        session.get(ActionRequest, answered).status = "rejected"
+        session.commit()
+    asyncio.run(bridge.tick(0))
+    assert not [m for m in tg["sent"] if "Gone" in m["text"]]

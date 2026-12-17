@@ -124,3 +124,12 @@ describe("the chat the person is in", () => {
     expect(useAppStore.getState().conversations.some(c => c.id === "just-made")).toBe(true);
   });
 });
+
+it("New agent starts the chat with a fixed 'Make an agent that' and an empty box to type the rest", () => {
+  useAppStore.setState({ chatInputs: { new: "half a thought" }, chatAgentMode: false });
+  useAppStore.getState().startAgentInChat();
+  expect(useAppStore.getState().chatAgentMode).toBe(true);
+  expect(useAppStore.getState().chatInputs.new).toBe("");  // the start isn't in the box: it can't be deleted
+  useAppStore.getState().startInChat("What's on today?");  // any other start leaves agent mode
+  expect(useAppStore.getState().chatAgentMode).toBe(false);
+});

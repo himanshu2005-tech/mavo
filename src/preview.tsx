@@ -1,9 +1,15 @@
+import { Constellation } from "./components/Constellation";
 /* Design preview: every look in one page, no backend. Open /preview.html while `vite` runs.
    ?theme=light|dark picks the theme, ?view=cards|drawer|desktop|controls|setup narrows the page. */
+import { LiveActions } from "./components/LiveActions";
+import { DriveBot } from "./components/DriveBot";
+import { TeachIt } from "./components/TeachIt";
+import { TestProgress } from "./components/TestProgress";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { CrewCard, DraftCard, NewCrewCard } from "./components/CrewCard";
-import { CrewSetupCard, Celebration, TelegramRow } from "./components/CrewSetupCard";
+import { RoomUpdate } from "./components/RoomUpdates";
+import { CrewSetupCard, Celebration, CritiqueNote, TelegramRow } from "./components/CrewSetupCard";
 import { ActionsPage } from "./pages/ActionsPage";
 import { TaskRunCard } from "./components/TaskRunCard";
 import { useAppStore } from "./store/app";
@@ -13,6 +19,8 @@ import { TelegramCard } from "./components/TelegramCard";
 import { identityColor, identityStyle } from "./lib/identityColors";
 import { Report } from "./components/Report";
 import { MissedList, OrbMenu, firstLine } from "./pages/StatusOverlay";
+import { CrownAlert } from "./components/CrownAlert";
+import { ModelRoles } from "./components/ModelRoles";
 import { QuickCreate } from "./components/QuickCreate";
 import { ActivityView, happenings } from "./pages/EmptyPages";
 import { AgentInbox } from "./components/AgentInbox";
@@ -23,32 +31,40 @@ import { CrewFan } from "./components/CrewFan";
 import { MentionText } from "./components/CrewMentions";
 import { Home } from "./pages/Home";
 import { AgentGraph } from "./components/AgentGraph";
-import { applyAccent, applyStyle, applyTheme, type StyleChoice, type ThemeChoice } from "./lib/theme";
-import type { CrewInstance, Reminder, TaskRun } from "./types";
+import { applyAccent, applyStyle, applyTheme, type ThemeChoice } from "./lib/theme";
+import type { CrewInstance, ModelRoute, Reminder, TaskRun } from "./types";
 import { AgentLife } from "./components/AgentLife";
 import { AgentPanel } from "./components/GraphPanels";
-import { Rooms } from "./components/Rooms";
 import { api } from "./lib/api";
 import { AgentBot } from "./components/AgentBot";
 import { LibraryPage } from "./pages/LibraryPage";
 import { MavoMark } from "./components/MavoMark";
 import { Thinking } from "./pages/ChatPage";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/bricolage-grotesque";
 import "./styles.css";
-import "./glass.css";
 import "./assistant.css";
 import "./finish.css";
-import "./swiss.css";
 import "./map-style.css";
-import "./rooms-style.css";
-import "./chat-style.css";
 import "./overlay-style.css";
 import "./mcp-connectors.css";  // Notion, Slack (MCP) on Connect
 import "./action-rules.css";  // Actions: the default and each Crew for one action
+// Selects and the model list, the Agents map, the chat history popup (glass.css carried
+// these in; the app no longer loads glass.css itself).
+import "./dropdowns.css";
+import "./map-workspace.css";
+import "./chat-simplicity.css";
+import "./setup-card.css";  // the agent setup card, after the older styles
+import "./theme.css";
+import "./shell.css";
+import "./constellation.css";
+import "./bento.css";
 
 const query = new URLSearchParams(window.location.search);
 applyTheme((query.get("theme") as ThemeChoice) ?? "dark");
 applyAccent();
-applyStyle((query.get("style") as StyleChoice) ?? "swiss");
+applyStyle();
 const view = query.get("view") ?? "all";
 
 const SAMPLE = `Checked **placements.haveloc.com**. The portal currently displays **108 Jobs Listed**.
@@ -158,6 +174,23 @@ function TelegramRowView() {
   </div></div>;
 }
 
+/** A recorded one-time task (its card in the chat, and its alert), from /snap/*.json: what the
+ *  person sees while it works. The page is given the files by whoever opens it. */
+function TrailView() {
+  const [runs, setRuns] = React.useState<TaskRun[]>([]);
+  const [alert, setAlert] = React.useState<Reminder | null>(null);
+  React.useEffect(() => {
+    void fetch("/snap/tasks.json").then(r => r.json()).then(setRuns).catch(() => undefined);
+    void fetch("/snap/reminder.json").then(r => r.ok ? r.json() : null).then(setAlert).catch(() => undefined);
+  }, []);
+  return <div style={{ display: "flex", gap: 32, alignItems: "flex-start" }}>
+    <div className="chat-column" style={{ width: 720 }}>{runs.map(run => <TaskRunCard key={run.id} run={run} />)}</div>
+    {alert && <div style={{ width: 400, height: 520 }} className="toast-stage"><section className="toast-shell">
+      <DesktopUpdateCard reminder={alert} busy={false} onDismiss={() => undefined} onOpen={() => undefined} onClose={() => undefined} />
+    </section></div>}
+  </div>;
+}
+
 function OrbsView() {
   const seeds = ["mavo", "credits", "meet", "news", "pc", "quote"];
   const states = ["ready", "working", "needs", "stopped"] as const;
@@ -201,6 +234,29 @@ function Setup() {
   (api as unknown as Record<string, unknown>).actionPolicies = async () => ({ paused: false, actions: [] });
   (api as unknown as Record<string, unknown>).telegram = async () => null;
   return <div className="setup-preview" style={{ width: 680 }}><CrewSetupCard crew={draft} onRefine={() => undefined} /></div>;
+}
+
+/* A computer agent that frees space: the setup card as the person meets it. ?fix shows a critic
+   that disagreed. */
+function Sweep() {
+  useAppStore.setState({ routes: [{ id: "r1", name: "Agent", provider: "ollama", model: "m" }] as never });
+  const fix = !!query.get("fix");
+  const job = "Every 5 hours, delete your temp files older than a day and empty the Recycle Bin, then tell you how much space was freed.";
+  const draft = {
+    id: "sweep", name: "Temp Sweep", template_id: "computer", status: "draft", route_id: null, is_running: false, permissions: ["model:invoke"],
+    responsibilities: job, trigger_type: "interval", review_interval_minutes: 300,
+    configuration_plan: { phase: "needs_access", questions: [], draft: {
+      name: "Temp Sweep", template_id: "computer", responsibilities: job, trigger_type: "interval", review_interval_minutes: 300,
+      requested_google_capabilities: ["gmail:read"], requested_google_resources: [], requested_actions: [],
+      requested_notifications: true, requested_device_metrics: true, requested_weather: false, daily_call_limit: 10, max_model_calls: 5,
+      device_monitor: { kind: "storage", drive: "C:", notifications: "each_check", min_free_gb: 5, clean_temp_days: 1, empty_recycle_bin: true },
+      critique: fix ? { verdict: "fix", covered: [], issues: ["It reads your mail, which it never needs"], revised: true }
+        : { verdict: "pass", covered: ["Frees space every 5 hours", "Says how much it freed"], issues: [], revised: true },
+    } },
+  } as unknown as CrewInstance;
+  (api as unknown as Record<string, unknown>).actionPolicies = async () => ({ paused: false, actions: [] });
+  (api as unknown as Record<string, unknown>).telegram = async () => null;
+  return <div className="setup-preview" style={{ width: 460 }}><CrewSetupCard crew={draft} onRefine={() => undefined} /></div>;
 }
 
 /* A Crew that builds things: its tools are one switch. Needs the API mocked. */
@@ -456,16 +512,7 @@ function HomeView() {
       chatOpen: params.get("chat") !== "0", page: "home" });
   }, []);
   if (params.get("bare") === "1") return <div className="map-preview" style={{ width: 1200, height: 760, position: "relative" }}><AgentGraph crews={crews} drafts={[]} me="Asha" memory={[{ id: "1", text: "My mom is Sita", source: "Lunch Reminder", at: "" }]} selection={null} onSelect={() => undefined} onNew={() => undefined} /></div>;
-  const step = (title: string, status: string, team?: string[]) => ({ id: title, title, kind: "helper", status, team });
-  const tasks = [{
-    id: "t1", title: "Build: Combined RSS Reader", status: "running", result: null, error: null, used_calls: 5, budget_calls: 17, conversation_id: null,
-    created_at: at(-6), finished_at: null, steps: [
-      step("Lead picked the team", "done", ["React developer", "Documentation writer", "Accessibility & UX reviewer", "Integration finisher", "Tester"]),
-      step("React developer writes it", "done"), step("Documentation writer works on it", "done"), step("Tester tries it in a browser", "done"),
-      step("Accessibility & UX reviewer checks it", "done"), step("Integration finisher fixes what was found", "running"),
-    ],
-  }] as never;
-  return <div className="map-preview" style={{ width: 1600, height: 940, position: "relative", overflow: "hidden" }}><Home previewTasks={params.get("tasks") === "0" ? undefined : tasks} /></div>;
+  return <div className="map-preview" style={{ width: 1600, height: 940, position: "relative", overflow: "hidden" }}><Home /></div>;
 }
 
 /** The agent window as it opens on a click: a meeting crew working now, and a browser crew. */
@@ -544,10 +591,29 @@ function RoomsView() {
       last_runtime_error: "Allow gmail:read · Allow gmail:body", configuration_plan: { missing: ["Allow gmail:read", "Allow gmail:body", "Allow desktop updates"] } },
     { ...base, id: "pc", name: "PC Health", trigger_type: "interval", review_interval_minutes: 60, responsibilities: "Check disk space.", is_running: false, checkpoint: "Disk C: 41 GB free of 476 GB" },
   ] as unknown as CrewInstance[];
-  return <div className="home" style={{ width: 1280, height: 780, border: "1px solid var(--border)" }}><Rooms crews={crews} drafts={[]} onOverview={() => undefined} /></div>;
+  return <PreviewWithCrews crews={crews} />;
 }
 
 /** The chat with its crews roaming behind it, Mavo thinking, and a long message being typed. */
+function RealChat() {
+  // A real chat, as the app got it (snapshots of the API, saved by a live test).
+  const [turn, setTurn] = React.useState<{ reply: string } | null>(null);
+  const [run, setRun] = React.useState<TaskRun | null>(null);
+  React.useEffect(() => {
+    void fetch("/snap/turn.json").then(r => r.json()).then(setTurn).catch(() => undefined);
+    void fetch(`/snap/${query.get("run") ?? "task_done"}.json`).then(r => r.json()).then(setRun).catch(() => undefined);
+  }, []);
+  return <div className="chat-workspace" style={{ width: 860, minHeight: 760, border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden" }}>
+    <section className="chat-stage relative flex min-w-0 flex-1 flex-col">
+      <div className="chat-message-scroll min-h-0 flex-1 px-8 py-8"><div className="mx-auto max-w-3xl chat-reading-column space-y-6">
+        <div className="flex flex-col items-end gap-1"><div className="message-content message-user max-w-[80%] whitespace-pre-wrap text-[14px] leading-6">{query.get("say") ?? ""}</div></div>
+        {turn && <div className="message-content message-assistant whitespace-pre-wrap text-[14px] leading-6 text-zinc-200">{turn.reply}</div>}
+        {run && <TaskRunCard run={run} />}
+      </div></div>
+    </section>
+  </div>;
+}
+
 function ChatLife() {
   const crews = ["mail", "meet", "news", "credits"].map((id, i) => ({ id, name: id, status: "active", is_running: i !== 3, runtime_state: i === 0 ? "running" : i === 1 ? "needs_input" : "waiting" } as CrewInstance));
   const empty = query.get("empty") === "1";
@@ -584,6 +650,7 @@ function Preview() {
       {show("build") && <BuildCards />}
       {show("missed") && <Missed />}
       {show("quick") && <QuickCrew />}
+      {view === "trail" && <TrailView />}
       {view === "widget" && <Widget />}
       {view === "happened" && <Happened />}
       {view === "inbox" && <InboxView />}
@@ -591,17 +658,120 @@ function Preview() {
       {show("mentions") && <Mentions />}
       {show("home") && <HomeView />}
       {view === "chat" && <ChatLife />}
+      {view === "realchat" && <RealChat />}
       {view === "agent" && <AgentWindow />}
       {view === "rooms" && <RoomsView />}
       {view === "added" && <AddedView />}
       {view === "mailreport" && <MailReport />}
+      {view === "graph" && <div className="bento-tile" style={{ width: 960, height: 300, overflow: "hidden", position: "relative" }}><Constellation compact crews={[
+        { id: "a", name: "Placement Radar 2", permissions: ["action:browser.open"], responsibilities: "", status: "active", is_running: true, runtime_state: "idle", trigger_type: "interval" },
+        { id: "b", name: "Temp Space Keeper", permissions: ["device:metrics"], responsibilities: "", status: "paused", is_running: false, runtime_state: "idle", trigger_type: "interval" },
+      ] as unknown as CrewInstance[]} onOpen={() => undefined} /></div>}
+      {view === "more" && <div className="surface" style={{ width: 560, padding: 20 }}><Report compact text={"Coverage\n\n" + Array.from({ length: 9 }, (_, i) => `- Page ${i + 1}: 20 rows captured`).join("\n")} /></div>}
       {view === "telegram" && <TelegramView />}
       {view === "orbs" && <OrbsView />}
       {view === "library" && <LibraryPage />}
       {view === "tgrow" && <TelegramRowView />}
+      {view === "crown" && <CrownView />}
+      {view === "orbtop" && <OrbTopView />}
+      {view === "drive" && <DriveView />}
+      {view === "teach" && <TeachView />}
+      {view === "models" && <ModelsView />}
+      {view === "sweep" && <Sweep />}
+      {view === "live" && <div style={{ width: 460, display: "grid", gap: 16 }}>
+        <LiveActions onStop={async () => undefined} cycle={{ run_id: "r", status: "running", started_at: new Date(Date.now() - 47000).toISOString(), done: 1, total: 2,
+          steps: [{ id: "s1", title: "Reading your mail", status: "done" }, { id: "s2", title: "Adding to-dos", status: "running" }],
+          thoughts: [
+            { label: "", tool: "action", aid: "a0", op: "think", text: "Thinking it through", outcome: "done", thought: "Look for interview emails from the last 2 days, then add a to-do for each." , who: "Inbox Reader" },
+            { label: "", tool: "action", aid: "a1", op: "gmail.search", text: "Looking for interview emails", outcome: "done", result: "3 emails", who: "Inbox Reader" },
+            { label: "", tool: "action", aid: "a2", op: "gmail.read", text: "Reading the CRED email", outcome: "done", result: "Read it", why: "It asks for a time slot", who: "Inbox Reader" },
+            { label: "", tool: "action", aid: "a3", op: "tasks.create", text: "Adding 'Pick a CRED interview slot' to your to-dos", outcome: "done", result: "Added", who: "Planner" },
+            { label: "", tool: "action", aid: "a4", op: "calendar.create", text: "Booking Friday 4 PM for the interview", outcome: "failed", result: "You're busy then: Team sync 3:30-5 PM", who: "Planner" },
+            { label: "", tool: "action", aid: "a5", op: "calendar.create", text: "Booking Friday 6 PM instead", outcome: "running", who: "Planner" },
+          ] } as never} />
+      </div>}
+      {view === "log" && <div style={{ width: 460, display: "grid", gap: 16 }}>
+        <RoomUpdate run={{ id: "a", at: new Date().toISOString(), report: 'windows.clean_temp {"older_than_days": 1, "empty_recycle_bin": false}\n→ deleted 27 files · freed 0.00 GB · skipped 1504 in use\ndevice.storage {"drive": "C:"}\n→ 18.89 GB free of 230.9 GB · 92% used\n→ alert: storage', error: null, cards: [], calls: 0, state: "done" } as never} />
+        <RoomUpdate run={{ id: "b", at: new Date().toISOString(), report: 'gmail.search {"query": "newer_than:2d job"}\n→ 14 emails\ngmail.send {"to": "hr@cred.club", "subject": "Re: Assessment form"}\n→ waiting for your OK\nfinish\nTwo emails need you: the CRED form and YugaYatra asking for your resume.', error: null, cards: [], calls: 4, state: "done" } as never} />
+      </div>}
+      {view === "critique" && <div className="surface setup" style={{ width: 440 }}><CritiqueNote crewId="c1" onGoAhead={() => undefined} critique={{ verdict: "fix", covered: [], issues: ["It never says how much space it freed", "It runs every hour, not every 5 hours"], revised: true }} /></div>}
       {view === "celebrate" && <div className="surface setup" style={{ width: 680 }}><Celebration seed="inbox" name="Priority Inbox Watch" passed /></div>}
     </div>
   </div>;
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><Preview /></React.StrictMode>);
+
+/** The window with these agents in it (the preview has no backend). */
+function PreviewWithCrews({ crews }: { crews: CrewInstance[] }) {
+  React.useState(() => { useAppStore.setState({ crew: crews, setupDrafts: [], page: "home" }); return 0; });
+  return <div style={{ width: 1280, height: 780, border: "1px solid var(--border)" }}><Home /></div>;
+}
+
+/** The crown, as an alert arrives at the top middle of the screen: routine, then one that needs you. */
+function CrownView() {
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const base = { crew_id: "c", scheduled_for: at, local_date: at.slice(0, 10), kind: "crew_update" };
+  const noop = () => undefined;
+  return <div style={{ display: "grid", gap: 16 }}>
+    {[{ ...base, id: "a", crew_name: "Priority Mail Alert", message: String.raw`\textbf{Priya} needs the signed internship offer letter back by Friday 5 pm.` },
+      { ...base, id: "b", crew_name: "WhatsApp Quick Reply", kind: "approval", choices: ["Send", "Don't"], message: "Asha is waiting at the gate: send \"Coming down now!\"?" }]
+      .map((r, i) => <div key={r.id} style={{ position: "relative", width: 560, height: 92 }}>
+        <CrownAlert reminder={r} foldMs={i === 0 ? 8000 : null} foldKey={0} onOpen={noop} onDismiss={noop} onHold={noop} onRelease={noop} />
+      </div>)}
+  </div>;
+}
+
+/** Let me drive's card, at its one size (380×236): waiting for a page, then on one. */
+function DriveView() {
+  const noop = () => undefined;
+  const page = { url: "https://airouter.in/dashboard", title: "AirRouter · Credits" };
+  const cards = [
+    <DriveBot driving={{ crew_id: "a", name: "AirRouter Credit Watch", page }} onDone={noop} />,
+    <DriveBot driving={{ crew_id: "b", name: "AirRouter Credit Watch", page, recording: true, steps: 3, reads: 1, recent: ["Click “Dashboard”", "Read this page: Usage", "Click “Credits”"] }} onDone={noop} />,
+    <DriveBot driving={{ crew_id: "c", name: "AirRouter Credit Watch", page }} onDone={noop} initial={{ steps: ["Open airouter.in", "Click “Dashboard”", "Click “Credits”", "Read this page: AirRouter · Credits"], needs: ["browser.click"] }} />,
+  ];
+  return <div style={{ display: "flex", gap: 16 }}>
+    {cards.map((card, i) => <div key={i} style={{ width: 380, height: 320 }}><div className="drive-stage" style={{ height: "100%" }}>{card}</div></div>)}
+  </div>;
+}
+
+/** Setup for a browsing agent: exploring for up to 3 minutes, then, if it could not find its way,
+ *  the offer to show it once. */
+function TeachView() {
+  const started = new Date(Date.now() - 128_000).toISOString();
+  return <div className="surface setup" style={{ width: 640, display: "grid", gap: 18 }}>
+    <TestProgress run={{ status: "running", message: "", started_at: started, limit_seconds: 180, explore: true, live: { steps: [{ title: "Open airouter.in", status: "done" }, { title: "Find the credit balance", status: "running" }], now: "Looking through the dashboard", second: false, at: started } }} />
+    <TeachIt crewId="c" job="Check airouter.in credits" message="It explored the site for 3 minutes without finding its page." onTestAgain={() => undefined} />
+  </div>;
+}
+
+/** The icon at the top middle, pointed at: its menu dropping down from it. */
+function OrbTopView() {
+  React.useEffect(() => { document.documentElement.dataset.dock = "top-center"; document.documentElement.classList.add("overlay-root"); }, []);
+  const noop = () => undefined;
+  return <div style={{ width: 248, height: 336, position: "relative" }}>
+    <div className="orb-menu-stage">
+      <OrbMenu headline="3 running" tone="good" running={3} missed={2} pending={1} needs={[{ id: "w", name: "WhatsApp Quick Reply", reason: "A reply waits for your OK" }]}
+        muted={false} confirmQuit={false} onOpen={noop} onNew={noop} onAgents={noop} onMissed={noop} onAttention={noop} onNeed={noop} onMute={noop} onUnmute={noop} onAskQuit={noop} onQuit={noop} />
+      <div className="orb-foot"><span /><div className="orb-slot"><button className="status-orb" data-state="good"><MavoMark className="orb-mark" /><span className="orb-dot" /></button></div></div>
+    </div>
+  </div>;
+}
+
+/** The Models map: Mavo Core as the hub, the thread to the agents (?own=1: their own model). */
+function ModelsView() {
+  const own = query.get("own") === "1";
+  React.useState(() => {
+    const route = (id: string, name: string, model: string) => ({ id, name, model, provider: "airouter", has_credential: true }) as unknown as ModelRoute;
+    useAppStore.setState({ routes: [route("core", "AIRouter", "claude-sonnet-4.5"), route("cheap", "AIRouter", "deepseek-v4-flash")] });
+    const a = api as unknown as Record<string, unknown>;
+    a.routes = async () => useAppStore.getState().routes;
+    a.planningRoute = async () => ({ route_id: "core" });
+    a.agentsModel = async () => ({ route_id: own ? "cheap" : null });
+    return 0;
+  });
+  if (query.get("ob") === "1") return <div className="onboarding" style={{ width: 1280, display: "grid", gridTemplateColumns: "260px 1fr" }}><section className="ob-stage"><div className="ob-column">
+    <p className="ob-eyebrow">Step 1 of 4</p><h1>Choose your models</h1><p className="ob-line">Mavo Core plans; your agents do the daily jobs.</p><div className="ob-body"><ModelRoles /></div></div></section></div>;
+  return <div style={{ width: 900 }}><ModelRoles /></div>;
+}

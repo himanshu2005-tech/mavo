@@ -9,6 +9,13 @@ import {TaskRunCard} from './TaskRunCard';
 import {Report} from './Report';
 import type {TaskRun} from '../types';
 import '../agent-instructions.css';
+import { plainAccess } from '../lib/plainAccess';
+import { actionName } from '../lib/plainWords';
+
+/** What happened, in words: never the event's internal kind ("approval_request"). */
+const KIND_WORDS: Record<string, string> = { completion: 'Done', blocked: 'Needs you', failure: "Didn't work", approval_request: 'Waiting for your OK',
+  capability_request: 'Asks for access', question: 'Asks you', handoff: 'Passed on', progress: 'Working', update: 'Update' };
+const SCOPE_WORDS: Record<string, string> = { domains: 'Sites', recipients: 'To', folders: 'Folders', apps: 'Apps', repositories: 'Repositories' };
 
 export function useConversationActivity(conversationId?:string, enabled = true) {
   const [rows,setRows]=useState<Activity[]>([]),[error,setError]=useState<string|null>(null);
@@ -88,14 +95,14 @@ export function ActivityCard({item,onChange}:{item:Activity;onChange:()=>void|Pr
     finally{setBusy(false);}
   }
   return <article className="conversation-activity" data-kind={item.kind}>
-    <header>{cap?<Shield size={14}/>:<MessageCircle size={14}/>}<strong>{member?`${crew!.name}/${member.name}`:crew?.name??item.payload.name??'Mavo Core'}</strong><span>{item.kind.replaceAll('_',' ')}</span>{busy&&<LoaderCircle size={14} className="animate-spin"/>}</header>
+    <header>{cap?<Shield size={14}/>:<MessageCircle size={14}/>}<strong>{member?`${crew!.name}/${member.name}`:crew?.name??item.payload.name??'Mavo Core'}</strong><span>{KIND_WORDS[item.kind] ?? ''}</span>{busy&&<LoaderCircle size={14} className="animate-spin"/>}</header>
     {/* A result is a report (often written in LaTeX): drawn, never shown as raw source. */}
     <Report compact truncate={false} text={String(item.payload.summary??'')}/>
     {item.task_id&&['blocked','failure','completion'].includes(item.kind)&&<ActivityTask id={item.task_id}/>}
     {item.kind==='approval_request'&&item.status==='pending'&&<button className="btn-secondary mt-3" onClick={()=>item.payload.action_request_id?useAppStore.getState().setPage('actions'):useAppStore.getState().openAgent(item.crew_id)}>Review {item.payload.action_request_id?'action':'handoff'}</button>}
     {cap&&<div className="capability-request">
-      <p><strong>{cap.capability}</strong>{cap.operation?` · ${cap.operation}`:''}</p>
-      {Object.entries(cap.scope).map(([key,values])=><p key={key}>{key}: {values.join(', ')||'Not specified'}</p>)}
+      <p><strong>{cap.operation ? actionName(cap.operation) : plainAccess(cap.capability)}</strong></p>
+      {Object.entries(cap.scope).filter(([,values])=>values.length).map(([key,values])=><p key={key}>{SCOPE_WORDS[key] ?? key}: {values.join(', ')}</p>)}
       <small>{cap.risk==='read'?'Read-only':'Can change data'} · Until revoked for this Crew. This does not approve a specific dangerous action.</small>
       {item.status==='pending'&&cap.operation&&rule&&<div className="mt-3"><ActionAccessEditor operation={cap.operation} value={rule} onChange={setRule}/><button className="btn-secondary mt-3" disabled={busy||!rule.enabled} onClick={()=>void decide('grant')}>Save access & recheck</button></div>}
       {item.status==='pending'&&<div className="flex items-center justify-between gap-3 mt-3">

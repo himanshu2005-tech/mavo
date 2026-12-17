@@ -86,3 +86,26 @@ def test_start_over_deletes_every_memory_model_mavo_downloaded():
 
     runtime.router.ollama.transport = httpx.MockTransport(closed)
     assert asyncio.run(delete_models(runtime)) is False  # reported as left to do
+
+
+def test_start_over_also_signs_out_of_notion_slack_and_whatsapp(action_env):
+    """Their sign-ins live outside the database: left behind, Connect in setup reused them
+    without opening any page, and WhatsApp looked unlinked while its link still ran."""
+    client, auth, engine, _ = action_env
+    hub = client.app.state.crew_runtime.connectors
+    credentials = engine.auth.credentials
+    for key in ("notion", "slack"):
+        credentials.set(f"mcp-{key}-tokens", '{"access_token": "t", "token_type": "Bearer"}')
+        hub.mcp._save_account(key, {"connected": True, "workspace": key, "tools": []})
+    wa = hub.whatsapp
+    wa.folder.mkdir(parents=True, exist_ok=True)
+    (wa.folder / "creds.json").write_text("{}")
+    wa._save(me="15550001111@s.whatsapp.net", name="Me", connected=True)
+    assert wa.linked() and hub.status("notion")["connected"]
+
+    done = client.post("/api/v1/start-over", headers=auth, json={"confirm": "start over"})
+    assert done.status_code == 200, done.text
+    for key in ("notion", "slack"):
+        assert not credentials.get(f"mcp-{key}-tokens")
+        assert not hub.status(key)["connected"]
+    assert not wa.linked() and not (wa.folder / "creds.json").exists()

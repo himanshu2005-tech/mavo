@@ -333,3 +333,64 @@ def test_a_held_command_gets_one_alert_that_runs_it_and_then_goes(client, auth, 
             .one()
         )
         assert alert.status == "dismissed"
+
+
+def test_a_one_time_tasks_command_is_reviewed_for_what_was_asked_and_runs_when_allowed(
+    client, auth, tmp_path
+):
+    """"Plot my marks": a one-time task's holder had no model, so its commands were never
+    reviewed ("No model connection to check this command"), and the reviewer would have been
+    told only "Holds a one-time task's access". Now the person's model reviews it against what
+    they asked; one it allows runs by itself, and one it does not waits for the person."""
+    from mavo.database import ModelRoute, TaskRun, WorkspaceSetting
+    from mavo.task_plan import TaskPlan
+
+    runtime = client.app.state.crew_runtime
+    engine = runtime.actions
+    seen = []
+
+    async def chat(provider, model, messages, system, credential_id=None):
+        seen.append(messages[0]["content"])
+        return '{"verdict": "allow", "reason": "Installs into the folder and runs its script."}'
+
+    engine.chat = chat
+    plan = TaskPlan.model_validate(
+        {
+            "title": "Plot my marks",
+            "deliver": "A graph",
+            "steps": [
+                {"id": "work", "kind": "agent", "title": "Plot", "instructions": "Plot them",
+                 "actions": ["terminal.run"]}
+            ],
+        }
+    )
+    with engine.factory() as session:
+        session.add(ModelRoute(id="r1", name="R", provider="ollama", model="m"))
+        session.merge(WorkspaceSetting(key="workplace", value={"folder": str(tmp_path)}))
+        run = TaskRun(title="Plot my marks", request="plot my marks on a graph", plan={})
+        session.add(run)
+        session.commit()
+        run_id = run.id
+    crew_id, generation = runtime.task_runner.one_time_access(run_id, plan)
+    command = "Get-ChildItem" if os.name == "nt" else "ls"
+    queued = engine.propose(
+        ActionDraft(
+            operation="terminal.run", arguments={"shell": command, "folder": str(tmp_path)}
+        ),
+        crew_id,
+        generation,
+    )
+    done = client.portal.call(engine.maybe_execute, queued["id"])
+    assert done["status"] == "completed", done
+    assert "The person asked: plot my marks on a graph" in seen[0]
+    # A hard stop never reaches the reviewer: it waits for the person, with the reason.
+    risky = engine.propose(
+        ActionDraft(
+            operation="terminal.run", arguments={"shell": "shutdown /s", "folder": str(tmp_path)}
+        ),
+        crew_id,
+        generation,
+    )
+    held = client.portal.call(engine.maybe_execute, risky["id"])
+    assert held["status"] == "pending"
+    assert "shuts down or restarts the computer" in held["target_summary"]

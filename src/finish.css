@@ -347,29 +347,29 @@
    A dark pill with a small robot face whose eyes scan while it waits and look ahead once a page
    is open, the page's title, and one red Read button. */
 .drive-bot { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; padding: 8px 8px 8px 10px; border-radius: 999px;
-  background: #101010; color: #f2f2f2; box-shadow: 0 0 0 1px rgb(255 255 255 / .1), 0 14px 34px rgb(0 0 0 / .45); animation: drive-in .45s cubic-bezier(.16, 1, .3, 1) both; }
-.drive-face { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: #1c1c1c; }
+  background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--border), var(--shadow-pop); animation: drive-in .45s cubic-bezier(.16, 1, .3, 1) both; }
+.drive-face { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: var(--fill); }
 .drive-face svg { width: 30px; height: 30px; }
-.drive-head { fill: #f2f2f2; }
-.drive-eyes rect { fill: #101010; transform-box: fill-box; transform-origin: center; animation: drive-blink 4s infinite; }
+.drive-head { fill: var(--text); }
+.drive-eyes rect { fill: var(--surface); transform-box: fill-box; transform-origin: center; animation: drive-blink 4s infinite; }
 .drive-eyes { animation: drive-scan 2.6s ease-in-out infinite; }
 .drive-face[data-looking] .drive-eyes { animation: none; }
-.drive-antenna { stroke: #f2f2f2; stroke-width: 2; stroke-linecap: round; }
-.drive-tip { fill: var(--swiss-red, #f0362b); animation: drive-pulse 1.6s ease-in-out infinite; }
+.drive-antenna { stroke: var(--text); stroke-width: 2; stroke-linecap: round; }
+.drive-tip { fill: var(--muted); animation: drive-pulse 1.6s ease-in-out infinite; }
 .drive-bot[data-phase=reading] .drive-eyes rect { animation: drive-think .8s ease-in-out infinite alternate; }
-.drive-bot[data-phase=sent] .drive-tip { fill: #2fb36d; animation: none; }
+.drive-bot[data-phase=sent] .drive-tip { fill: var(--good); animation: none; }
 .drive-text { min-width: 0; flex: 1; display: flex; flex-direction: column; line-height: 1.25; }
-.drive-text b { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: rgb(242 242 242 / .55); }
+.drive-text b { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
 .drive-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; }
-.drive-bot[data-phase=error] .drive-text span { color: #ff8a80; white-space: normal; font-size: 12px; }
+.drive-bot[data-phase=error] .drive-text span { color: var(--bad); white-space: normal; font-size: 12px; }
 .drive-read { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 650;
-  background: var(--swiss-red, #f0362b); color: #fff; transition: transform .15s, filter .15s, opacity .15s; }
+  background: var(--text); color: var(--surface); transition: transform .15s, filter .15s, opacity .15s; }
 .drive-read:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
 .drive-read:active:not(:disabled) { transform: scale(.97); }
 .drive-read:disabled { opacity: .35; cursor: default; }
-.drive-x { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; color: rgb(242 242 242 / .55); }
-.drive-x:hover:not(:disabled) { background: rgb(255 255 255 / .08); color: #f2f2f2; }
-.drive-wait { color: rgb(242 242 242 / .7); margin-right: 6px; }
+.drive-x { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; color: var(--faint); }
+.drive-x:hover:not(:disabled) { background: var(--fill-hover); color: var(--text); }
+.drive-wait { color: var(--muted); margin-right: 6px; }
 @keyframes drive-in { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes drive-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
 @keyframes drive-scan { 0%, 100% { transform: translateX(-2px); } 50% { transform: translateX(2px); } }
@@ -379,21 +379,21 @@
 
 
 /* Let me do it first: Record on the bot, and the steps shown back after Read */
-.drive-rec { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: rgb(242 242 242 / .75); border: 1px solid rgb(255 255 255 / .14); flex: none; }
+.drive-rec { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); flex: none; }
 .drive-rec i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
-.drive-rec[aria-pressed=true] { color: #fff; border-color: var(--swiss-red, #f0362b); }
-.drive-rec[aria-pressed=true] i { background: var(--swiss-red, #f0362b); border-color: var(--swiss-red, #f0362b); animation: drive-pulse 1.2s ease-in-out infinite; }
-.drive-rec:hover { background: rgb(255 255 255 / .06); }
+.drive-rec[aria-pressed=true] { color: var(--surface); border-color: var(--text); }
+.drive-rec[aria-pressed=true] i { background: var(--text); border-color: var(--text); animation: drive-pulse 1.2s ease-in-out infinite; }
+.drive-rec:hover { background: var(--fill-hover); }
 .drive-review { flex-direction: column; align-items: stretch; gap: 8px; border-radius: 14px; padding: 12px 14px; overflow: hidden; }
-.drive-review-head { margin: 0; font-size: 12.5px; color: rgb(242 242 242 / .8); }
-.drive-review-head b { color: #f2f2f2; }
-.drive-steps { margin: 0; padding-left: 20px; flex: 1; min-height: 0; overflow-y: auto; font-size: 12.5px; line-height: 1.5; color: #f2f2f2; }
-.drive-steps li::marker { color: var(--swiss-red, #f0362b); font-weight: 700; }
-.drive-grant { margin: 0; font-size: 11.5px; color: rgb(242 242 242 / .6); }
-.drive-error { margin: 0; font-size: 12px; color: #ff8a80; }
+.drive-review-head { margin: 0; font-size: 12.5px; color: var(--muted); }
+.drive-review-head b { color: var(--text); }
+.drive-steps { margin: 0; padding-left: 20px; flex: 1; min-height: 0; overflow-y: auto; font-size: 12.5px; line-height: 1.5; color: var(--text); }
+.drive-steps li::marker { color: var(--text); font-weight: 700; }
+.drive-grant { margin: 0; font-size: 11.5px; color: var(--faint); }
+.drive-error { margin: 0; font-size: 12px; color: var(--bad); }
 .drive-review-actions { display: flex; gap: 8px; align-items: center; }
-.drive-skip { height: 34px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: rgb(242 242 242 / .75); }
-.drive-skip:hover:not(:disabled) { background: rgb(255 255 255 / .08); color: #f2f2f2; }
+.drive-skip { height: 34px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.drive-skip:hover:not(:disabled) { background: var(--fill-hover); color: var(--text); }
 .shown-steps { display: flex; align-items: center; gap: 10px; margin: 0; padding: 6px 20px; font-size: 12px; color: var(--muted, #8a8a8a); border-bottom: 1px solid rgb(127 127 127 / .14); }
 .shown-steps b { flex: none; font-weight: 600; color: inherit; text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; }
 .shown-steps span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -410,32 +410,108 @@
 .setup-file-read { margin: 2px 0 6px; font-size: 12px; opacity: .65; }
 .setup-file-list li[data-unread] .setup-file-read { color: #d9822b; opacity: 1; }
 
-/* Let me drive, as a card of one size (380×236 window): what to do, in two numbered steps,
-   then one button. It was a pill that stretched into an oval in a taller window. */
+/* Let me drive, as a card of one size (380×320 window, never resized while it is open): a track
+   of three (Record, Click to the page, Read & save), what to do now, the clicks as they are
+   recorded, and the buttons. In the theme's own surface and ink. */
 .drive-stage { box-sizing: border-box; height: 100vh; padding: 6px; display: flex; align-items: flex-end; justify-content: flex-end; }
 .drive-stage .drive-bot { box-sizing: border-box; height: 100%; }
-.drive-card, .drive-review { flex-direction: column; align-items: stretch; justify-content: space-between; gap: 10px; border-radius: 14px; padding: 12px 14px; overflow: hidden; }
+/* The app's dialog rule must not restyle it. */
+:root .drive-stage .drive-bot { background-color: var(--surface); }
+.drive-card, .drive-review { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; border-radius: 16px; padding: 12px 14px 14px; overflow: hidden; }
 .drive-head-row { display: flex; align-items: center; gap: 10px; margin: 0; }
 .drive-head-row .drive-face { width: 30px; height: 30px; }
 .drive-head-row .drive-face svg { width: 24px; height: 24px; }
-.drive-title { flex: 1; min-width: 0; margin: 0; font-size: 13px; line-height: 1.35; color: rgb(242 242 242 / .8); }
-.drive-title b { color: #f2f2f2; font-weight: 650; }
-.drive-guide { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.drive-guide li { display: flex; align-items: center; gap: 10px; }
-.drive-guide li > i { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-style: normal; font-size: 11px; font-weight: 700; color: rgb(242 242 242 / .7); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / .22); }
-.drive-guide li[data-on] > i { background: #f2f2f2; color: #101010; box-shadow: none; }
-.drive-guide li:first-child[data-on] > i { background: var(--swiss-red, #f0362b); color: #fff; }
-.drive-guide-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
-.drive-guide-text b { font-size: 13px; font-weight: 600; color: #f2f2f2; }
-.drive-guide-text em { font-style: normal; font-weight: 400; color: rgb(242 242 242 / .5); }
-.drive-guide-text small { font-size: 11.5px; color: rgb(242 242 242 / .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drive-guide li:first-child[data-on] small { color: #ff8a80; }
-.drive-guide-text small.drive-error { white-space: normal; color: #ff8a80; }
-.drive-switch { position: relative; flex: none; width: 36px; height: 20px; border-radius: 999px; background: rgb(255 255 255 / .18); transition: background .2s ease; }
-.drive-switch span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #f2f2f2; transition: transform .2s ease; }
-.drive-switch[aria-checked=true] { background: var(--swiss-red, #f0362b); }
-.drive-switch[aria-checked=true] span { transform: translateX(16px); }
-.drive-switch:focus-visible, .drive-card button:focus-visible { outline: 2px solid #f2f2f2; outline-offset: 2px; }
-.drive-card .drive-read { box-sizing: border-box; justify-content: center; width: 100%; height: 36px; flex: none; }
+.drive-title { flex: 1; min-width: 0; margin: 0; font-size: 13px; line-height: 1.35; color: var(--muted); }
+.drive-title b { color: var(--text); font-weight: 650; }
+
+/* The track: three stops joined by a line that fills as the person moves along. */
+.drive-track { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); margin: 2px 0 0; padding: 0; list-style: none; }
+.drive-track::before, .drive-track::after { content: ""; position: absolute; top: 10px; left: 16.6%; right: 16.6%; height: 1.5px; background: var(--border); }
+.drive-track::after { right: auto; width: 0; background: var(--text); transition: width .55s cubic-bezier(.32, .72, 0, 1); }
+.drive-track[data-stage="2"]::after { width: 33.4%; }
+.drive-track[data-stage="3"]::after { width: 66.8%; }
+.drive-track li { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 11px; font-weight: 550; color: var(--faint); text-align: center; transition: color .3s; }
+.drive-track li > i { display: grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; font-style: normal; font-size: 10.5px; font-weight: 700; color: var(--muted); background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--line-strong); transition: background .3s, color .3s, box-shadow .3s, transform .35s cubic-bezier(.32, .72, 0, 1); }
+.drive-track li[data-state] { color: var(--text); }
+.drive-track li[data-state] > i { color: var(--surface); background: var(--text); box-shadow: none; }
+.drive-track li[data-state=now] > i { transform: scale(1.12); animation: drive-now 2s ease-in-out infinite; }
+@keyframes drive-now { 0%, 100% { box-shadow: 0 0 0 0 var(--fill-hover); } 50% { box-shadow: 0 0 0 5px var(--fill-hover); } }
+
+.drive-hint { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); animation: drive-rise .35s cubic-bezier(.32, .72, 0, 1) both; }
+.drive-hint b { color: var(--text); font-weight: 600; }
+.drive-where { margin: auto 0 0; overflow: hidden; font-size: 11.5px; color: var(--faint); white-space: nowrap; text-overflow: ellipsis; }
+.drive-where.drive-error { white-space: normal; color: var(--bad); }
+
+/* While recording: a dot that breathes, the count, and each click sliding in as it is made. */
+.drive-feed { display: flex; flex-direction: column; gap: 6px; min-height: 0; animation: drive-rise .35s cubic-bezier(.32, .72, 0, 1) both; }
+.drive-feed-head { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; font-weight: 650; color: var(--text); }
+.drive-feed-head em { margin-left: auto; font-style: normal; font-weight: 500; color: var(--faint); font-variant-numeric: tabular-nums; }
+.drive-rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); animation: drive-pulse 1.2s ease-in-out infinite; }
+.drive-feed ol { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.drive-feed li { overflow: hidden; padding: 5px 9px; border-radius: 8px; font-size: 12px; color: var(--text); background: var(--fill); white-space: nowrap; text-overflow: ellipsis; animation: drive-click .4s cubic-bezier(.32, .72, 0, 1) both; }
+.drive-feed li:not(:last-child) { color: var(--muted); }
+.drive-feed li[data-read] { display: flex; align-items: center; gap: 6px; font-weight: 600; box-shadow: inset 2px 0 0 var(--text); }
+.drive-feed li[data-read] svg { flex: none; }
+/* A page just marked to read: the button gives a small nod, so the person sees it took. */
+.drive-card .drive-read[data-flash] { animation: drive-nod .45s cubic-bezier(.32, .72, 0, 1); }
+@keyframes drive-nod { 0% { transform: scale(1); } 35% { transform: scale(.96); } 100% { transform: scale(1); } }
+.drive-feed li.drive-feed-empty { color: var(--faint); background: none; padding-left: 0; white-space: normal; animation: none; }
+@keyframes drive-click { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes drive-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.drive-actions { display: flex; gap: 8px; align-items: center; }
+.drive-card .drive-read { box-sizing: border-box; justify-content: center; flex: 1; height: 36px; }
+.drive-card .drive-read:disabled { opacity: 1; background: var(--fill); color: var(--faint); }
+.drive-card .drive-skip { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.drive-card .drive-skip:disabled { opacity: .45; cursor: default; }
+.drive-card button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .drive-card[data-phase=sent] { justify-content: center; }
-.drive-card .drive-read:disabled { opacity: 1; background: rgb(255 255 255 / .1); color: rgb(242 242 242 / .45); }
+.drive-sent { display: flex; align-items: center; gap: 12px; animation: drive-rise .35s cubic-bezier(.32, .72, 0, 1) both; }
+
+/* The review: the steps arrive one after another. */
+.drive-review .drive-steps { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; gap: 4px; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; counter-reset: step; }
+.drive-review .drive-steps li { flex: none; display: flex; gap: 8px; overflow: hidden; padding: 5px 9px; border-radius: 8px; font-size: 12px; line-height: 1.35; color: var(--text); background: var(--fill); white-space: nowrap; text-overflow: ellipsis; counter-increment: step; animation: drive-click .4s cubic-bezier(.32, .72, 0, 1) both; }
+.drive-review .drive-steps li::before { content: counter(step); flex: none; width: 12px; font-weight: 700; color: var(--faint); font-variant-numeric: tabular-nums; }
+.drive-review .drive-title { flex: none; }
+.drive-review .drive-review-actions .drive-read { flex: 1; }
+@media (prefers-reduced-motion: reduce) { .drive-track *, .drive-track::after, .drive-feed, .drive-feed li, .drive-hint, .drive-sent, .drive-steps li { animation: none !important; transition: none !important; } }
+
+/* A browsing agent's test: exploring the site on its own, a line filling toward its 3 minutes. */
+.tp-explore { display: grid; gap: 6px; margin-top: 10px; }
+.tp-explore p { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 12.5px; color: var(--text); }
+.tp-explore p span { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tp-explore > i { position: relative; display: block; height: 4px; overflow: hidden; border-radius: 999px; background: var(--fill); }
+.tp-explore > i::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--text); transform-origin: left; transform: scaleX(var(--done, 0)); transition: transform 1s linear; }
+.tp-explore > i::before { content: ""; position: absolute; top: 0; bottom: 0; width: 40%; z-index: 1; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--surface) 55%, transparent), transparent); animation: tp-sweep 1.8s ease-in-out infinite; }
+.tp-explore > i[data-late]::after { background: var(--c-amber, #d9a441); }
+.tp-explore small { font-size: 11.5px; color: var(--faint); }
+@keyframes tp-sweep { from { left: -40%; } to { left: 100%; } }
+
+/* It could not find its way: show it once. A calm panel whose three steps arrive one by one;
+   while the person teaches, it waits; then the route they showed, and Test it again. */
+.teach { margin-top: 14px; padding: 16px; border-radius: 14px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--border); animation: teach-in .45s cubic-bezier(.32, .72, 0, 1) both; }
+.teach-head { display: flex; align-items: flex-start; gap: 12px; }
+.teach-mark { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 11px; color: var(--text); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.teach[data-phase=offer] .teach-mark svg { animation: teach-seek 2.8s ease-in-out infinite; }
+.teach[data-phase=taught] .teach-mark { color: var(--surface); background: var(--text); box-shadow: none; animation: teach-pop .45s cubic-bezier(.32, .72, 0, 1) both; }
+.teach-head h4 { margin: 1px 0 2px; font-size: 14px; font-weight: 650; color: var(--text); }
+.teach-head p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.teach-steps, .teach-route { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
+.teach-steps li { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.45; color: var(--text); animation: teach-row .4s cubic-bezier(.32, .72, 0, 1) both; }
+.teach-steps li > span { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-top: -2px; border-radius: 8px; color: var(--muted); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.teach[data-phase=teaching] .teach-steps li > span { animation: teach-breathe 2.2s ease-in-out infinite; }
+.teach[data-phase=teaching] .teach-steps li:nth-child(2) > span { animation-delay: .35s; }
+.teach[data-phase=teaching] .teach-steps li:nth-child(3) > span { animation-delay: .7s; }
+.teach-route { counter-reset: route; }
+.teach-route li { display: flex; gap: 8px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; color: var(--text); background: var(--surface); counter-increment: route; animation: teach-row .4s cubic-bezier(.32, .72, 0, 1) both; }
+.teach-route li::before { content: counter(route); width: 12px; font-weight: 700; color: var(--faint); font-variant-numeric: tabular-nums; }
+.teach-route li[data-read] { font-weight: 600; box-shadow: inset 2px 0 0 var(--text); }
+.teach-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+.teach-live { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.teach-error { margin: 10px 0 0; font-size: 12.5px; color: var(--bad); }
+@keyframes teach-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes teach-row { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes teach-seek { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-25deg); } 65% { transform: rotate(20deg); } }
+@keyframes teach-pop { 0% { transform: scale(.7); } 60% { transform: scale(1.08); } 100% { transform: none; } }
+@keyframes teach-breathe { 0%, 100% { box-shadow: inset 0 0 0 1px var(--border); } 50% { box-shadow: inset 0 0 0 1px var(--text); } }
+@media (prefers-reduced-motion: reduce) { .teach, .teach *, .tp-explore *, .tp-explore > i::before { animation: none !important; transition: none !important; } }

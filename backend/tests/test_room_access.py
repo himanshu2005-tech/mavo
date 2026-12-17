@@ -218,7 +218,7 @@ def test_a_deleted_agents_updates_and_waiting_changes_go_with_it(client, auth):
     with runtime.factory() as session:
         assert [e.message for e in create_due_reminders(session)] == []  # no crash, nothing of it
     listed = [r["message"] for r in client.get("/api/v1/reminders", headers=auth).json()]
-    assert listed == [r"\textbf{Kept:} here"]
+    assert listed == ["**Kept:** here"]
     assert plain_line(r"\textbf{Kept:} here") == "Kept: here"
     actions = client.get("/api/v1/actions", headers=auth).json()
     assert all(a["status"] != "pending" for a in actions if a["operation"] == "terminal.run")

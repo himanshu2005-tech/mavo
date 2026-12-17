@@ -23,7 +23,7 @@ export function LibraryPage() {
         </div>
       </div>
       {!shown.length && <EmptyNote word="Nope, nothing." info="The Library holds ready-made agents. Pick one, check it in chat, and turn it on; or ask Mavo for one that fits you exactly." />}
-      <ul className="library-list" aria-label="Ready-made agents">{shown.map(agent => <li key={agent.name}>
+      <ul className="library-list bento-grid" aria-label="Ready-made agents">{shown.map(agent => <li key={agent.name}>
         <span className="library-bot" style={paletteStyle(agent.category)} aria-hidden="true"><AgentBot seed={agent.name} state="ready" /></span>
         <div className="min-w-0 flex-1">
           <p>{agent.name}</p>

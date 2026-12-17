@@ -2,7 +2,8 @@
 through setup again from the first step.
 
 Every running agent and task is stopped first, then every connection is revoked, so nothing can
-act while the rest goes: Google (its token revoked at Google), GitHub, news feeds, Telegram, saved
+act while the rest goes: Google (its token revoked at Google), GitHub, news feeds, Notion and
+Slack, WhatsApp (unlinked on its side), Telegram, saved
 website logins and model keys. Then every agent, run, action permission, pending action, alert,
 chat, memory fact and saved file is deleted, and so are the models Mavo downloaded (the memory
 search embedding models) and the voice settings. Models the person pulled into Ollama themselves
@@ -54,6 +55,24 @@ async def start_over(runtime, *, google, connectors, telegram, site_logins, cred
                 await connectors.disconnect(provider)
             except Exception:  # noqa: BLE001
                 logger.warning("Could not disconnect %s", provider, exc_info=True)
+        # Notion, Slack (MCP) and WhatsApp keep their sign-ins outside the database (tokens in
+        # Windows' credential store, WhatsApp's keys in its folder), so they are let go of here;
+        # left behind, Connect quietly reused them and setup never asked to sign in again.
+        mcp = getattr(connectors, "mcp", None)
+        if mcp is not None:
+            from mavo.mcp_connectors import SERVERS
+
+            for key in SERVERS:
+                try:
+                    mcp.disconnect(key)
+                except Exception:  # noqa: BLE001
+                    logger.warning("Could not disconnect %s", key, exc_info=True)
+        whatsapp = getattr(connectors, "whatsapp", None)
+        if whatsapp is not None:
+            try:
+                await whatsapp.disconnect()  # unlinks this computer on WhatsApp's side too
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not disconnect WhatsApp", exc_info=True)
     if telegram is not None:
         telegram.disconnect()
     with runtime.factory() as session:

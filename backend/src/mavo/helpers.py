@@ -72,8 +72,8 @@ ROLES = {
     "planner": "Role: planner. Break the goal into the few concrete steps that matter. Be brief.",
     "writer": (
         "Role: writer. Produce the requested text, clear and short, from the material given. "
-        "Equations in LaTeX ($...$ inline, $$...$$ on their own line); figures to compare in a "
-        "table. They are drawn as maths and tables for the person."
+        "Markdown, never LaTeX commands; only a real equation goes between $...$ (drawn as "
+        "maths); figures to compare in a Markdown table."
     ),
     "summarizer": "Role: summarizer. Give the essentials only, with exact figures as given.",
 }

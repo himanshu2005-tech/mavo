@@ -9,17 +9,27 @@ import { MotionProvider } from "./components/MotionProvider";
 import { ThemeProvider } from "./components/ThemeProvider";
 import { startMotionPreferences } from "./lib/motionPreferences";
 import { startMaterialPreferences } from "./lib/materialPreferences";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/bricolage-grotesque";
 import "./styles.css";
-import "./glass.css";
-import "./assistant.css";  // the setup look, everywhere
-import "./finish.css";  // minimal, and motion that never slides across
-import "./swiss.css";  // the Swiss look, when it is the chosen style
-import "./map-style.css";  // the map, set on top of whichever look
-import "./rooms-style.css";  // the rooms view, to match the map
-import "./chat-style.css";  // the chat, as a written exchange
-import "./overlay-style.css";  // the desktop overlay, in the app's theme and style
-import "./mcp-connectors.css";  // Notion, Slack (MCP) on Connect
-import "./action-rules.css";  // Actions: the default and each Crew for one action
+import "./assistant.css";
+import "./finish.css";
+import "./map-style.css";
+import "./overlay-style.css";  // the desktop overlay, in the app's theme
+import "./mcp-connectors.css";  // Notion, Slack, WhatsApp on Connections
+import "./action-rules.css";  // Action rules: the default and each Crew for one action
+// Selects and the model list, the Agents map, the chat history popup (glass.css carried
+// these in; the app no longer loads glass.css itself).
+import "./dropdowns.css";
+import "./map-workspace.css";
+import "./chat-simplicity.css";
+import "./setup-card.css";  // the agent setup card, after the older styles
+import "./constellation.css";  // Mavo and its agents, as a graph
+import "./theme.css";  // the one look: last, so its tokens hold everywhere
+import "./shell.css";  // the window: sidebar, pages, agents, chat
+import "./bento.css";  // bento tiles, minimal: the shape every page shares, last of all
+import "./orb.css";  // the desktop icon: a quiet tile, one small light
 
 startTheme();
 startMotionPreferences();

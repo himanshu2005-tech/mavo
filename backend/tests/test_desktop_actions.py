@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -241,12 +242,17 @@ def test_crew_access_is_not_inherited_from_workspace(client, auth, tmp_path):
 
 
 def test_terminal_and_browser_reject_code_and_private_urls():
-    for args in (
-        {"command": "powershell", "folder": "D:\\test"},
-        {"command": "git.status", "folder": "D:\\test", "shell": True},
-    ):
-        with pytest.raises(ValidationError):
-            ActionDraft(operation="terminal.run", arguments=args)
+    with pytest.raises(ValidationError):
+        ActionDraft(
+            operation="terminal.run",
+            arguments={"command": "git.status", "folder": "D:\\test", "shell": True},
+        )
+    # A free command under "command" is a shell command: reviewed by the safety check as any
+    # shell command is, never run as a ready-made (unreviewed) check.
+    free = ActionDraft(
+        operation="terminal.run", arguments={"command": "powershell", "folder": "D:\\test"}
+    )
+    assert free.arguments.get("shell") == "powershell" and not free.arguments.get("command")
     for url in (
         "file:///C:/secret",
         "http://localhost",
@@ -540,3 +546,133 @@ def test_a_refused_redirect_names_the_site_it_was_sent_to(tmp_path):
     assert (
         "login.example-sso.com, id.example-sso.com" in message and "not allowed to open" in message
     )
+
+
+def test_a_browser_handed_to_the_person_is_brought_onto_the_screen(monkeypatch):
+    """Let me drive opens the agent's browser, which runs off-screen for scheduled work: it is
+    restored, put inside the screen and brought in front, or the person sees only a taskbar icon."""
+    import asyncio
+
+    import mavo.desktop_actions as desktop_actions
+
+    sent = []
+
+    class Session:
+        async def send(self, method, params=None):
+            sent.append((method, params))
+            return {"windowId": 7} if method == "Browser.getWindowForTarget" else {}
+
+        async def detach(self):
+            sent.append(("detach", None))
+
+    class Page:
+        def is_closed(self):
+            return False
+
+        async def bring_to_front(self):
+            sent.append(("front", None))
+
+    class Context:
+        async def new_cdp_session(self, page):
+            return Session()
+
+    monkeypatch.setattr(desktop_actions, "work_area", lambda: (0, 0, 1920, 1040))
+    desk = desktop_actions.DesktopActions.__new__(desktop_actions.DesktopActions)
+    desk.context, desk.page = Context(), Page()
+    asyncio.run(desk.show_window())
+    assert sent[1] == ("Browser.setWindowBounds", {"windowId": 7, "bounds": {"windowState": "normal"}})
+    assert sent[2] == (
+        "Browser.setWindowBounds",
+        {"windowId": 7, "bounds": {"left": 60, "top": 30, "width": 1280, "height": 820}},
+    )
+    assert sent[-1] == ("front", None)
+
+
+def test_search_results_can_be_read_by_an_agent_allowed_to_search():
+    """Daily Job Scout: allowed to search, and to read seven job sites, it was refused its own
+    results page every run. Only looking: clicking there, or another site, stays refused."""
+    from mavo.desktop_actions import page_allowed, search_url
+
+    sites = ["linkedin.com", "unstop.com"]
+    results = search_url("site:unstop.com internships 2027")
+    assert page_allowed("browser.read", results, sites)
+    assert page_allowed("browser.scroll", results, sites)
+    assert not page_allowed("browser.click", results, sites)
+    assert not page_allowed("browser.read", "https://example.com/jobs", sites)
+    assert page_allowed("browser.read", "https://www.linkedin.com/jobs/view/1", sites)
+    assert page_allowed("browser.click", "https://example.com/", [], unrestricted=True)
+
+
+def test_a_balance_drawn_apart_from_its_sign_reads_as_one_amount():
+    """The credits page drew "$" above "0.58": the agent reported the purchases table."""
+    from mavo.desktop_actions import joined_amounts
+
+    page = "Credits\n\nPersonal Account\n\n$\n0.58\nPAID PLAN\nTotal due\n₹\n1,234.50\n"
+    assert joined_amounts(page) == "Credits\n\nPersonal Account\n\n$0.58\nPAID PLAN\nTotal due\n₹1,234.50\n"
+    assert joined_amounts("Price $\nper month") == "Price $\nper month"  # no number: untouched
+
+
+def test_finding_an_account_page_never_picks_a_docs_article():
+    """"credits" found "Insufficient credits is a 402" in the docs, and the credits check read
+    that article instead of the account's balance."""
+    from mavo.desktop_actions import DesktopActions
+
+    def link(label, href):
+        return {"label": label, "aria": "", "href": href}
+
+    score = DesktopActions.nav_score
+    assert score("credits", link("Insufficient credits is a 402",
+                                 "/docs/migrating-from-openai#insufficient-credits-is-a-402")) == 0
+    assert score("credits", link("Do credits expire?", "")) == 0  # an FAQ question
+    assert score("credits", link("Insufficient credits", "#insufficient-credits")) == 0
+    assert score("credits", link("Credits", "/settings/credits")) > 0
+    assert score("credits docs", link("Credits guide", "/docs/credits")) > 0
+
+
+def test_a_site_that_does_not_exist_is_said_plainly():
+    """"gate.cse.ac.in" (no such site) was "Outcome uncertain", and the agent stopped to ask
+    the person for the address."""
+    import socket
+
+    from mavo.google_actions import unreachable_words
+
+    said = unreachable_words(socket.gaierror(11001, "getaddrinfo failed"))
+    assert said.startswith("That site could not be reached") and "getaddrinfo" not in said
+    assert unreachable_words(TimeoutError()).startswith("That page took too long")
+
+
+def test_a_file_a_page_downloads_is_saved_in_the_workplace_and_reported(tmp_path):
+    import asyncio
+
+    from mavo.desktop_actions import DesktopActions
+
+    desktop = DesktopActions(tmp_path / "automation")
+    desktop.projects.default_root = tmp_path / "work"
+
+    class Download:
+        suggested_filename = "App Setup.exe"
+        url = "https://example.com/App%20Setup.exe"
+
+        async def save_as(self, path):
+            Path(path).write_bytes(b"x" * 1000)
+
+        async def cancel(self):
+            pass
+
+    async def run():
+        desktop.save_download(Download())
+        desktop.save_download(Download())  # the same name twice is kept apart
+        return await desktop.take_downloads()
+
+    found = asyncio.run(run())["downloaded"]
+    names = sorted(Path(f["file"]).name for f in found)
+    assert names == ["App Setup (2).exe", "App Setup.exe"]
+    assert all(Path(f["file"]).parent == tmp_path / "work" / "Downloads" for f in found)
+    assert asyncio.run(desktop.take_downloads()) == {}  # reported once
+
+
+def test_a_downloaded_file_shows_its_name_on_the_steps_line():
+    from mavo.action_loop import plain_result
+
+    told = 'DONE: {"url": "x", "downloaded": [{"file": "C:\\\\W\\\\Downloads\\\\Setup.exe"}]}'
+    assert plain_result("browser.open", told, "done") == "Downloaded Setup.exe"

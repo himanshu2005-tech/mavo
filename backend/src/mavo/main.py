@@ -93,9 +93,14 @@ def create_app(
     memory_search.VECTORS = app_settings.data_dir / "memory-vectors.json"
     crew_runtime.recipes = app_settings.recipes
     crew_runtime.three_stage = app_settings.three_stage
+    import mavo.three_stage as three_stage_module
+
+    three_stage_module.ENABLED = app_settings.three_stage  # new drafts: one agent only then
     crew_runtime.first_run_in_background = app_settings.first_run_in_background
     site_logins = SiteLogins(session_factory, credential_store)
     desktop.login_lookup = site_logins.lookup
+    # The second search engine's key, when the person added one (web_fetch.search_backup).
+    desktop.search_key = lambda: credential_store.get("brave-search")
     from mavo.sight import Sight
 
     # Looking at a picture of a page goes through the agent's own model, if that model can see.
@@ -175,6 +180,9 @@ def create_app(
                 from mavo.three_stage import adopt
 
                 adopt(session)  # every agent that fits runs in three stages, older ones too
+                from mavo.three_stage import as_one_agent
+
+                as_one_agent(session)  # and shows as the one agent it is
             from mavo.three_stage import stop_asking_first
 
             stop_asking_first(session)  # no agent asks before its first changes

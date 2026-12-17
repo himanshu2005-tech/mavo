@@ -450,6 +450,7 @@ def routine_titles(plan: dict, limit: int = 12) -> list[str]:
     """The routine to show the person: its own helpers' steps, in team order, each routine once.
     Mavo's Outcome Steward keeps one too (it checks the work and writes it up); that is Mavo's
     review, not the agent's job, so it is shown only when nothing else was kept."""
+    from mavo.action_registry import CATALOG
     from mavo.crew_composition import is_steward
 
     routines = plan.get("routines") or {}
@@ -460,7 +461,13 @@ def routine_titles(plan: dict, limit: int = 12) -> list[str]:
     own = [k for k in keys if k not in steward] or keys
     seen, titles = set(), []
     for key in own:
-        steps = [s.get("title") for s in (routines[key] or {}).get("steps") or [] if s.get("title")]
+        # An agent sometimes titles a step with an action's own name ("notion.search"): the
+        # person sees what it does ("Search Notion"), never the internal name.
+        steps = [
+            CATALOG[s["title"]][1] if s.get("title") in CATALOG else s.get("title")
+            for s in (routines[key] or {}).get("steps") or []
+            if s.get("title")
+        ]
         if steps and tuple(steps) not in seen:
             seen.add(tuple(steps))
             titles += steps

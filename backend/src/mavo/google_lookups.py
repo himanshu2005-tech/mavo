@@ -56,6 +56,10 @@ class Window(Page):
     day: Literal["today", "yesterday", "tomorrow"] | None = None
     on: date | None = None
     last_hours: float | None = Field(default=None, gt=0, le=8760)
+    # A window that moves with each run, in local days around today (both ends included):
+    # past_days=1, next_days=7 is yesterday through a week from today. An agent's setup sets it.
+    past_days: int | None = Field(default=None, ge=0, le=366)
+    next_days: int | None = Field(default=None, ge=0, le=366)
     from_day: date | None = None
     to_day: date | None = None
     after: AwareDatetime | None = None
@@ -65,6 +69,17 @@ class Window(Page):
 
     @model_validator(mode="after")
     def dates(self):
+        moving = self.past_days is not None or self.next_days is not None
+        if (
+            self.page_token
+            and (self.day or moving)
+            and self.last_hours is None
+            and not any([self.on, self.from_day, self.to_day, self.after, self.before])
+        ):
+            # The next page asked with the first page's own window ("past_days": 3): a window
+            # of whole days ends at midnight, so it is that window, fixed here, not refused.
+            self.after, self.before = self.bounds()
+            self.day, self.past_days, self.next_days = None, None, None
         if self.page_token and (self.day or self.last_hours is not None):
             raise ValueError("Continue relative queries with effective_window after/before bounds")
         if (self.day or self.last_hours is not None) and any(
@@ -73,6 +88,19 @@ class Window(Page):
             raise ValueError("Use a relative day/time OR absolute date bounds, not both")
         if self.day and self.last_hours is not None:
             raise ValueError("Use day OR last_hours, not both")
+        moving = self.past_days is not None or self.next_days is not None
+        if moving and (
+            self.day
+            or self.last_hours is not None
+            or any([self.on, self.from_day, self.to_day, self.after, self.before])
+        ):
+            raise ValueError("Use past_days/next_days alone, not with other dates")
+        if moving and self.page_token:
+            # Said so a model can put it right: the bare rule made one guess its way to the fix.
+            raise ValueError(
+                "With page_token, give the exact window instead of past_days, next_days, day or "
+                "last_hours: after and before, copied from the last result's effective_window"
+            )
         if self.on and any([self.from_day, self.to_day, self.after, self.before]):
             raise ValueError("Use on OR a range, not both")
         if (self.from_day or self.to_day) and (self.after or self.before):
@@ -114,6 +142,10 @@ class Window(Page):
         )
         start = relative or self.on or self.from_day
         end = relative or self.on or self.to_day
+        if self.past_days is not None or self.next_days is not None:
+            today = self._now.astimezone(zone).date()
+            start = today - timedelta(days=self.past_days or 0)
+            end = today + timedelta(days=self.next_days or 0)
 
         def midnight(day):
             value = datetime.combine(day, time.min, zone)
@@ -337,9 +369,12 @@ async def lookup(runner, run_id, step, operation, arguments, *, record=True):
             run = session.get(TaskRun, run_id)
             saved = next((s for s in run.steps if s.get("id") == step.id), {})
             count = int(saved.get("lookup_requests", 0))
-        if count >= 80:
+        # A loop of actions makes many small reads of its own, bounded by its turns: one
+        # search of 20 emails is 21 requests, and 80 left it four searches.
+        cap = 240 if (step.params or {}).get("agent") or step.automation == "actions.loop" else 80
+        if count >= cap:
             raise Blocked(
-                "This step reached its 80-request Google read safety limit; narrow the search"
+                f"This step reached its {cap}-request Google read safety limit; narrow the search"
             )
         runner.change(run_id, step.id, lookup_requests=count + 1)
         return await pool.get(service, path, params, capability=capability)

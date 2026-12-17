@@ -49,6 +49,9 @@ interface AppState {
   /** Bumped to put the cursor in the chat box. */
   chatFocus: number;
   startInChat: (text: string) => void;
+  /** "New agent": the chat box starts with a fixed "Make an agent that", and only the rest is typed. */
+  chatAgentMode: boolean;
+  startAgentInChat: () => void;
   setStatus: (status: AppStatus) => void;
   setStatusError: (error: string | null) => void;
   setConversations: (conversations: Conversation[]) => void;
@@ -94,7 +97,9 @@ export const useAppStore = create<AppState>((set) => ({
   refineRequest: null,
   refineInChat: (refineRequest) => { try { localStorage.setItem("mavo-chat-open", "1"); } catch { /* fine */ } set({ refineRequest, page: "home", chatOpen: true, chatTab: "chat" }); },
   chatFocus: 0,
-  startInChat: (text) => { try { localStorage.setItem("mavo-chat-open", "1"); } catch { /* fine */ } set(state => ({ page: "home", chatOpen: true, chatTab: "chat", chatFocus: state.chatFocus + 1, activeConversationId: null, chatInputs: { ...state.chatInputs, new: text } })); },
+  startInChat: (text) => { try { localStorage.setItem("mavo-chat-open", "1"); } catch { /* fine */ } set(state => ({ page: "home", chatOpen: true, chatTab: "chat", chatFocus: state.chatFocus + 1, activeConversationId: null, chatAgentMode: false, chatInputs: { ...state.chatInputs, new: text } })); },
+  chatAgentMode: false,
+  startAgentInChat: () => { try { localStorage.setItem("mavo-chat-open", "1"); } catch { /* fine */ } set(state => ({ page: "home", chatOpen: true, chatTab: "chat", chatFocus: state.chatFocus + 1, activeConversationId: null, chatAgentMode: true, chatInputs: { ...state.chatInputs, new: "" } })); },
   status: null,
   statusError: null,
   conversations: [],
@@ -107,7 +112,7 @@ export const useAppStore = create<AppState>((set) => ({
   activeConversationId: null,
   selectedRouteId: "",
   setPage: (page) => {
-    if (page === "chat") { try { localStorage.setItem("mavo-chat-open", "1"); } catch { /* fine */ } set({ page: "home", chatOpen: true }); }
+    if (page === "chat") { try { localStorage.setItem("mavo-chat-open", "1"); } catch { /* fine */ } set(state => ({ page: "home", chatOpen: true, chatFocus: state.chatFocus + 1 })); }
     else set({ page: page === "crew" ? "home" : page });
   },
   setStatus: (status) => set({ status, statusError: null }),

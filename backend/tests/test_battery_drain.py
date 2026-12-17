@@ -18,7 +18,7 @@ def test_the_drain_is_measured_over_an_unplugged_stretch_only():
     drain = battery_drain([[NOW - 1800, 64, False], [NOW, 55, False]], NOW)
     assert round(drain["per_hour"]) == 18 and drain["minutes"] == 30
     assert describe_drain(drain) == (
-        "Battery draining fast: 18% an hour (64% → 55% in 30 min, unplugged), about 3 h left."
+        "→ battery draining 18%/h (64% → 55% in 30 min) · about 3 h left"
     )
     # Plugged in now, plugged in between, too soon, too old, or charging: nothing to say.
     assert battery_drain([[NOW - 1800, 64, False], [NOW, 55, True]], NOW) is None
@@ -150,5 +150,5 @@ def test_the_battery_watch_alerts_once_when_it_drains_fast(client, auth, monkeyp
     clock[0] += timedelta(minutes=30)
     shown = check()
     assert any(
-        "Battery draining fast: 18% an hour (64% → 55% in 30 min, unplugged)" in m for m in shown
+        "→ battery draining 18%/h (64% → 55% in 30 min)" in m for m in shown
     ), shown

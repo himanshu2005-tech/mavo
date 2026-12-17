@@ -184,12 +184,33 @@ def relevant(lines: list[str], about: str, limit: int = IN_PROMPT) -> list[str]:
     return [lines[i] for i in keep]
 
 
+def own_accounts(session) -> str:
+    """The person's own addresses on their connected accounts: "mail me" or "message me" is to
+    these. Without them an agent wrote "me" as the address, or guessed one."""
+    from mavo.database import GoogleAccount, WorkspaceSetting
+
+    mine = []
+    google = session.get(GoogleAccount, "google")
+    if google and google.email:
+        mine.append(f"email (their Gmail): {google.email}")
+    whatsapp = session.get(WorkspaceSetting, "connector-whatsapp")
+    number = str(((whatsapp.value or {}) if whatsapp else {}).get("me") or "").split("@")[0]
+    if number.split(":")[0].isdigit():
+        mine.append(f"WhatsApp number: {number.split(':')[0]}")
+    if not mine:
+        return ""
+    return (
+        "\nThe person's own addresses (when they say me, myself or my, they mean these; "
+        "never share them otherwise): " + "; ".join(mine) + "\n"
+    )
+
+
 def memory_block(session, crew_id: str | None = None, about: str = "") -> str:
     """For a model's prompt: what the person has told Mavo, or nothing."""
     import mavo.knowledge_files as knowledge_files
 
     lines = relevant(memory_lines(session, limit=MAX_FACTS, crew_id=crew_id), about)
-    saved = knowledge_files.files_block(knowledge_files.ACTIVE, about)
+    saved = knowledge_files.files_block(knowledge_files.ACTIVE, about) + own_accounts(session)
     if not lines:
         return saved
     return saved + (

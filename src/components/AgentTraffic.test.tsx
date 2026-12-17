@@ -20,12 +20,12 @@ it('distinguishes terminal task failure from queued delivery and unread results'
   expect(handoffStatus(message({status:'consumed'}))).toBe('Processed');
 });
 
-it('renders backend UTC times and retains exact transport state for inspection',()=>{
+it('renders backend UTC times and how each handoff went, without internal ids or transport state',()=>{
   const html=renderToStaticMarkup(<AgentTraffic messages={[message(),message({id:'result',kind:'result',recipient:'user',task_status:'done'})]}/>);
   expect(html).toContain(localTimestamp('2026-11-10T02:46:51'));
   expect(html).toContain('Run failed');
   expect(html).toContain('Result available');
-  expect(html).toContain('Transport: pending');
+  expect(html).not.toContain('Transport');
   expect(html).toContain('You');
 });
 

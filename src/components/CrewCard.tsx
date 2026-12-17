@@ -56,6 +56,7 @@ export function triggerLine(crew: CrewInstance): string {
     case "gmail_message": return "When mail arrives";
     case "calendar_changed": return "When your calendar changes";
     case "tasks_changed": return "When your tasks change";
+    case "whatsapp_message": return "When a WhatsApp message arrives";
     default: return "When you ask";
   }
 }

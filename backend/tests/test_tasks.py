@@ -120,6 +120,16 @@ def setup(client, auth):
     return client.app.state.crew_runtime
 
 
+def step_plans(runtime):
+    """The chat's tasks as the coordinator's step plans, not one loop of actions: for tests of
+    those plans (the loop has its own, in test_action_loop)."""
+    from mavo.database import WorkspaceSetting
+
+    with runtime.factory() as session:
+        session.merge(WorkspaceSetting(key="one-time-mode", value={"mode": "plan"}))
+        session.commit()
+
+
 def scripted(runtime, helper=None, crew=None, pause=0.0):
     """A model that answers helpers by role and Crew steps from a queue; records what it saw."""
     seen = {"helper_prompts": [], "active": 0, "peak": 0, "crew_prompts": []}
@@ -558,6 +568,141 @@ def test_one_time_agents_are_never_listed_offered_or_given_access_by_name(client
         )
 
 
+def test_a_one_time_agent_is_given_an_action_its_step_did_not_list(client, auth):
+    """A CAT syllabus task searched, was told to slow down, turned to "Find a page", and stopped
+    as "disabled for this task". Everything is a one-time task's to use; a Crew the person made
+    keeps exactly what it was given."""
+    from mavo.google_actions import ActionDraft, ActionPolicyError
+
+    runtime = setup(client, auth)
+    plan_ = TaskPlan.model_validate(plan(step("find", "agent", actions=["browser.search"])))
+    crew_id = runtime.task_runner.make_agent(
+        "r" * 36, plan_, plan_.steps[0], {}, runtime.task_runner.route(), 3
+    )
+    navigate = ActionDraft(operation="browser.navigate", arguments={"goal": "CAT syllabus"})
+    with runtime.factory() as session:
+        crew = session.get(CrewInstance, crew_id)
+        session.expunge(crew)
+    with pytest.raises(ActionPolicyError, match="disabled for this task"):
+        runtime.actions.propose(navigate, crew.id, crew.runtime_generation, "k1")
+    made = runtime.propose_granting(crew, navigate, "k1")
+    assert made["operation"] == "browser.navigate" and made["status"] != "refused"
+    fetch = ActionDraft(operation="browser.fetch", arguments={"url": "https://iimcat.ac.in/"})
+    assert runtime.propose_granting(crew, fetch, "k2")["operation"] == "browser.fetch"
+    with runtime.factory() as session:
+        held = session.get(CrewInstance, crew_id)
+        assert {"action:browser.navigate", "action:browser.open"} <= set(held.permissions)
+
+    # A Crew the person made is not widened: the refusal is theirs to decide.
+    with runtime.factory() as session:
+        own = session.get(CrewInstance, crew_id)
+        own.hidden = False
+        own.permissions = [p for p in own.permissions if p != "action:browser.navigate"]
+        session.commit()
+        session.refresh(own)
+        session.expunge(own)
+    with pytest.raises(ActionPolicyError):
+        runtime.propose_granting(own, navigate, "k3")
+
+
+def test_a_step_stopped_after_known_changes_runs_again_told_what_it_made(client, auth):
+    """A Notion step made a page and its database, then its reply broke: Try again was refused
+    until the person checked. Every outcome was known, so it runs again, told what is there, and
+    builds on it. One that may have half happened still waits for the person."""
+    from mavo.database import ActionRequest
+
+    runtime = setup(client, auth)
+    plan_ = TaskPlan.model_validate(plan(step("make", "agent")))
+    url = "https://app.notion.com/p/43228fe00bf681b88ef0d0c48356c03d"
+
+    def stopped(status, error=None):
+        with runtime.factory() as session:
+            action = ActionRequest(
+                account_subject="notion",
+                operation="notion.create_database",
+                arguments={"title": "CAT Syllabus Tracker"},
+                fingerprint=status + str(time.time()),
+                status=status,
+                error=error,
+                target_summary="CAT Syllabus Tracker",
+                result={"text": f'Created database: <database url="{url}">'},
+            )
+            session.add(action)
+            session.flush()
+            run = TaskRun(
+                title="CAT tracker",
+                plan=plan_.model_dump(mode="json"),
+                status="needs_you",
+                steps=[
+                    {
+                        "id": "make",
+                        "title": "Create Notion tracker",
+                        "kind": "agent",
+                        "status": "failed",
+                        "interrupted": True,
+                        "action_ids": [action.id],
+                    }
+                ],
+            )
+            session.add(run)
+            session.commit()
+            return run.id
+
+    scheduled = []
+    runtime.task_runner.schedule = scheduled.append
+    known = stopped("completed")
+    assert asyncio.run(runtime.task_runner.retry(known)) == known
+    with runtime.factory() as session:
+        again = session.get(TaskRun, known).steps[0]
+    assert not again["interrupted"] and again["status"] == "waiting"
+    assert "Create a Notion database: CAT Syllabus Tracker" in again["made_before"]
+    assert url in again["made_before"]
+
+    unsure = stopped("failed", "The request timed out")
+    assert asyncio.run(runtime.task_runner.retry(unsure)) is None
+
+
+def test_a_task_stopped_while_a_change_waited_for_the_person_runs_again(client, auth):
+    """Mavo closed while a one-time task's email waited for the person's OK, and kept no list
+    of its changes: Try again found them itself. The email was never sent; it is withdrawn, so
+    an OK given later cannot send it beside the one the task makes again."""
+    from mavo.database import ActionRequest, CrewInstance
+
+    runtime = setup(client, auth)
+    plan_ = TaskPlan.model_validate(plan(step("work")))
+    with runtime.factory() as session:
+        run = TaskRun(
+            title="Marks",
+            plan=plan_.model_dump(mode="json"),
+            status="needs_you",
+            steps=[{"id": "work", "title": "Work", "kind": "agent", "status": "blocked",
+                    "interrupted": True}],
+        )
+        session.add(run)
+        session.flush()
+        holder = CrewInstance(
+            name="Marks (task)", template_id="operator", responsibilities="x", provider="ollama",
+            model="m", hidden=True, permissions=[], trigger_type="manual",
+            configuration_plan={"task_run_id": run.id, "one_time_access": True},
+        )
+        session.add(holder)
+        session.flush()
+        read = ActionRequest(crew_id=holder.id, account_subject="me", operation="files.read",
+                             arguments={}, fingerprint="r", status="completed")
+        send = ActionRequest(crew_id=holder.id, account_subject="me", operation="gmail.send",
+                             arguments={"to": "a@example.com"}, fingerprint="s",
+                             status="pending")
+        session.add_all([read, send])
+        session.commit()
+        run_id, send_id = run.id, send.id
+    runtime.task_runner.schedule = lambda _: None
+    assert asyncio.run(runtime.task_runner.retry(run_id)) == run_id
+    with runtime.factory() as session:
+        assert session.get(ActionRequest, send_id).status == "rejected"
+        step_ = session.get(TaskRun, run_id).steps[0]
+        assert not step_["interrupted"] and not step_.get("made_before")
+
+
 def test_after_mavo_closed_a_running_task_is_marked_and_its_agents_are_cleared(client, auth):
     runtime = setup(client, auth)
     allow_browser(client, auth)
@@ -606,6 +751,7 @@ def test_the_chat_starts_a_task_at_once_and_a_repeated_request_does_not_start_an
 
     client, auth, runtime, coordinator = planning
     scripted(runtime, helper={"writer": "https://forms.example.com/r/abc123"})
+    step_plans(runtime)
     client.post(
         "/api/v1/routes", headers=auth, json={"name": "A", "provider": "ollama", "model": "m"}
     ).raise_for_status()
@@ -1185,7 +1331,8 @@ def test_try_again_runs_the_same_plan_after_the_person_has_put_things_right(clie
 QUESTION = {
     "state": "waiting_for_input",
     "summary": "Need one detail.",
-    "question": "Which name should the form carry?",
+    # One only the person can answer: agents settle which site, source or format themselves.
+    "question": "Which email address should the form send replies to?",
 }
 
 

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { CrewCycle, Thought } from "../types";
 import { ThoughtCard, isCard, toolTitle } from "./ThoughtCard";
 import { ThinkingTalk } from "./ThinkingTalk";
+import { ActionTrail, trailRows } from "./ActionTrail";
 
 export interface LiveRow { key: string; text: string; state: "running" | "done" | "waiting" | "failed"; detail?: Thought }
 
@@ -89,7 +90,9 @@ export function LiveActions({ cycle, onStop }: { cycle: CrewCycle; onStop?: () =
           <i key={i} data-state={i < done ? "done" : i === done && current ? "now" : "next"} />)}</div>
       : <div className="la-bar" aria-hidden="true"><i style={{ width: `${Math.round(((done + (current ? .5 : 0)) / total) * 100)}%` }} /></div>}
     <ThinkingTalk stages={cycle.stages} running={cycle.status === "running"} />
-    <details className="la-work-details"><summary>Work details</summary>
+    {/* Each action as it happens, in its own words, with what it came back with: the same list
+        a one-time task shows. Runs without actions keep their plain lines. Never folded away. */}
+    {trailRows(cycle.thoughts).length > 0 ? <ActionTrail thinking={cycle.thoughts} running={cycle.status === "running" || cycle.status === "needs_you"} /> :
     <ol className="la-rows">
       {rows.map(row => <li key={row.key} data-state={row.state} data-open={open === row.key || undefined}>
         <button type="button" className="la-row" disabled={!row.detail} aria-expanded={row.detail ? open === row.key : undefined} onClick={() => setOpen(o => o === row.key ? null : row.key)}>
@@ -99,8 +102,7 @@ export function LiveActions({ cycle, onStop }: { cycle: CrewCycle; onStop?: () =
         {row.detail && open === row.key && <div className="la-detail"><ThoughtCard thought={row.detail} /></div>}
       </li>)}
       {!rows.length && <li data-state={cycle.status === "needs_you" ? "waiting" : "running"}><span className="la-row"><Mark state={cycle.status === "needs_you" ? "waiting" : "running"} /><span className="la-text">{cycle.status === "needs_you" ? "Waiting for your answer" : "Getting started"}</span></span></li>}
-    </ol>
-    </details>
+    </ol>}
     {error && <p role="alert">{error}</p>}
   </div>;
 }

@@ -5,7 +5,7 @@ models load lazily so policy/catalog imports cannot create adapter import cycles
 Saved operation IDs, grants and legacy presentation tuples remain compatible.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from importlib import import_module
 from types import MappingProxyType
@@ -281,6 +281,42 @@ _specs = [
         adapter="connector",
         result_contract="Messages that arrived on WhatsApp (untrusted data).",
     ),
+    *[
+        ActionSpec(
+            op,
+            "WhatsApp",
+            label,
+            False,
+            ("mavo.connectors.actions", "MODELS"),
+            read_only=True,
+            provider="whatsapp",
+            capability="whatsapp:read",
+            adapter="connector",
+            result_contract=contract,
+        )
+        for op, label, contract in [
+            ("whatsapp.list_chats", "List chats", "Chats with messages lately (untrusted)."),
+            ("whatsapp.find_contact", "Find a contact", "Matching contacts and their chat ids."),
+            ("whatsapp.check_number", "Check a number", "Whether the number is on WhatsApp."),
+        ]
+    ],
+    *[
+        ActionSpec(
+            op,
+            "WhatsApp",
+            label,
+            True,
+            ("mavo.connectors.actions", "MODELS"),
+            provider="whatsapp",
+            capability="whatsapp:write",
+            adapter="connector",
+            result_contract="The id WhatsApp gave the message.",
+        )
+        for op, label in [
+            ("whatsapp.send_file", "Send a file"),
+            ("whatsapp.react", "React to a message"),
+        ]
+    ],
     ActionSpec(
         "whatsapp.send_message",
         "WhatsApp",
@@ -310,9 +346,16 @@ _specs = [
             ("press", "Press a key", True, False),
             ("scroll", "Scroll", False, True),
             ("wait", "Wait for the page", False, True),
+            ("screenshot", "Take a screenshot", False, True),
             ("close", "Close browser", False, True),
         ]
     ],
+    # Reads a public page or PDF without the browser (web_fetch.py). Allowed wherever opening a
+    # page is: the same grant and the same site rule, so nothing new has to be switched on.
+    replace(
+        _local("browser.fetch", "Browser", "Read a page (fast)", read=True),
+        capability="action:browser.open",
+    ),
     *[
         _local(f"windows.{verb}", "Windows", label, consequential, read=verb == "list")
         for verb, label, consequential in [
@@ -325,6 +368,9 @@ _specs = [
             ("shutdown", "Shut down the computer (60-second warning)", True),
         ]
     ],
+    _local(
+        "windows.clean_temp", "Windows", "Delete old temp files", True, source="pc_controls"
+    ),
     *[
         _local(f"windows.{verb}", "Windows", label, source="pc_controls")
         for verb, label in [

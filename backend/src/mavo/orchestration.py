@@ -459,6 +459,15 @@ def request_capability(
             step_id = (crew.configuration_plan or {}).get("task_step_id")
             agent_id = member.id
             crew = session.get(CrewInstance, member.crew_id)
+    elif agent_id:
+        # One member asking: what that member may use, not the whole team. A reader without
+        # email contents in a team that had them was never asked for, and read subjects only.
+        from mavo.crew_composition import effective_permissions
+        from mavo.database import CrewAgent
+
+        member = session.get(CrewAgent, agent_id)
+        if member and member.crew_id == crew.id:
+            effective &= effective_permissions(session, member)
     if not crew:
         return None
     if not capability.operation and capability.capability in effective:

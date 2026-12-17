@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
+import pytest
 from sqlalchemy import select
 
 from mavo.crew_composition import dispatch, set_composition
@@ -98,7 +99,8 @@ def test_gather_think_do_books_a_free_slot_with_a_checked_plan_shown_live(action
     assert steps["get_calendar"]["status"] == "done"  # gathered by code
     assert [t["who"] for t in steps["think"]["conversation"]] == ["Planner", "Checker"]
     live = [t for t in steps["do"].get("thinking") or [] if t.get("tool") == "action"]
-    assert [t["outcome"] for t in live][:1] == ["running"] and live[-1]["outcome"] != "running"
+    # Its line was shown running and is updated in place when it finished: one line, done.
+    assert len(live) == 1 and live[0]["outcome"] != "running"
     with runtime.factory() as session:
         rows = session.scalars(select(ActionRequest)).all()
         assert [r.operation for r in rows] == ["calendar.create"]
@@ -1415,3 +1417,326 @@ def test_the_model_chosen_for_its_team_decides_and_the_news_is_said_once(action_
         here.set_composition = original
     assert used and set(used) == {"strong-model"}  # the member's model, not the agent's own
     assert result["result"] == "AI: a long paragraph about the news."  # said once
+
+
+def test_spam_gets_stay_silent_and_nothing_happens(action_env):
+    """Spam needs no reply: the planner may stay silent on it, a choice every agent has without
+    an Action rule. Nothing is sent, proposed or refused, and the person hears nothing."""
+    seen = []
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        seen.append(system or "")
+        if "You are the CHECKER" in (system or ""):
+            assert "Staying silent on spam" in system
+            return json.dumps({"verdict": "pass", "notes": "Spam: silent is right."})
+        assert "stay_silent" in system and "need no reply, no alert" in system
+        return json.dumps({
+            "report": "",
+            "alert": None,
+            "actions": [{"operation": "stay_silent", "arguments": {"about": "m1", "why": "spam"}}],
+        })
+
+    result, runtime, _ = run(action_env, chat, actions=("gmail.send",))
+    assert result["status"] in {"done", "needs_you"}, result
+    assert "Not done" not in (result["result"] or "")
+    assert (result["result"] or "").strip() in {"", "Nothing new."}
+    with runtime.factory() as session:
+        assert session.scalars(select(ActionRequest)).all() == []
+    think = {s["id"]: s for s in result["steps"]}["think"]
+    assert any("Stays silent on 1 (spam)" in str(t) for t in think["conversation"])
+
+
+def test_silences_are_said_in_the_planners_turn():
+    from mavo.three_stage import summary_of
+
+    said = summary_of({"actions": [
+        {"operation": "gmail.send", "arguments": {"subject": "Re: interview"}},
+        {"operation": "stay_silent", "arguments": {"why": "spam"}},
+        {"operation": "stay_silent", "arguments": {"why": "promotion"}},
+    ]})
+    assert said.startswith("Proposes: ") and "Stays silent on 2 (spam, promotion)" in said
+    silent = {"actions": [{"operation": "stay_silent", "why": "newsletter"}]}
+    assert summary_of(silent) == "Stays silent on 1 (newsletter)."
+
+
+def test_looks_into_notion_are_gathered_before_the_planner_decides():
+    """Search Notion and Read a Notion page are reads: Gather does them (the page its job names,
+    found and read) so the planner sees the page; they are never among its changes."""
+    from types import SimpleNamespace
+
+    from mavo.tasks import notion_page_of
+    from mavo.three_stage import page_named, plan_for, reads_only
+
+    job = "Append it to the Notion page titled exactly “Daily Poetry,” keeping it"
+    assert page_named(job) == "Daily Poetry"
+    assert page_named("Summarise my mail") is None
+    ops = ("notion.search", "notion.fetch", "notion.update_page")
+    assert [reads_only(o) for o in ops] == [True, True, False]
+    page = "https://www.notion.so/Daily-Poetry-2b1c3d4e5f6a7b8c9d0e1f2a3b4c5d6e"
+    assert notion_page_of(json.dumps({"results": [{"url": page}]})) == page
+    crew = SimpleNamespace(
+        permissions=["model:invoke", "notion:read", "notion:write"],
+        configuration_plan={"draft": {}},
+        responsibilities="Add a poem to the Notion page “Daily Poetry” every evening.",
+        trigger_type="daily", id="c", name="Poet",
+    )
+    plan = plan_for(crew, None, None)
+    notion = [s for s in plan.steps if s.id == "get_notion"]
+    assert notion and notion[0].params["limits"] == {"query": "Daily Poetry"}
+
+
+def test_every_provider_reads_in_gather_or_runs_the_way_that_can_look():
+    """Each source's reads, provider by provider: Google, WhatsApp, Slack and Notion are gathered
+    before the planner decides; a file, note, project or web page must be looked at as the agent
+    goes, so an agent that needs one does not run in three stages; and no read of any provider
+    is ever offered to the planner as a change."""
+    from types import SimpleNamespace
+
+    from mavo.action_registry import READ_ACTIONS
+    from mavo.three_stage import fits, must_look, plan_for, reads_only
+
+    assert all(reads_only(op) for op in READ_ACTIONS)
+    changes = ("gmail.send", "notion.update_page", "slack.send_message", "files.write")
+    assert not any(reads_only(op) for op in changes)
+    looks = (
+        "browser.open", "files.read", "files.list", "notes.find", "project.read", "windows.list"
+    )
+    for op in looks:
+        assert must_look(op) and not fits("gmail_message", "communication", [op]), op
+    gathered_first = (
+        "notion.search", "slack.read_thread", "whatsapp.read_messages", "files.write",
+        "notes.write",
+    )
+    for op in gathered_first:
+        assert not must_look(op) and fits("gmail_message", "communication", [op]), op
+
+    def gathered(job, permissions):
+        crew = SimpleNamespace(
+            permissions=permissions, configuration_plan={"draft": {}}, responsibilities=job,
+            trigger_type="interval", id="c", name="A",
+        )
+        steps = plan_for(crew, None, None).steps
+        return {s.id: s.params.get("limits") for s in steps if s.kind == "read"}
+
+    slack = gathered(
+        "Every hour, sum up what was said in #launch and post it.", ["model:invoke", "slack:read"]
+    )
+    assert slack["get_slack"] == {"channel": "launch"}
+    quoted = gathered(
+        "Watch Slack for “release blocker” and tell me.", ["model:invoke", "slack:read"]
+    )
+    assert quoted["get_slack"] == {"query": "release blocker"}
+    google = gathered(
+        "Plan my day",
+        ["model:invoke", "google:gmail:read", "google:calendar:read", "google:tasks:read"],
+    )
+    assert {"get_gmail", "get_calendar", "get_tasks", "get_memory"} <= set(google)
+    assert "get_whatsapp" in gathered("Sum up my chats", ["model:invoke", "whatsapp:read"])
+
+
+def test_an_agent_put_in_three_stages_that_must_read_files_goes_back_to_looking(action_env):
+    from mavo.three_stage import adopt
+
+    client, auth, engine, state = action_env
+    runtime = client.app.state.crew_runtime
+    with runtime.factory() as session:
+        crew = seed(session)
+        crew.configuration_plan = {**crew.configuration_plan, "pipeline": "three_stage",
+                                   "draft": {"requested_actions": [{"operation": "files.read"}]}}
+        crew_id = crew.id
+        session.commit()
+        adopt(session)
+    with runtime.factory() as session:
+        assert "pipeline" not in session.get(CrewInstance, crew_id).configuration_plan
+
+
+def test_a_solo_agent_is_never_offered_a_helper():
+    """The inbox agent handed its reply to a helper, which works only inside a team's run: "A
+    helper can only be asked while a Crew is working", and no reply was sent."""
+    from types import SimpleNamespace
+
+    from mavo.three_stage import allowed_actions
+
+    crew = SimpleNamespace(
+        id="c1",
+        configuration_plan={
+            "draft": {
+                "requested_actions": [
+                    {"operation": "gmail.send"},
+                    {"operation": "helper.ask"},
+                    {"operation": "notion.search"},
+                ]
+            }
+        },
+    )
+    rules = SimpleNamespace(read=lambda session, op, crew_id: {"enabled": True})
+    runtime = SimpleNamespace(actions=SimpleNamespace(rules=rules))
+    assert allowed_actions(runtime, None, crew) == ["gmail.send"]
+
+
+def test_turning_on_says_which_action_needs_a_choice():
+    """A mail agent would not turn on, with no word why, until sending was set to Anyone."""
+    from pydantic import ValidationError
+
+    from mavo.action_rules import Rule, RuleChange
+    from mavo.crew_planner import rule_choice_needed
+
+    try:
+        RuleChange(operation="gmail.send", rule=Rule(enabled=True, mode="restricted"))
+    except ValidationError as exc:
+        said = rule_choice_needed("gmail.send", exc)
+    assert said.startswith("It can't turn on yet. Send & reply: it needs to know who it may email")
+    assert "choose Anyone" in said and "gmail" not in said
+
+
+@pytest.mark.parametrize("how, skipped", [
+    ("Ignore them.", True),
+    ("Ignore them; do nothing.", True),
+    ("Leave them alone.", True),
+    ("Ignore them unless they mention a deadline, then tell me.", False),
+    ("Ignore them, but tell me if a bill is due.", False),
+    ("Do nothing unless it is from my bank.", False),
+    ("List each in one line: who and why.", False),
+])
+def test_a_kind_of_mail_the_job_says_to_ignore_costs_no_model_call(how, skipped):
+    """The promotions of an inbox cost a planner's turn that said nothing."""
+    from mavo.three_stage import IGNORED
+
+    assert bool(IGNORED.match(how)) is skipped
+
+
+def test_mail_gmail_files_as_a_promotion_needs_no_planner():
+    from mavo.three_stage import only_promotion
+
+    assert only_promotion({"labels": ["CATEGORY_PROMOTIONS", "INBOX"]})
+    assert only_promotion({"labels": ["CATEGORY_SOCIAL"]})
+    assert not only_promotion({"labels": ["IMPORTANT", "CATEGORY_UPDATES", "INBOX"]})
+    assert not only_promotion({"subject": "no labels"})
+
+
+def test_the_checker_reviews_changes_and_silenced_real_mail_only():
+    """Staying silent on a newsletter cost a checker's turn that could only say yes."""
+    from mavo.three_stage import worth_checking
+
+    mail = [{"id": "n1", "labels": ["CATEGORY_PROMOTIONS"]},
+            {"id": "r1", "labels": ["IMPORTANT", "INBOX"]}]
+    quiet = {"operation": "stay_silent", "arguments": {"about": "n1", "why": "newsletter"}}
+    assert not worth_checking([quiet], mail)
+    assert worth_checking([{**quiet, "arguments": {"about": "r1"}}], mail)
+    assert worth_checking([quiet, {"operation": "gmail.draft", "arguments": {}}], mail)
+    assert not worth_checking([], mail)
+
+
+def test_the_planner_reads_its_calendar_again_for_other_dates_and_keeps_them(action_env):
+    """Its setup read the calendar a week ahead; asked about a trip three weeks out, it could
+    not look. The planner gives its own from and to dates, Mavo reads them by code, and when
+    the job needs them every later run reads that way."""
+    turns = []
+    trip = {"id": "trip", "summary": "Trip to Goa", "start": {"date": "2027-01-02"}}
+
+    async def within(run_id, step, source, limits):
+        if limits.get("from_day"):
+            return [trip], "Only 2026-12-28 to 2027-01-03."
+        return list(EVENTS), "Only the next 7 days."
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        turns.append(messages[-1]["content"])
+        if len(turns) == 1:
+            assert "YOUR READS AND THEIR LIMITS" in turns[0] and '"next_days": 7' in turns[0]
+            return json.dumps({
+                "report": "", "actions": [], "keep": True,
+                "reread": {"calendar": {"from_day": "2026-12-28", "to_day": "2027-01-03"},
+                           "gmail": {"past_days": 2}},
+            })
+        assert "READ AGAIN WITH YOUR LIMITS" in turns[-1] and "Trip to Goa" in turns[-1]
+        assert "gmail: this agent does not read it" in turns[-1]
+        return json.dumps({"report": "Your Goa trip starts Sat 2 Jan.", "actions": []})
+
+    client, *_ = action_env
+    client.app.state.crew_runtime.task_runner.google_within = within
+    result, runtime, crew_id = run(
+        action_env, chat, actions=(),
+        permissions=["model:invoke", "google:calendar:read"],
+        plan={"draft": {"gather": {"calendar": {"past_days": 0, "next_days": 7}}}},
+    )
+    assert result["status"] == "done", result
+    assert "Goa trip" in result["result"] and len(turns) == 2
+    with runtime.factory() as session:
+        gather = session.get(CrewInstance, crew_id).configuration_plan["draft"]["gather"]
+    assert gather["calendar"] == {"from_day": "2026-12-28", "to_day": "2027-01-03"}
+    assert "gmail" not in gather  # only what it could read is kept
+
+
+def test_limits_the_planner_cannot_use_are_refused_and_nothing_is_kept(action_env):
+    turns = []
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        turns.append(messages[-1]["content"])
+        if len(turns) == 1:
+            return json.dumps({"report": "", "actions": [], "keep": True,
+                               "reread": {"calendar": {"next_days": 9999}}})
+        assert "COULD NOT READ AGAIN: calendar:" in turns[-1]
+        return json.dumps({"report": "Nothing this week.", "actions": []})
+
+    async def within(run_id, step, source, limits):
+        return list(EVENTS), "Only the next 7 days."
+
+    client, *_ = action_env
+    client.app.state.crew_runtime.task_runner.google_within = within
+    result, runtime, crew_id = run(
+        action_env, chat, actions=(),
+        permissions=["model:invoke", "google:calendar:read"],
+        plan={"draft": {"gather": {"calendar": {"past_days": 0, "next_days": 7}}}},
+    )
+    assert result["status"] == "done", result
+    with runtime.factory() as session:
+        gather = session.get(CrewInstance, crew_id).configuration_plan["draft"]["gather"]
+    assert gather == {"calendar": {"past_days": 0, "next_days": 7}}
+
+
+
+def test_a_reader_with_only_subjects_asks_the_person_for_email_contents(action_env):
+    """A team's reader could read only subjects and senders: no asks, no deadlines, and three
+    weeks of a 30-day window unread. It asks the person, once, for the contents (its team
+    had them; the reader did not), and its work goes on with the subjects."""
+    from types import SimpleNamespace
+
+    from mavo.database import ConversationEvent, CrewAgent
+
+    client, *_ = action_env
+    runner = client.app.state.crew_runtime.task_runner
+    with runner.factory() as session:
+        crew = seed(session)
+        crew.permissions = ["model:invoke", "google:gmail:read", "google:gmail:body"]
+        set_composition(session, crew, composition(
+            spec("reader", capabilities=["google:gmail:read"])))
+        agent = session.scalar(select(CrewAgent).where(CrewAgent.crew_id == crew.id))
+        step = SimpleNamespace(id="reader", crew_id=crew.id, agent_id=agent.id)
+        session.commit()
+    assert runner.ask_for_mail_contents(None, step)
+    assert runner.ask_for_mail_contents(None, step)  # the same request, not a second one
+    with runner.factory() as session:
+        asked = session.scalars(select(ConversationEvent).where(
+            ConversationEvent.kind == "permission_request")).all()
+    assert len(asked) == 1
+    assert asked[0].payload["capability"]["capability"] == "google:gmail:body"
+    assert "Reader could read only the subjects" in asked[0].payload["summary"]
+    assert not runner.ask_for_mail_contents(None, SimpleNamespace(id="x", crew_id=None,
+                                                                   agent_id=None))
+
+
+def test_an_empty_calendar_window_is_still_thought_about(action_env):
+    """An empty week ahead says nothing is planned, and its job may name other dates: an
+    agent whose calendar window was empty was skipped as "Nothing new" and never thought."""
+    turns = []
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        turns.append(messages[-1]["content"])
+        return json.dumps({"report": "Nothing planned this week.", "actions": []})
+
+    result, *_ = run(
+        action_env, chat, actions=(),
+        permissions=["model:invoke", "google:calendar:read"], sources={"calendar": []},
+    )
+    assert result["status"] == "done", result
+    assert len(turns) == 1 and "Nothing planned this week." in result["result"]

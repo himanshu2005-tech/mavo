@@ -49,6 +49,9 @@ def arguments(operation, folder):
         "etag": '"v1"',
         "file": "Resume.pdf",
         "attendees": ["guest@example.com"],
+        "phone": "15550002222",
+        "words": "Sample",
+        "older_than_days": 1,
     }
     args = {key: common[key] for key in MODELS[operation].model_json_schema().get("required", [])}
     if operation.startswith("browser.") and operation.rsplit(".", 1)[1] in {
@@ -63,7 +66,7 @@ def arguments(operation, folder):
         args["ref"] = "e1"
     if operation == "browser.drag":
         args["to_ref"] = "e2"
-    if operation == "whatsapp.send_message":
+    if operation in {"whatsapp.send_message", "whatsapp.send_file"}:
         args["to"] = "15550002222"  # a phone number, never sent: previews stop before sending
     if operation == "files.backup":
         args["folder"] = str(folder / "source-folder")
@@ -184,7 +187,10 @@ def private_action(env, operation, folder):
         }
         for owner in (source.id, adapter.id):
             for op in (
-                {operation, "project.create"} if operation.startswith("project.") else {operation}
+                {operation, "project.create"}
+                if operation.startswith("project.")
+                # Reading a page without the browser follows the rule for opening pages.
+                else {"browser.open"} if operation == "browser.fetch" else {operation}
             ):
                 session.add(WorkspaceSetting(key=engine.rules.key(op, owner), value=rule))
         session.commit()

@@ -131,3 +131,15 @@ def test_breaks_and_quotes_a_model_escaped_twice_keep_their_words():
     )
     assert "YugaYatra Retail" in without_layout(unescaped(garbled))
     assert unescaped(r"one \newline two") == r"one \newline two"
+
+
+def test_a_list_line_keeps_an_action_name_whole_and_prefers_the_answer():
+    from mavo.reminders import plain_line
+
+    log = (
+        'windows.clean_temp {"older_than_days": 1}\n→ deleted 27 files\n'
+        'device.storage {"drive": "C:"}\n→ 18 GB free'
+    )
+    assert plain_line(log) == "Delete old temp files · deleted 27 files"  # in words, never the tag
+    answered = 'gmail.search {"q": "x"}\n→ 3 emails\nfinish\n**Two** emails need you.'
+    assert plain_line(answered) == "Two emails need you."

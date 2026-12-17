@@ -26,6 +26,7 @@ LOOK_TOOLS = frozenset(
         "browser.navigate",
         "browser.scroll",
         "browser.wait",
+        "browser.screenshot",
     }
 )
 

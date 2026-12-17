@@ -1,18 +1,10 @@
 /* The desktop overlay (the menu, lists and cards that open from the icon) in the app's own
-   theme and style. Colours already follow light and dark through the theme's variables; in the
-   Swiss look the panels were still rounded 14px glass-like cards beside a square, ruled app. The
+   theme and style. Colours already follow light and dark through the theme's variables; . The
    icon itself stays its dark tile with the thin M, as asked. Loaded last. */
 
-:root[data-style=swiss] :is(.orb-menu, .orb-menu.dmenu, .toast-shell) {
-  border-radius: 4px !important;
-  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .16), 0 18px 44px -20px rgb(0 0 0 / .55) !important;
-}
-:root[data-style=swiss][data-theme=light] :is(.orb-menu, .orb-menu.dmenu, .toast-shell) {
-  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .14), 0 16px 40px -22px rgb(0 0 0 / .22) !important;
-}
-:root[data-style=swiss] :is(.dmenu-row, .dmenu-pill, .dmenu-seg, .dmenu-seg button, .dmenu-back) { border-radius: 2px !important; }
-:root[data-style=swiss] .dmenu-title { font-weight: 700; letter-spacing: 0; }
-:root[data-style=swiss] .dmenu-row:hover { background: rgb(var(--ink-rgb) / .06); }
+:root :is(.orb-menu, .orb-menu.dmenu, .toast-shell) { border-radius: 12px !important; box-shadow: 0 0 0 1px var(--border), var(--shadow-pop) !important; }
+:root :is(.dmenu-row, .dmenu-pill, .dmenu-seg, .dmenu-seg button, .dmenu-back) { border-radius: 7px !important; }
+:root .dmenu-row:hover { background: var(--fill); }
 
 /* New agent, from the desktop (QuickCreate): a short chat, then its setup card. */
 .overlay-root .qc-stage > .orb-menu.qc { max-height: calc(100% - 52px); }

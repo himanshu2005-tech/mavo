@@ -1,9 +1,14 @@
 import type { CrewInstance } from "../types";
 import type { BotState } from "./AgentBot";
-import { LivingIdentity } from "./LivingIdentity";
-import { crewIdentityState, identityMembers } from "../lib/crewIdentity";
+import { crewIdentityState } from "../lib/crewIdentity";
+import { initialsOf } from "./Monogram";
 
-/** One stable Crew sculpture, with real member satellites and runtime-driven motion. */
+/** An agent's face: its initials in its own colour, the way a team tool shows a person. Its state
+ *  rides along as data-state for the frame around it; the face itself never moves. */
 export function CrewAvatar({ crew, state, label, className }: { crew: CrewInstance; state?: BotState; label?: string; className?: string }) {
-  return <LivingIdentity seed={`crew:${crew.id}`} name={crew.name} members={identityMembers(crew, state)} state={crewIdentityState(crew, state)} label={label} className={"agent-bot crew-avatar " + (className ?? "")} />;
+  return <svg className={"agent-bot crew-avatar crew-initials " + (className ?? "")} viewBox="0 0 32 32" data-state={crewIdentityState(crew, state)}
+    role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true} focusable="false">
+    <title>{crew.name}</title>
+    <text x="16" y="20.6" textAnchor="middle">{initialsOf(crew.name)}</text>
+  </svg>;
 }

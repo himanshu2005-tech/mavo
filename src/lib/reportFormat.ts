@@ -33,6 +33,11 @@ export function normalizeReportMarkup(input: string): string {
   // tab and "extbf", "\begin" as a backspace and "egin". Put them back.
   input = input.replace(/\t(?=ext(?:bf|it|tt|sc)?\{)/g, '\\t').replace(/\x08(?=egin\{)/g, '\\b').replace(/\f(?=rac\{)/g, '\\f');
   input = wordsNotMath(unescaped(input));
+  // Line breaks with spacing ("\\[0.5em]") and soft hyphens ("\-") before anything else: the
+  // "\[" inside a spaced break was read as an equation that never closed, and a whole answer
+  // showed as raw code. Only a real "\[" (not after another backslash) opens display math.
+  input = input.replace(/\\\\\[[\d.\s]*(?:em|ex|pt|mm|cm|in|bp|pc|mu)?\s*\][ \t]*/g, '\n')
+    .replace(/(?<!\\)\\-/g, '-');
   const items = /\\item\b/.test(input);
   const lists: { ordered: boolean; count: number }[] = [];
   const latex = /\\(?:section|subsection|textbf|emph|href|begin\{(?:document|itemize|enumerate)\})/.test(input);
@@ -58,7 +63,7 @@ export function normalizeReportMarkup(input: string): string {
     return latex ? formatted.replace(/\\\\(?:\[[^\]\n]*\])?[ \t]*\n?/g, '\n') : formatted;
   }
   // Protect code, equations and table environments before interpreting prose commands.
-  const protectedPart = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$)|\\\[[\s\S]*?(?:\\\]|$)|\\\([\s\S]*?\\\)|\$(?!\s)[^$\n]*?[\\^_{][^$\n]*?\$|\\begin\{(equation|align|gather|multline|tabular|array|matrix|pmatrix|bmatrix|cases)\*?\}[\s\S]*?\\end\{\1\*?\}/g;
+  const protectedPart = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$)|(?<!\\)\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\s)[^$\n]*?[\\^_{][^$\n]*?\$|\\begin\{(equation|align|gather|multline|tabular|array|matrix|pmatrix|bmatrix|cases)\*?\}[\s\S]*?\\end\{\1\*?\}/g;
   let result = '', at = 0;
   for (const match of input.matchAll(protectedPart)) {
     result += prose(input.slice(at, match.index)) + match[0];

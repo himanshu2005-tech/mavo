@@ -33,12 +33,26 @@ def read_storage_metrics(drive: str) -> dict:
     }
 
 
+def ran(operation: str, args: dict | None = None) -> str:
+    """One action as it ran: its tag and arguments, the way the model writes it."""
+    import json
+
+    return operation + (" " + json.dumps(args) if args else "")
+
+
+def clean_args(monitor) -> dict:
+    """windows.clean_temp's arguments for a computer agent's cleanup."""
+    return {
+        "older_than_days": monitor.clean_temp_days,
+        "empty_recycle_bin": bool(monitor.empty_recycle_bin),
+    }
+
+
 def describe_storage(metrics: dict, changed: bool = False) -> str:
     return (
-        f"{metrics['drive']} {metrics['storage_free_gb']:.2f} GB free "
-        f"({100 - metrics['storage_percent']:.1f}% free) "
-        f"of {metrics['storage_total_gb']:.1f} GB."
-        + ("" if changed else " Read-only check; no files changed.")
+        ran("device.storage", {"drive": str(metrics["drive"]).rstrip("\\/")})
+        + f"\n→ {metrics['storage_free_gb']:.2f} GB free of {metrics['storage_total_gb']:.1f} GB"
+        + f" · {metrics['storage_percent']:.0f}% used"
     )
 
 
@@ -113,27 +127,23 @@ def empty_recycle_bin() -> float:
 
 
 def describe_cleanup(done: dict, bin_gb: float | None) -> str:
-    age = "a day" if done["days"] == 1 else f"{done['days']} days"
-    text = f"Cleared {done['freed_gb']:.2f} GB of temp files ({done['deleted']} older than {age})"
+    out = f"deleted {done['deleted']} files · freed {done['freed_gb']:.2f} GB"
     if done["skipped"]:
-        text += f", leaving {done['skipped']} in use"
-    text += "."
+        out += f" · skipped {done['skipped']} in use"
     if bin_gb is not None:
-        text += f" Emptied the Recycle Bin ({bin_gb:.2f} GB)."
-    return text
+        out += f" · recycle bin emptied {bin_gb:.2f} GB"
+    args = {"older_than_days": done["days"], "empty_recycle_bin": bin_gb is not None}
+    return ran("windows.clean_temp", args) + "\n→ " + out
 
 
 def describe_metrics(metrics: dict) -> str:
     battery = metrics["battery_percent"]
-    power_state = "charging" if metrics["plugged_in"] else "on battery"
+    power = "charging" if metrics["plugged_in"] else "on battery"
     return (
-        f"CPU: {metrics['cpu_percent']:.0f}%\nMemory: {metrics['memory_percent']:.0f}%\n"
-        f"System drive used: {metrics['storage_percent']:.0f}%\n"
-        + (
-            "Battery: not available"
-            if battery is None
-            else f"Battery: {battery:.0f}% ({power_state})"
-        )
+        ran("device.read")
+        + f"\n→ cpu {metrics['cpu_percent']:.0f}% · memory {metrics['memory_percent']:.0f}%"
+        + f" · drive {metrics['storage_percent']:.0f}% used"
+        + (" · battery n/a" if battery is None else f" · battery {battery:.0f}% {power}")
     )
 
 
@@ -169,9 +179,8 @@ def describe_drain(drain: dict) -> str:
     left = drain["hours_left"]
     left_text = f"about {left:.0f} h left" if left >= 1.5 else f"about {left * 60:.0f} min left"
     return (
-        f"Battery draining fast: {drain['per_hour']:.0f}% an hour "
-        f"({drain['from']:.0f}% → {drain['to']:.0f}% in {drain['minutes']} min, unplugged), "
-        f"{left_text}."
+        f"→ battery draining {drain['per_hour']:.0f}%/h "
+        f"({drain['from']:.0f}% → {drain['to']:.0f}% in {drain['minutes']} min) · {left_text}"
     )
 
 

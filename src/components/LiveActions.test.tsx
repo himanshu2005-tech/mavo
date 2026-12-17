@@ -36,12 +36,20 @@ it("uses readable tool names and does not mark refused actions as done", () => {
   expect(row.state).toBe("failed");
 });
 
-it("offers a stop control and keeps technical work collapsed", () => {
-  const cycle = {run_id:"r",status:"running",started_at:new Date().toISOString(),steps:[],done:0,total:1,thoughts:[]} as unknown as CrewCycle;
+it("offers a stop control and shows each action as it runs, never folded away", () => {
+  const cycle = {run_id:"r",status:"running",started_at:new Date().toISOString(),steps:[],done:0,total:2,thoughts:[
+    {label:"",tool:"action",aid:"a1",op:"gmail.search",text:"Looking for interview emails",outcome:"done",result:"3 emails",who:"Inbox Reader"},
+    {label:"",tool:"action",aid:"a2",op:"tasks.create",text:"Adding the interview to your to-dos",outcome:"running",who:"Planner"},
+  ]} as unknown as CrewCycle;
   const html = renderToStaticMarkup(<LiveActions cycle={cycle} onStop={async () => {}} />);
   expect(html).toContain('aria-label="Stop this run"');
-  expect(html).toContain('<details class="la-work-details">');
-  expect(html).not.toContain('<details open');
+  expect(html).not.toContain("<details");
+  expect(html).toContain("Looking for interview emails");
+  expect(html).toContain('<span class="at-result">3 emails</span>');
+  // In a team, who is doing it heads its lines; no action names or permissions.
+  expect(html).toContain('class="at-who">Inbox Reader<');
+  expect(html).toContain('class="at-who">Planner<');
+  expect(html).not.toContain("gmail.search");
 });
 
 it("does not animate ongoing work while waiting for a human answer", () => {

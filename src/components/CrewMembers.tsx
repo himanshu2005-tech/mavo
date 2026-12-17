@@ -65,7 +65,9 @@ export function CrewMembers({crew,onSelect,expanded=false,onEdge,onModel}:{crew:
           </div>;
         })}</div>
       </li>)}</ol>
-      {composition&&<small className="crew-flow-note">Each agent sees only what its own step needs, and can use its own model.</small>}
+      {composition&&<small className="crew-flow-note">{(crew.configuration_plan as {pipeline?:string}|undefined)?.pipeline==='three_stage'
+        ? 'Each run: Mavo reads what this agent may read, it plans, a checker reviews any change, then Mavo makes only the changes you allowed.'
+        : 'Each agent sees only what its own step needs, and can use its own model.'}</small>}
     </>}
   </section>;
 }

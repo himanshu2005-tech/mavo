@@ -47,7 +47,7 @@ export function senderOf(name: string, known: boolean): { label: string; task: b
   // Only a one-time task's own names ("Build: ...", "One-time ab12cd ..."); anything else that is
   // not one of your agents now is an agent that was removed, not a task.
   if (!/^(one-time [0-9a-f]{4,8}\b|build\s*:|task\s*:)/i.test(name)) return { label: name, task: false, gone: true };
-  const label = name.replace(/^One-time [0-9a-f]{4,8}\s*/i, "").replace(/^(build|task)\s*:\s*/i, "").trim() || name;
+  const label = name.replace(/^One-time [0-9a-f]{4,8}\s*:?\s*/i, "").replace(/^(build|task)\s*:\s*/i, "").trim() || name;
   return { label, task: true };
 }
 

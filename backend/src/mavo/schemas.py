@@ -117,6 +117,12 @@ class ChatResponse(BaseModel):
     action_requests: list[dict] = []
 
 
+class ModelListRequest(BaseModel):
+    """The key being typed when adding a model; none: the service's saved key is used."""
+
+    api_key: SecretStr | None = Field(default=None, max_length=512)
+
+
 class ProviderConfigurationRequest(BaseModel):
     api_key: SecretStr = Field(min_length=8, max_length=512)
     default_model: str = Field(min_length=1, max_length=160)
@@ -558,6 +564,26 @@ class SuggestedAction(BaseModel):
     # False), True when they did not say. None for an action that can simply be undone.
     ask: bool | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def usual_names(cls, value):
+        """A model's usual names ("action", "ask_first", "sites") are these fields, not a reason
+        to refuse the whole design."""
+        if not isinstance(value, dict):
+            return value
+        aliases = {
+            "action": "operation", "name": "operation", "op": "operation",
+            "ask_first": "ask", "approve_first": "ask", "confirm": "ask",
+            "sites": "domains", "websites": "domains", "to": "recipients", "paths": "folders",
+            "why": "reason",
+        }
+        out = dict(value)
+        for said, field in aliases.items():
+            if said in out:
+                moved = out.pop(said)
+                out.setdefault(field, moved)
+        return out
+
     @field_validator("operation")
     @classmethod
     def supported_action(cls, value):
@@ -669,7 +695,27 @@ class CrewDraft(BaseModel):
         "Crew of one outcome shares it. Null for a lasting duty.",
     )
     model_config = {"extra": "forbid", "str_strip_whitespace": True}
-    template_id: str = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def usual_schedule_names(cls, value):
+        """A model's usual name for how often it runs ("interval_minutes") is that field, not
+        a reason to refuse the whole design."""
+        if isinstance(value, dict):
+            for name in ("interval_minutes", "every_minutes", "interval"):
+                if name in value and "review_interval_minutes" not in value:
+                    value = {**value, "review_interval_minutes": value[name]}
+                value = {k: v for k, v in value.items() if k != name} if name in value else value
+        return value
+
+    template_id: str = Field(
+        min_length=1,
+        max_length=64,
+        # Shown as the choices in the reply's format: models picked labels of their own.
+        json_schema_extra=lambda schema: schema.update(
+            enum=[t.id for t in __import__("mavo.crew_templates").crew_templates.CREW_TEMPLATES]
+        ),
+    )
     name: str = Field(
         min_length=1,
         max_length=80,
@@ -703,6 +749,17 @@ class CrewDraft(BaseModel):
     _known_connector_capabilities = field_validator("requested_connector_capabilities")(
         validate_capabilities
     )
+    # What each run gathers, within what limits (gather_limits.py): the calendar a week ahead,
+    # WhatsApp from the last day, one Slack channel. Read by code before the model thinks.
+    gather: dict[str, dict] = Field(default_factory=dict, max_length=8)
+
+    @field_validator("gather")
+    @classmethod
+    def _gather_limits(cls, value):
+        from mavo.gather_limits import check
+
+        return check(value)
+
     mail_sender: str | None = Field(default=None, max_length=160)
     mail_subject: str | None = Field(default=None, max_length=160)
     hotkey: str | None = Field(
@@ -785,7 +842,12 @@ class CrewDraft(BaseModel):
                             "capabilities": sorted(reads),
                         }
                     )
-        if self.composition and not self.leads_team and self.template_id != "computer":
+        if (
+            self.composition
+            and not self.leads_team
+            and self.template_id != "computer"
+            and not self.runs_in_three_stages()
+        ):
             from mavo.crew_composition import separate_access
 
             # Reading content others can write (mail, invites, pages) and changing things are
@@ -915,6 +977,12 @@ class CrewDraft(BaseModel):
                             "empty_recycle_bin": wants_recycle(self.responsibilities),
                         }
                     )
+            # Mavo itself frees the space on each check: the same deletion as an action too
+            # showed the person two rows for one thing ("old temp files", "Windows temp files").
+            if self.device_monitor.clean_temp_days:
+                self.requested_actions = [
+                    a for a in self.requested_actions if a.operation != "windows.clean_temp"
+                ]
         # An action is a check and then a follow-up that does it: a daily limit of 2 left the
         # shutdown at its check, out of budget, every day.
         if self.requested_actions and self.daily_call_limit < self.max_model_calls + 1:
@@ -939,11 +1007,40 @@ class CrewDraft(BaseModel):
         if "gmail:body" in capabilities:
             capabilities.add("gmail:read")
         self.requested_google_capabilities = sorted(capabilities)
-        if self.composition and self.trigger_type != "daily" and self.template_id != "computer":
+        if self.composition and self.runs_in_three_stages():
+            from mavo.crew_composition import as_one
+
+            # One agent: Mavo itself gathers, plans, checks and does (three_stage.py), so a
+            # team of cards here would show agents that never run on their own.
+            self.composition = as_one(self.composition)
+        elif self.composition and self.trigger_type != "daily" and self.template_id != "computer":
             from mavo.crew_composition import with_outcome_specialist
 
             self.composition = with_outcome_specialist(self.composition)
         return self
+
+    def runs_in_three_stages(self) -> bool:
+        """Whether this agent runs as gather, think, do (three_stage.fits)."""
+        import mavo.three_stage as three_stage
+        from mavo.crew_composition import working_agents
+
+        # A team: each member runs its own action loop and hands on to the next, so its members
+        # are real agents, not cards for one planner (two the person asked for became one).
+        if self.composition and len(working_agents(self.composition.agents)) > 1:
+            return False
+        return three_stage.ENABLED and three_stage.fits(
+            self.trigger_type or "",
+            self.template_id,
+            [
+                *(a.operation for a in self.requested_actions),
+                *(
+                    op
+                    for a in (self.composition.agents if self.composition else [])
+                    for op in a.actions
+                ),
+            ],
+            in_a_line=bool(self.depends_on or self.leads_team or self.lead or self.review),
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -979,6 +1076,8 @@ class CoordinatorDecision(BaseModel):
     reply: str = Field(min_length=1, max_length=8000)
     crew_proposal: CrewDraft | None = None
     questions: list[str] = Field(default_factory=list, max_length=3)
+    # The first question's answers, as buttons to tap: typing an answer is the hard part.
+    question_choices: list[str] = Field(default_factory=list, max_length=4)
     target_crew_id: str | None = Field(default=None, max_length=80)
     delegate_to: str | None = Field(default=None, max_length=80)
     instruction: str | None = Field(default=None, max_length=4000)

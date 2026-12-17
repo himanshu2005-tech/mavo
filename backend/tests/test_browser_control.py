@@ -259,7 +259,8 @@ def test_an_agent_that_searches_can_also_open_and_read_a_result():
         ],
     }
     actions = TaskPlan.model_validate(plan).steps[0].actions
-    assert {"browser.search", "browser.open", "browser.read"} <= set(actions)
+    # Public research reads its results without the browser (browser.fetch).
+    assert {"browser.search", "browser.fetch"} <= set(actions)
 
 
 def test_an_agent_can_go_back_to_the_list_after_opening_one_listing_and_forward_again():

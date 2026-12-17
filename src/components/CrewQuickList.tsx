@@ -10,7 +10,7 @@ import { identityColor, identityStyle } from "../lib/identityColors";
 import { runClock } from "../lib/runClock";
 import { limitOf } from "./LimitCard";
 
-const EVENTS = new Set(["gmail_message", "calendar_changed", "tasks_changed"]);
+const EVENTS = new Set(["gmail_message", "calendar_changed", "tasks_changed", "whatsapp_message"]);
 
 /** When a Crew does its next piece of work, as a person reads it: "in 12 min", "at 14:30",
  *  "tomorrow 09:00", "When mail arrives", or what it is waiting for. */

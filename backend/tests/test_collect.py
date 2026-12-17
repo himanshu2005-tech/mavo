@@ -162,7 +162,7 @@ def test_the_next_check_reports_only_what_is_new_and_does_not_reopen_known_pages
     clicked = [a for op, a in site.log if op == "browser.click"]
     assert len(clicked) == 1  # only the new listing is opened; the others' pages are known
     report = plain_report(second)
-    assert report.startswith(r"\textbf{1 new}") and "Recruit CRM" in report
+    assert report.startswith("**1 new**") and "Recruit CRM" in report
 
 
 def test_a_writer_that_invents_a_link_is_replaced_by_the_plain_report():

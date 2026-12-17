@@ -31,6 +31,9 @@ def reserve_read(factory, resource):
         session.commit()
 
 
+MAX_CONTACT_PAGES = 5  # up to 5,000 contacts
+
+
 async def fetch_metadata(pool, resource):
     if resource == "drive":
         params = {
@@ -57,11 +60,12 @@ async def fetch_metadata(pool, resource):
             for item in rows[:100]
             if isinstance(item, dict) and item.get("id")
         ]
-    data = await pool.get(
-        "contacts",
-        "/people/me/connections",
-        {
-            "pageSize": 100,
+    # Every page: the first 100 alone, sorted by first name, left out "Mummy" and most of a
+    # person's contacts, so an agent asked to message someone could never find their number.
+    rows, token = [], None
+    for _ in range(MAX_CONTACT_PAGES):
+        params = {
+            "pageSize": 1000,
             "personFields": "names,emailAddresses,phoneNumbers",
             "sources": "READ_SOURCE_TYPE_CONTACT",
             "sortOrder": "FIRST_NAME_ASCENDING",
@@ -69,12 +73,22 @@ async def fetch_metadata(pool, resource):
                 "nextPageToken,connections(resourceName,names(displayName),"
                 "emailAddresses(value),phoneNumbers(value))"
             ),
-        },
-    )
+        }
+        if token:
+            params["pageToken"] = token
+        data = await pool.get("contacts", "/people/me/connections", params)
+        page = data.get("connections", [])
+        if not isinstance(page, list):
+            raise GoogleConnectionError("Google returned invalid Contacts data")
+        rows += page
+        token = data.get("nextPageToken")
+        if not token:
+            break
+    data = {"connections": rows}
     rows = data.get("connections", [])
     if not isinstance(rows, list):
         raise GoogleConnectionError("Google returned invalid Contacts data")
-    for item in rows[:100]:
+    for item in rows:
         if (
             not isinstance(item, dict)
             or not isinstance(item.get("resourceName"), str)
@@ -100,6 +114,6 @@ async def fetch_metadata(pool, resource):
                 if isinstance(v, dict)
             ],
         }
-        for item in rows[:100]
+        for item in rows
         if isinstance(item, dict) and item.get("resourceName")
     ]

@@ -154,6 +154,7 @@
 .access-row .map-icon { width: 26px; height: 26px; }
 .access-label { display: block; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .access-hint { display: block; font-size: 11px; color: var(--warn); }
+.access-hint[data-tone="info"] { color: var(--text-muted, var(--muted)); }
 .access-more { align-self: flex-start; font-size: 12px !important; }
 .access-loading { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); }
 .access-step { margin: 2px 0 8px 36px; padding: 10px 12px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--muted); }
@@ -744,3 +745,7 @@ button.inbox-name:hover { color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .live-steps li[data-status=running] .live-step-mark { animation: none; } }
 
 .check-note { margin: 8px 0; padding: 7px 10px; border-radius: 5px; font-size: 12.5px; color: var(--muted); background: var(--fill); }
+
+/* Which way an agent works: Solo agent, Team, One-time task (lib/runKind). */
+.kind-tag { flex: none; margin-left: auto; padding: 0 7px; border-radius: 4px; font-size: 10.5px; line-height: 18px; color: var(--muted); box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .12); white-space: nowrap; }
+.activity-section-head .kind-tag + span { margin-left: 8px; }

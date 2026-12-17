@@ -1,26 +1,14 @@
-import { motion } from "motion/react";
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, type ReactNode } from "react";
 
-/** The number of the section a page belongs to (Settings is 03…), shown large and faint beside
- *  its title, as setup shows its steps. Given by the sheet that lists the sections. */
+/** Kept for pages that still provide it; the header no longer shows a section number. */
 export const SectionNumber = createContext<number | null>(null);
 
-const rise = { hidden: { opacity: 0, y: 12 }, shown: { opacity: 1, y: 0, transition: { duration: .5, ease: [.16, 1, .3, 1] } } } as const;
-
-/** The top of a page: a small grey label, a large title, one quiet line, and the section's
- *  number low and faint on the right. Each part rises in, one after another. */
+/** The top of a page: its title, one quiet line saying what it is for, and its actions. */
 export function PageHeader({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode; scene?: string }) {
-  const number = useContext(SectionNumber);
   return (
-    <header aria-label={eyebrow} className="hero hero-assistant">
-      <motion.div className="hero-copy" initial="hidden" animate="shown" variants={{ shown: { transition: { staggerChildren: .07 } } }}>
-        <motion.p className="hero-eyebrow" variants={rise}>{eyebrow}</motion.p>
-        <motion.h1 variants={rise}>{title}</motion.h1>
-        <motion.p className="hero-line" variants={rise}>{description}</motion.p>
-        {action && <motion.div className="page-header-actions hero-actions" variants={rise}>{action}</motion.div>}
-      </motion.div>
-      {number !== null && <motion.span className="hero-numeral" aria-hidden="true" initial={{ opacity: 0, x: 32 }} animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: .9, ease: [.16, 1, .3, 1] }}>{String(number).padStart(2, "0")}</motion.span>}
+    <header aria-label={eyebrow} className="page-bar">
+      <div><h1>{title}</h1><p>{description}</p></div>
+      {action && <div className="page-bar-tools page-header-actions">{action}</div>}
     </header>
   );
 }

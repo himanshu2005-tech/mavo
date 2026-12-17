@@ -8,6 +8,7 @@ BROWSER_CARDS = {
     "browser.navigate",
     "browser.read",
     "browser.search",
+    "browser.fetch",
     "browser.click",
     "browser.fill",
     "browser.select",
@@ -26,6 +27,7 @@ def card_of(operation: str, arguments: dict | None, outcome: dict) -> dict | Non
     """The card for one finished browser step, or None for a step not worth a card."""
     if operation not in BROWSER_CARDS:
         return None
+    links: list[dict] = []
     args = arguments or {}
     result = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
     status = outcome.get("status")
@@ -59,7 +61,19 @@ def card_of(operation: str, arguments: dict | None, outcome: dict) -> dict | Non
         )
     elif operation == "browser.search":
         about = str(args.get("query") or "")[:120]
-        said = f"{len(result.get('results') or [])} results" if isinstance(result, dict) else ""
+        found = result.get("results") or [] if isinstance(result, dict) else []
+        said = f"{len(found)} results"
+        if result.get("engine"):
+            said += f" (from {result['engine']})"
+        # The results themselves, to open on the card: "10 results" alone showed nothing.
+        links = [
+            {"title": str(item.get("title") or "")[:160], "url": str(item["url"])[:2000]}
+            for item in found[:10]
+            if isinstance(item, dict) and str(item.get("url") or "").startswith("https://")
+        ]
+    elif operation == "browser.fetch":
+        about = title or page
+        said = page
     else:
         about = str(outcome.get("target_summary") or args.get("ref") or "")[:120]
         said = page
@@ -68,7 +82,7 @@ def card_of(operation: str, arguments: dict | None, outcome: dict) -> dict | Non
         state, said = "asked", f"{wall.get('host') or 'The site'} may need you to sign in"
     if state == "failed":
         said = str(outcome.get("error") or "It did not work.")[:200]
-    return {
+    card = {
         "label": f"{operation.split('.')[1].replace('_', ' ')} {page}".strip()[:120],
         "text": said,
         "tool": operation,
@@ -76,3 +90,6 @@ def card_of(operation: str, arguments: dict | None, outcome: dict) -> dict | Non
         "about": about,
         "result": said,
     }
+    if operation == "browser.search" and state == "done" and links:
+        card["links"] = links
+    return card

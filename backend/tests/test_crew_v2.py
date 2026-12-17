@@ -1195,3 +1195,119 @@ def test_a_crew_run_cut_off_by_mavo_closing_is_stopped_not_replayed_unless_it_ch
         else:
             assert run.status == "stopped" and "Nothing was changed" in run.error
             assert run.steps[0]["status"] == "stopped" and run.steps[0]["interrupted"]
+
+
+def test_each_team_agent_has_its_own_readable_name(tmp_path):
+    """"_agent_<id>" in the logs and on the screens that show who did something: now the
+    agent's name and its team's, unique in the team."""
+    factory = make_session(tmp_path)
+    with factory() as session:
+        crew = seed(session)
+        set_composition(session, crew, composition(
+            spec("find"), spec("check", depends_on=["find"]),
+            {**spec("again", depends_on=["check"]), "name": "Find"},
+        ))
+        names = [worker_for(session, crew, a).name for a in crew.agents]
+        assert names == ["Find (find) · Internships", "Check · Internships", "Find (again) · Internships"]
+        assert not any(n.startswith("_agent_") for n in names)
+        crew.name = "Daily Internships"
+        assert worker_for(session, crew, crew.agents[1]).name == "Check · Daily Internships"
+        # An agent with its team's own name: never that name (names are unique, and every run
+        # of "Credits Sentinel" failed on it), nor said twice.
+        crew.name = "Check"
+        assert worker_for(session, crew, crew.agents[1]).name == "Check (agent)"
+        session.flush()
+    factory.kw["bind"].dispose()
+
+
+@pytest.mark.parametrize("saver_on", [True, False])
+def test_a_team_follows_the_same_agent_rules_as_a_one_time_task(planning, monkeypatch, saver_on):
+    """One architecture for every agent. A team's researcher is given Mavo's research rounds
+    (search, read, judge, repeat) before its job; each agent is told its own part; and an
+    agent there to make something that made nothing is not "done"."""
+    from mavo.tasks import DO_FROM_NOTES
+
+    client, auth, _, _ = planning
+    runtime = setup(client, auth)
+    prompts = []
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        prompts.append((system or "") + "\n" + messages[-1]["content"])
+        return json.dumps(
+            dict(
+                state="wait_for_next_review",
+                summary="Here is the work.",
+                next_step="",
+                notification=None,
+                question=None,
+                actions=[],
+            )
+        )
+
+    class Found:
+        read = ["https://example.org/syllabus"]
+
+        def text(self, room=None):
+            return "[1] https://example.org/syllabus: Algorithms carries 8 marks."
+
+    researched = []
+
+    async def research(self, run_id, plan, step, inputs, route=None):
+        researched.append(step.id)
+        return Found()
+
+    runtime.router.chat = chat
+    monkeypatch.setattr(type(runtime.task_runner), "research", research)
+    with runtime.factory() as session:
+        crew = CrewInstance(
+            name="Study team",
+            template_id="research",
+            responsibilities="Find the syllabus weights and save a study file",
+            route_id=session.scalar(select(ModelRoute.id)),
+            provider="ollama",
+            model="m",
+            is_running=True,
+            permissions=["model:invoke"] + [f"action:{op}" for op in ("browser.search", "browser.fetch", "browser.open", "browser.read", "files.write")],
+            trigger_type="interval",
+        )
+        session.add(crew)
+        session.flush()
+        set_composition(
+            session,
+            crew,
+            composition(
+                spec("finder", actions=["browser.search", "browser.fetch"]),
+                spec("saver", actions=["files.write"], depends_on=["finder"]),
+            ),
+        )
+        crew_id = crew.id
+        if saver_on:
+            from mavo.database import WorkspaceSetting
+
+            session.add(WorkspaceSetting(
+                key=runtime.actions.rules.key("files.write", crew.id),
+                value={"enabled": True, "mode": "unrestricted", "revision": "t"},
+            ))
+        session.commit()
+    assert client.portal.call(dispatch, runtime, crew_id)
+    with runtime.factory() as session:
+        run_id = session.scalar(select(TaskRun.id).where(TaskRun.crew_id == crew_id))
+    run = wait(client, auth, run_id)
+    assert researched == ["finder"]  # only the agent whose web need is search-and-read
+    if not saver_on:
+        # What it is there to make is off for this Crew: said at once, nothing asked.
+        step = next(s for s in run["steps"] if s["id"] == "saver")
+        assert run["status"] == "needs_you" and step["status"] == "blocked"
+        assert "off for this Crew in Action rules" in run["error"], run
+        assert not any(p.startswith("You are Saver") for p in prompts)
+        return
+    finder = next(p for p in prompts if p.startswith("You are Finder"))
+    assert "Algorithms carries 8 marks" in finder and DO_FROM_NOTES[:40] in finder
+    assert "YOUR PART" in finder and "Your answer goes to" in finder
+    assert "Done by the other steps, not you: Saver." in finder
+    saver = [p for p in prompts if p.startswith("You are Saver")]
+    assert saver and "YOUR PART" in saver[0] and "last step" in saver[0]
+    # It wrote a file? No: it answered without making it, was sent back, and did not pass.
+    assert run["status"] != "done", run
+    step = next(s for s in run["steps"] if s["id"] == "saver")
+    assert "without making anything" in (step.get("error") or ""), step

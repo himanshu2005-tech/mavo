@@ -5,7 +5,7 @@
  * person asked for, and an action that needs limits it does not have yet (which sites, which
  * folders, which recipients) is not switched on blindly: it asks to be set up instead. */
 import type { ActionRule } from "../components/ActionAccessEditor";
-import { ACTION_LABELS, opsFor, wiring } from "../components/crewWiring";
+import { ACTION_LABELS, CONNECTED_APPS, opsFor, wiring } from "../components/crewWiring";
 import type { CrewInstance, GoogleCapability } from "../types";
 import { api } from "./api";
 import { scopeField } from "./actionRuleInput";
@@ -31,11 +31,20 @@ const GOOGLE_READS: Record<string, [string, string]> = {
 const GOOGLE_ACTION_CAP: Record<string, GoogleCapability> = {
   "gmail.send": "gmail:send", "gmail.draft": "gmail:modify", "gmail.tidy": "gmail:modify", "calendar.edit": "calendar:write", "tasks.edit": "tasks:write",
 };
-const RISKY = new Set(["gmail.send", "gmail.tidy", "calendar.edit", "tasks.edit", "windows.sleep", "windows.shutdown", "windows.apps", "terminal.run", "project.run", "project", "web.act", "files.organise"]);
+const RISKY = new Set(["whatsapp.write", "notion.write", "slack.write", "gmail.send", "gmail.tidy", "calendar.edit", "tasks.edit", "windows.sleep", "windows.shutdown", "windows.apps", "terminal.run", "project.run", "project", "web.act", "files.organise"]);
 export const isRisky = (key: string) => RISKY.has(key) || key.startsWith("act:");
 // Actions whose rule has nothing to limit: on means on.
 const PC_CONTROLS = ["windows.lock", "windows.volume", "windows.media", "windows.speak"];
 const NO_SCOPE = new Set(["windows.sleep", "windows.shutdown", ...PC_CONTROLS]);
+
+/** "whatsapp" or "whatsapp.write" -> "whatsapp": a connected app's switch. */
+const appOf = (key: string) => { const [app, part] = key.split("."); return app in CONNECTED_APPS && (part === undefined || part === "write") ? app : null; };
+const appCap = (key: string) => `${key.split(".")[0]}:${key.endsWith(".write") ? "write" : "read"}`;
+/** Every connector grant it has (GitHub, feeds, WhatsApp, Notion, Slack): the backend replaces them as one list. */
+const connectorCaps = (crew: Pick<CrewInstance, "permissions">) => (crew.permissions ?? []).filter(p => {
+  const [scope, kind] = p.split(":");
+  return scope === "github" || scope === "feeds" || (scope in CONNECTED_APPS && (kind === "read" || kind === "write"));
+});
 
 const googleCaps = (crew: Pick<CrewInstance, "permissions">): GoogleCapability[] =>
   (crew.permissions ?? []).filter(p => p.startsWith("google:")).map(p => p.slice(7) as GoogleCapability);
@@ -56,6 +65,8 @@ export function accessOptions(crew: CrewInstance, ctx: AccessContext): AccessOpt
   const computer = crew.template_id === "computer";
   for (const [svc, [label, icon]] of Object.entries(GOOGLE_READS))
     if (ctx.google.includes(`${svc}:read`)) add({ key: "google." + svc, label, icon, kind: "resource" });
+  for (const [app, { read }] of Object.entries(CONNECTED_APPS))
+    if (ctx.connectors.includes(`${app}:read`)) add({ key: app, label: read[0], icon: read[1], kind: "resource" });
   if (ctx.connectors.some(c => c.startsWith("feeds:"))) add({ key: "feeds", label: "News feeds", icon: "rss", kind: "resource" });
   if (ctx.connectors.some(c => c.startsWith("github:"))) add({ key: "github", label: "GitHub", icon: "code", kind: "resource" });
   add({ key: "weather", label: "Weather", icon: "weather", kind: "resource", blocked: ctx.weather ? undefined : "Weather is off for Mavo" });
@@ -64,6 +75,8 @@ export function accessOptions(crew: CrewInstance, ctx: AccessContext): AccessOpt
   add({ key: "notes", label: "Notes", icon: "notes", kind: "resource" });
   add({ key: "files", label: "Folders", icon: "files", kind: "resource" });
   add({ key: "notify", label: "Desktop alerts", icon: "bell", kind: "action" });
+  for (const [app, { write }] of Object.entries(CONNECTED_APPS))
+    if (ctx.connectors.includes(`${app}:write`)) add({ key: app + ".write", label: write[0], icon: write[1], kind: "action" });
   if (computer) add({ key: "device.clean", label: "Free up space", icon: "trash", kind: "action" });
   for (const [key, cap] of Object.entries(GOOGLE_ACTION_CAP))
     if (ctx.google.includes(cap)) add({ key, label: ACTION_LABELS[key][0], icon: ACTION_LABELS[key][1], kind: "action" });
@@ -113,8 +126,17 @@ export async function changeAccess(crew: CrewInstance, key: string, enabled: boo
     await saveGoogle(enabled ? [...new Set([...caps, `${svc}:read` as GoogleCapability])] : caps.filter(c => !c.startsWith(svc + ":")));
     return { done: true };
   }
+  const app = appOf(key);
+  if (app) {
+    // Its rules first (they may need limits, e.g. who it may message), then the grant.
+    if (enabled) { const ruled = await setRules(crew.id, opsFor(key), true); if ("setup" in ruled) return ruled; }
+    const cap = appCap(key), mine = connectorCaps(crew);
+    await api.updateCrew(crew.id, { connector_capabilities: enabled ? [...new Set([...mine, cap])] : mine.filter(c => c !== cap) });
+    if (!enabled) await setRules(crew.id, opsFor(key), false);
+    return { done: true };
+  }
   if (key === "feeds" || key === "github") {
-    const mine = (crew.permissions ?? []).filter(p => p.startsWith("github:") || p.startsWith("feeds:"));
+    const mine = connectorCaps(crew);
     const kept = mine.filter(p => !p.startsWith(key + ":"));
     const added = enabled ? ctx.connectors.filter(c => c.startsWith(key + ":") && c.endsWith(":read")) : [];
     await api.updateCrew(crew.id, { connector_capabilities: [...kept, ...added] });
@@ -154,6 +176,7 @@ export async function saveSetup(crew: CrewInstance, key: string, op: string, rul
     const shared = field && otherField === field ? { [field]: rule[field] } : {};
     await api.saveActionPolicy(other, { ...current, enabled: true, mode: rule.mode, ...shared }, crew.id);
   }
+  if (appOf(key) && !connectorCaps(crew).includes(appCap(key))) await api.updateCrew(crew.id, { connector_capabilities: [...connectorCaps(crew), appCap(key)] });
   const cap = GOOGLE_ACTION_CAP[key];
   if (cap && !googleCaps(crew).includes(cap)) await api.updateCrew(crew.id, { google_capabilities: [...googleCaps(crew), cap], google_resources: googleCaps(crew).filter(c => c.endsWith(":read")).map(c => c.split(":")[0]) as never });
   return { done: true };
@@ -168,6 +191,7 @@ export function poolIdFor(key: string): string | null {
   if (key === "notes" || key.startsWith("notes.")) return "notes";
   if (key === "files" || key.startsWith("files.")) return "files";
   if (key.startsWith("windows.")) return "windows";
+  if (appOf(key)) return key.split(".")[0];
   if (key.startsWith("gmail.")) return "gmail";
   if (key === "calendar.edit") return "calendar";
   if (key === "tasks.edit") return "tasks";

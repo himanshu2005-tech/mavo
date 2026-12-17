@@ -121,12 +121,25 @@ def teammates(session, crew_id: str | None, inputs: dict, limit: int = 10) -> li
             for other in list(linked.values())
         ):
             linked[row.id] = row
+    # What they DID: their changes. Their searches and page reads only matched by time.
+    from mavo.action_loop import catalog
+
+    entries = catalog()
+    # Nor work on this computer (commands, files, windows): never about a mail or a person,
+    # it matched by the workplace path's words, and one install filled the list.
+    linked = {
+        k: r
+        for k, r in linked.items()
+        if not (entries.get(r.operation) and entries[r.operation].read_only)
+        and r.operation.split(".")[0] not in {"terminal", "windows", "files", "project", "helper"}
+    }
     out = []
     for row in sorted(linked.values(), key=lambda r: aware(r.created_at))[-limit:]:
         args = row.arguments or {}
+        name = row.crew_name or "another agent"
         out.append(
             {
-                "agent": row.crew_name or "another agent",
+                "agent": "a one-time task" if name.startswith("One-time access") else name,
                 "did": CATALOG.get(row.operation, ("", row.operation))[1],
                 "about": row.target_summary or args.get("summary") or args.get("subject") or "",
                 **({"to": args["to"]} if args.get("to") else {}),
@@ -135,6 +148,64 @@ def teammates(session, crew_id: str | None, inputs: dict, limit: int = 10) -> li
                     if args.get("start")
                     else {}
                 ),
+                "status": "done" if row.status == "completed" else "waiting for the person's OK",
+                "at": aware(row.created_at).astimezone().strftime("%a %d %b, %I:%M %p"),
+            }
+        )
+    return out
+
+
+def own_work(session, crew_id: str | None, inputs: dict, limit: int = 8) -> list[dict]:
+    """What THIS agent already did this week about what this run is about: its own case log.
+
+    An interview agent offered Rahul two times, and when he chose one its checker refused the
+    confirmation ("no evidence of that agreement"): the run had his answer, not its own offer.
+    Asked by the person to send him a link, it no longer knew which thread or address. Linked
+    as teammates() links (thread, address, name); with nothing gathered (the person answering
+    it), its latest own work."""
+    from mavo.action_rules import CATALOG
+
+    if not crew_id:
+        return []
+    since = utcnow() - WINDOW
+    rows = [
+        r
+        for r in session.scalars(
+            select(ActionRequest)
+            .where(ActionRequest.crew_id == crew_id)
+            .order_by(ActionRequest.created_at)
+        )
+        if r.status in LIVE and aware(r.created_at) >= aware(since)
+    ]
+    items = items_of(inputs)
+    if items:
+        exact, names, topic = links_of_items(items)
+        rows = [
+            r
+            for r in rows
+            if (lambda ids, said: ids & exact or said & names or len(said & topic) >= 2)(
+                *action_links(r)
+            )
+        ]
+    out = []
+    for row in rows[-limit:]:
+        args = row.arguments or {}
+        wrote = args.get("body") or args.get("text") or args.get("description") or ""
+        out.append(
+            {
+                "did": CATALOG.get(row.operation, ("", row.operation))[1],
+                "about": row.target_summary or args.get("summary") or args.get("subject") or "",
+                **{
+                    k: args[k]
+                    for k in ("to", "thread_id", "message_id", "in_reply_to")
+                    if args.get(k)
+                },
+                **(
+                    {"when": f"{args.get('start')} to {args.get('end')}"}
+                    if args.get("start")
+                    else {}
+                ),
+                **({"you_wrote": str(wrote)[:500]} if wrote else {}),
                 "status": "done" if row.status == "completed" else "waiting for the person's OK",
                 "at": aware(row.created_at).astimezone().strftime("%a %d %b, %I:%M %p"),
             }

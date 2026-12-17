@@ -175,7 +175,9 @@ class WorkerPlanning:
         replacement graph is never implicitly extended. Pending effects still block new work.
         """
         operation = action.operation
-        if operation not in {"browser.open", "browser.read", "browser.search", "browser.navigate"}:
+        if operation not in {
+            "browser.open", "browser.read", "browser.search", "browser.navigate", "browser.fetch"
+        }:
             return
         if operation not in READ_ACTIONS:
             return
@@ -538,6 +540,17 @@ class WorkerPlanning:
         if checkpoint.state != "wait_for_next_review":
             return
         accepted = {"done", "proposed", "previewed", "skipped"}
+        # A change Mavo refused or that failed is settled: its outcome is known and the agent was
+        # shown it. A meeting agent's booking was refused (the slot was busy), every finish was
+        # then refused as "unresolved", and it inspected the same refusal 41 times until it ran
+        # out of steps with its reply to the sender already held for its checker.
+        settled_writes = {
+            key for key, outcome in self.state.value["writes"].items()
+            if outcome in {"refused", "failed", "superseded"}
+        }
+        for s in self.state.value["steps"]:
+            if s["status"] == "blocked":
+                s["status"] = "skipped"
         status = {x["id"]: x for x in self.state.value["steps"]}
         # A look it did not take changes nothing: finishing without it leaves no half-made
         # change behind, which is what this check guards. An agent rewrote its plan each turn
@@ -561,13 +574,24 @@ class WorkerPlanning:
                 ):
                     s["status"] = "done"  # the checkpoint itself, not a claim about tool work
                     settled = True
-        if any(s["status"] not in accepted for s in self.state.value["steps"]):
-            raise ValueError(
-                "The strategy has unfinished work; continue or revise it before finishing"
-            )
+        unfinished = [s for s in self.state.value["steps"] if s["status"] not in accepted]
+        if unfinished:
+            # Refused once, it is told and may go on. Refused again with nothing done in between,
+            # going on is only a loop: it finishes with what it has, as partial, and says so.
+            moved = self.state.progress()
+            if self.state.value.get("finish_refused_at") != moved:
+                self.state.value["finish_refused_at"] = moved
+                self.save()
+                raise ValueError(
+                    "The strategy has unfinished work: "
+                    + ", ".join(f'"{s["id"]}" ({s["tool"]})' for s in unfinished[:4])
+                    + ". Do it now, or finish again to report what is done and what is not."
+                )
+            for s in unfinished:
+                s["status"] = "skipped"
+            settled_writes.add("unfinished")
         if any(
-            s in {"running", "waiting", "unknown", "refused", "failed"}
-            for s in self.state.value["writes"].values()
+            s in {"running", "waiting", "unknown"} for s in self.state.value["writes"].values()
         ):
             raise ValueError("A change is unresolved; inspect its actual outcome before finishing")
         values = self.state.value["writes"].values()
@@ -576,6 +600,8 @@ class WorkerPlanning:
             if "proposed" in values
             else "previewed"
             if "previewed" in values
+            else "partial"
+            if settled_writes
             else "completed"
         )
         self.state.value["verification"] = (

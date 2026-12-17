@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from mavo.database import ActionRequest, CrewInstance, utcnow
 from mavo.shared_memory import add_fact
-from mavo.team_memory import recall, teammates
+from mavo.team_memory import own_work, recall, teammates
 from tests.test_actions import action_env  # noqa: F401
 from tests.test_three_stage import run
 
@@ -197,3 +197,83 @@ def test_who_the_person_is_goes_with_every_run(action_env):
     run(action_env, chat, actions=())
     assert "My name is Himu" in prompts[0] and "short and direct" in prompts[0]
     assert "Cult Fit" not in prompts[0]
+
+
+def test_an_agent_knows_what_it_already_did_and_teammates_never_list_it(action_env):
+    """An interview agent offered Rahul times, and when he chose one its checker refused the
+    confirmation: the run had his answer, never its own offer."""
+    client, _, _, _ = action_env
+    runtime = client.app.state.crew_runtime
+    with runtime.factory() as session:
+        steward = steward_did(session)
+        session.commit()
+        rahul = {"get_gmail": json.dumps({"items": [RAHUL]})}
+        mine = own_work(session, steward.id, rahul)
+        assert {m["about"] for m in mine} == {"Re: Meeting Request"}  # linked: not the gym
+        sent = mine[0]
+        assert sent["to"] == "rahul@example.com" and sent["thread_id"] == "t-rahul"
+        assert sent["you_wrote"] == "Fri 3:30 works." and sent["status"] == "done"
+        # The person answering it (nothing gathered): its latest work, the gym included.
+        assert "Gym" in {m["about"] for m in own_work(session, steward.id, {})}
+        assert teammates(session, steward.id, rahul) == []  # its own work is not a teammate's
+        assert own_work(session, None, rahul) == []
+
+
+def test_the_planner_and_checker_see_its_own_earlier_offer(action_env, monkeypatch):
+    import tests.test_three_stage as three
+
+    plain = three.seed
+
+    def seeded(session):
+        crew = plain(session)
+        session.flush()
+        session.add(
+            ActionRequest(
+                crew_id=crew.id,
+                crew_name=crew.name,
+                operation="gmail.send",
+                arguments={
+                    "to": "rahul@example.com",
+                    "subject": "Re: Meeting Request",
+                    "body": "Would Fri 2:30 or Mon 11:00 suit you?",
+                    "thread_id": "t-rahul",
+                },
+                status="completed",
+                account_subject="local",
+                source="agent",
+                fingerprint="offer",
+                policy_revision="r",
+                created_at=utcnow() - timedelta(hours=1),
+                target_summary="Re: Meeting Request",
+            )
+        )
+        return crew
+
+    monkeypatch.setattr(three, "seed", seeded)
+    seen = []
+
+    async def chat(provider, model, messages, system=None, credential_id=None):
+        if "You organise a Mavo agent's work" in (system or ""):
+            return json.dumps({"playbooks": []})
+        seen.append(messages[-1]["content"])
+        return json.dumps({"report": "Rahul chose Mon 11:00.", "alert": None, "actions": []})
+
+    reply = {**RAHUL, "id": "m2", "snippet": "Mon 11:00 works for me."}
+    result, runtime, crew_id = run(
+        action_env,
+        chat,
+        actions=(),
+        mail=[reply],
+        permissions=["model:invoke", "google:gmail:read"],
+    )
+    assert result["status"] == "done", result
+    assert "WHAT YOU ALREADY DID" in seen[0] and "Would Fri 2:30 or Mon 11:00" in seen[0]
+    assert "WHAT YOUR TEAMMATES DID" not in seen[0]
+    with runtime.factory() as session:
+        from sqlalchemy import select
+
+        from mavo.database import TaskRun
+
+        steps = session.scalar(select(TaskRun).where(TaskRun.crew_id == crew_id)).steps
+    think = next(s for s in steps if s["id"] == "think")
+    assert any(f.get("to") == "rahul@example.com" for f in think.get("facts") or [])

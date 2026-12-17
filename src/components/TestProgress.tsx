@@ -1,5 +1,5 @@
 import { Check, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { FirstRunResult } from "../lib/firstRun";
 import { parseTime } from "../lib/time";
 
@@ -23,7 +23,11 @@ export function TestProgress({ run }: { run: FirstRunResult }) {
       </li>)}
     </ol> : <p className="tp-now"><i className="tp-spin" aria-hidden="true" />Getting ready</p>}
     {live?.now && <p className="tp-now"><i className="tp-spin" aria-hidden="true" />{live.now}</p>}
-    {started && <p className="tp-time">{clock(elapsed)} so far{run.limit_seconds ? ` · it stops by itself at ${clock(run.limit_seconds)}` : ""}</p>}
+    {started && run.explore && run.limit_seconds ? <div className="tp-explore" role="timer" aria-label={`Exploring, ${clock(elapsed)} of ${clock(run.limit_seconds)}`}>
+      <p><b>Exploring the site</b><span>{clock(Math.min(elapsed, run.limit_seconds))} of {clock(run.limit_seconds)}</span></p>
+      <i style={{ ["--done" as string]: Math.min(1, elapsed / run.limit_seconds) } as CSSProperties} data-late={elapsed / run.limit_seconds > .75 || undefined} />
+      <small>If it can't find its page by then, you can show it the way once.</small>
+    </div> : started && <p className="tp-time">{clock(elapsed)} so far{run.limit_seconds ? ` · it stops by itself at ${clock(run.limit_seconds)}` : ""}</p>}
   </div>;
 }
 

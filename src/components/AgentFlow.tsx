@@ -1,6 +1,8 @@
-import { ArrowDown, Bell, Brain, CalendarDays, CalendarPlus, Check, CircleDot, Clock3, CloudSun, FileText, Globe, ListChecks, ListPlus, Mail, MailPlus, Newspaper, PenLine, Send, Users, X, type LucideIcon } from "lucide-react";
+import { actionName } from "../lib/plainWords";
+import { ArrowDown, Bell, Brain, CalendarDays, CalendarPlus, Check, CircleDot, Clock3, CloudSun, FileText, Globe, ListChecks, ListPlus, Mail, MailPlus, MessageCircle, MessagesSquare, Newspaper, PenLine, Send, Users, X, type LucideIcon } from "lucide-react";
 import type { CrewInstance } from "../types";
 import { triggerLine } from "./CrewCard";
+import { appReads } from "./crewWiring";
 import { titles as actionTitles } from "./GoogleActionsPanel";
 
 /** One stage of a run in three stages, live (from the backend's live cycle). */
@@ -25,6 +27,9 @@ const SOURCES: Record<string, { name: string; reads: string; unit: string; icon:
   weather: { name: "Weather", reads: "Today's forecast where you are", unit: "forecasts", icon: CloudSun },
   news: { name: "Mavo News", reads: "New headlines on its topics", unit: "headlines", icon: Newspaper },
   memory: { name: "What you told Mavo", reads: "Facts you asked Mavo to remember", unit: "facts", icon: Brain },
+  notion: { name: "Notion", reads: "The page its job names, found and read", unit: "pages", icon: FileText },
+  slack: { name: "Slack", reads: "The channel or messages its setup names", unit: "messages", icon: MessagesSquare },
+  whatsapp: { name: "WhatsApp", reads: "Your recent messages", unit: "messages", icon: MessageCircle },
 };
 const source = (id: string) => SOURCES[id.startsWith("feeds:") ? "news" : id] ?? { name: id, reads: "", unit: "items", icon: Globe };
 
@@ -34,6 +39,7 @@ function actionIcon(op: string): LucideIcon {
   if (op.startsWith("gmail.")) return MailPlus;
   if (op.startsWith("calendar.")) return CalendarPlus;
   if (op.startsWith("tasks.")) return ListPlus;
+  if (op.startsWith("notion.")) return PenLine;
   return CircleDot;
 }
 
@@ -46,8 +52,12 @@ function shape(crew: CrewInstance) {
   for (const s of ["gmail", "calendar", "tasks", "contacts", "drive"]) if (caps.has(`google:${s}:read`)) reads.push(s);
   if ([...caps].some(c => c.startsWith("feeds:"))) reads.push("news");
   if (caps.has("weather:read") || draft.requested_weather) reads.push("weather");
+  const asked = [...new Set([...(draft.requested_actions ?? []).map(a => a.operation), ...(plan.composition?.agents ?? []).flatMap(a => a.actions ?? [])])].filter(op => op && op !== "user.remind");
+  // A look into an app (Search Notion, Read a Slack thread) is gathered before it decides, not
+  // one of the changes it makes: shown under Gather as that app.
+  for (const app of ["notion", "slack", "whatsapp"]) if (asked.some(op => op.startsWith(app + ".") && appReads(op)) || caps.has(`${app}:read`)) reads.push(app);
   reads.push("memory");  // every run has what the person told Mavo
-  const acts = [...new Set([...(draft.requested_actions ?? []).map(a => a.operation), ...(plan.composition?.agents ?? []).flatMap(a => a.actions ?? [])])].filter(op => op && op !== "user.remind");
+  const acts = asked.filter(op => !appReads(op));
   const tells = caps.has("notifications:show") || !!draft.requested_notifications;
   return { reads, acts, tells };
 }
@@ -172,7 +182,7 @@ export function AgentFlow({ crew, stages }: { crew: CrewInstance; stages?: FlowS
           <p className="af-head"><b>Do</b><small>Mavo does it, checked first</small></p>
           <ul className="af-tiles">
             {live && doing?.actions?.length
-              ? doing.actions.map((a, i) => { const [state, said] = OUTCOME[a.outcome ?? ""] ?? ["waiting", ""]; const name = actionTitles[a.op ?? ""] ?? a.op ?? "Action";
+              ? doing.actions.map((a, i) => { const [state, said] = OUTCOME[a.outcome ?? ""] ?? ["waiting", ""]; const name = actionTitles[a.op ?? ""] ?? (a.op ? actionName(a.op) : "Action");
                 return <Tile key={i} icon={actionIcon(a.op ?? "")} name={name} sub={a.text && a.text !== name ? a.text : undefined} state={state} note={said} />; })
               : <>
                 {acts.map(op => <Tile key={op} icon={actionIcon(op)} name={actionTitles[op] ?? op} />)}

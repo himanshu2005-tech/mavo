@@ -40,10 +40,34 @@ const LOCAL_READS: Record<string, [string, string, string]> = {
 // Browser actions that change a page (clicks, typing): "Act on <site>". Opening and reading a
 // site is reading it, so that site is a resource.
 const ACTING = new Set(["browser.click", "browser.double_click", "browser.fill", "browser.upload", "browser.select", "browser.press", "browser.drag", "browser.hover"]);
-const READING = new Set(["browser.open", "browser.read", "browser.navigate", "browser.search", "browser.scroll", "browser.wait"]);
+const READING = new Set(["browser.open", "browser.read", "browser.fetch", "browser.navigate", "browser.search", "browser.scroll", "browser.wait", "browser.screenshot"]);
+
+// Apps connected through Connect (WhatsApp, Notion, Slack): one thing it reads ("WhatsApp") and
+// one thing it does ("Send WhatsApp messages"), as their permissions are "<app>:read" and
+// "<app>:write". Without these, an agent made to answer WhatsApp showed neither.
+export const CONNECTED_APPS: Record<string, { read: [string, string]; write: [string, string] }> = {
+  whatsapp: { read: ["WhatsApp", "chat"], write: ["Send WhatsApp messages", "reply"] },
+  notion: { read: ["Notion", "page"], write: ["Change Notion", "page"] },
+  slack: { read: ["Slack", "hash"], write: ["Post in Slack", "hash"] },
+};
+/** An app operation that only looks: whatsapp.read_messages, notion.search, slack.read_thread. */
+export const appReads = (op: string) => /\.(search|fetch|query_|read|find|my_|channel_members|list_chats|check_number)/.test(op);
+// Their operations, as the backend names them (whatsapp.py, mcp_connectors.py). An operation
+// this computer doesn't offer is skipped when switching (it has no rule).
+const APP_OPS: Record<string, string[]> = {
+  whatsapp: [
+    "whatsapp.read_messages", "whatsapp.list_chats", "whatsapp.find_contact",
+    "whatsapp.check_number", "whatsapp.send_message", "whatsapp.send_file", "whatsapp.react",
+  ],
+  notion: ["notion.search", "notion.fetch", "notion.query_database", "notion.read_comments", "notion.find_people", "notion.create_page", "notion.update_page", "notion.comment", "notion.move_page", "notion.duplicate_page", "notion.create_database"],
+  slack: ["slack.search", "slack.find_channels", "slack.read_channel", "slack.read_thread", "slack.my_channels", "slack.find_people", "slack.read_profile", "slack.channel_members", "slack.read_file", "slack.read_canvas", "slack.send_message", "slack.react", "slack.draft_message", "slack.schedule_message", "slack.create_canvas", "slack.update_canvas"],
+};
+const appOf = (op: string) => { const app = op.split(".")[0]; return app in CONNECTED_APPS ? app : null; };
 
 /** The operations behind one action node ("Change calendar" is create, update and delete). */
 export function opsFor(key: string): string[] {
+  const [app, part] = key.split(".");
+  if (app in CONNECTED_APPS && (part === undefined || part === "write")) return APP_OPS[app]?.filter(op => appReads(op) === (part === undefined)) ?? [];
   if (key === "web.act" || key.startsWith("act:")) return [...ACTING];
   if (key === "web" || key.startsWith("site:")) return [...READING];
   if (key === "notes" || key === "files") return Object.entries(LOCAL_READS).filter(([, [k]]) => k === key).map(([op]) => op);
@@ -68,9 +92,18 @@ export function wiring(crew: Pick<CrewInstance, "permissions" | "configuration_p
   const read = (w: Omit<Wire, "kind">) => { const had = reads.get(w.key); reads.set(w.key, { ...w, allowed: w.allowed || !!had?.allowed, kind: "resource" }); };
   const act = (w: Omit<Wire, "kind">) => { const had = does.get(w.key); does.set(w.key, { ...w, allowed: w.allowed || !!had?.allowed, kind: "action" }); };
 
+  // What its setup still waits on ("Allow whatsapp.send_message"): asked for, not allowed yet.
+  const missing = new Set((crew.configuration_plan?.missing ?? []).map(m => /^Allow ([\w-]+\.[\w-]+)$/.exec(m)?.[1]).filter(Boolean));
+  const appWire = (app: string, reads: boolean, allowed: boolean) => {
+    const [label, icon] = CONNECTED_APPS[app][reads ? "read" : "write"];
+    (reads ? read : act)({ key: reads ? app : app + ".write", label, icon, allowed });
+  };
+  const appBlocked = (app: string, reads: boolean) => [...missing].some(op => op && appOf(op) === app && appReads(op) === reads);
+
   for (const p of perms) {
     const [scope, name, mode] = p.split(":");
-    if (scope === "google" && name in GOOGLE && (mode === "read" || mode === "body")) read({ key: "google." + name, label: GOOGLE[name][0], icon: GOOGLE[name][1], allowed: true });
+    if (scope in CONNECTED_APPS && (name === "read" || name === "write")) appWire(scope, name === "read", !appBlocked(scope, name === "read"));
+    else if (scope === "google" && name in GOOGLE && (mode === "read" || mode === "body")) read({ key: "google." + name, label: GOOGLE[name][0], icon: GOOGLE[name][1], allowed: true });
     else if (scope === "feeds") read({ key: "feeds", label: "News feeds", icon: "rss", allowed: true });
     else if (scope === "github") read({ key: "github", label: "GitHub", icon: "code", allowed: true });
     else if (p === "weather:read") read({ key: "weather", label: "Weather", icon: "weather", allowed: true });
@@ -92,7 +125,9 @@ export function wiring(crew: Pick<CrewInstance, "permissions" | "configuration_p
   for (const r of requested) {
     const op = r.operation, sites = (r.domains ?? []).filter(Boolean);
     const allowed = grantFor(op).some(g => perms.has(g));
-    if (LOCAL_READS[op]) read({ key: LOCAL_READS[op][0], label: LOCAL_READS[op][1], icon: LOCAL_READS[op][2], allowed });
+    const app = appOf(op);
+    if (app) appWire(app, appReads(op), perms.has(`${app}:${appReads(op) ? "read" : "write"}`) && !missing.has(op));
+    else if (LOCAL_READS[op]) read({ key: LOCAL_READS[op][0], label: LOCAL_READS[op][1], icon: LOCAL_READS[op][2], allowed });
     else if (READING.has(op)) {
       if (sites.length) { reads.delete("web"); sites.forEach(s => read({ key: "site:" + s, label: s, icon: "globe", allowed: allowed || perms.has("action:" + op) })); }
       else read({ key: "web", label: "Websites", icon: "globe", allowed });
@@ -113,6 +148,8 @@ export function wiring(crew: Pick<CrewInstance, "permissions" | "configuration_p
   for (const capability of draft?.requested_connector_capabilities??[]) {
     if (capability.startsWith('github:')) proposals.add('github');
     if (capability.startsWith('feeds:')) proposals.add('feeds');
+    const [app, kind] = capability.split(':');
+    if (app in CONNECTED_APPS && !perms.has(capability)) appWire(app, kind === 'read', false);
   }
   if (draft?.requested_device_metrics) proposals.add('device');
   if (draft?.requested_weather) proposals.add('weather');

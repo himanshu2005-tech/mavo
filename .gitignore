@@ -45,3 +45,9 @@ build/
 coverage/
 .coverage
 htmlcov/
+
+# Local-only: WhatsApp login keys, preview snapshots of personal data, personal agent output
+whatsapp/
+backend/whatsapp/
+public/snap/
+backend/Placements Watch/

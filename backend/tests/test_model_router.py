@@ -348,3 +348,36 @@ async def test_a_reply_the_providers_filter_stopped_says_so_and_is_not_asked_aga
         await router.chat("airouter", "anthropic/claude-haiku-5.5", [], "Test")
     assert "Choose another model" in str(said.value)
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_model_list_to_pick_from_is_the_services_own_without_non_chat_models():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, dict(request.url.params), request.headers.get("x-api-key")))
+        ids = ["gpt-5", "gpt-5-mini", "text-embedding-3-small", "whisper-1", "tts-1", "dall-e-3",
+               "gpt-4o-realtime-preview", "omni-moderation-latest", "claude-sonnet-5-5"]
+        return httpx.Response(200, json={"data": [{"id": i} for i in ids]})
+
+    router = ModelRouter(
+        OllamaClient("http://127.0.0.1:11434"),
+        MemoryCredentialStore(),
+        httpx.MockTransport(handler),
+    )
+    openai = [m.name for m in await router.models_for("openai", "sk-typed-in-the-form-123456")]
+    assert openai == ["claude-sonnet-5-5", "gpt-5", "gpt-5-mini"]  # chat models only, sorted
+    anthropic = [m.name for m in await router.models_for("anthropic", "sk-ant-typed-123456789")]
+    assert "text-embedding-3-small" in anthropic  # only OpenAI's list is filtered
+    assert seen[1][1] == {"limit": "1000"} and seen[1][2] == "sk-ant-typed-123456789"
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_key_says_so_when_listing_models():
+    router = ModelRouter(
+        OllamaClient("http://127.0.0.1:11434"),
+        MemoryCredentialStore(),
+        httpx.MockTransport(lambda request: httpx.Response(401, json={"error": "bad key"})),
+    )
+    with pytest.raises(ModelProviderError, match="rejected"):
+        await router.models_for("openai", "sk-wrong-key-1234567890")

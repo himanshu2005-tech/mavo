@@ -91,7 +91,7 @@ def rows_read(session, worker_id: str, since, limit: int = ROWS_ROOM) -> str:
         .where(
             ActionRequest.crew_id == worker_id,
             ActionRequest.created_at >= since,
-            ActionRequest.operation == "browser.read",
+            ActionRequest.operation.in_(["browser.read", "browser.fetch"]),
             ActionRequest.status == "completed",
         )
         .order_by(ActionRequest.created_at)
@@ -145,7 +145,9 @@ def not_found_words(session, worker_id: str, since) -> str:
         .where(
             ActionRequest.crew_id == worker_id,
             ActionRequest.created_at >= since,
-            ActionRequest.operation.in_(["browser.open", "browser.read", "browser.navigate"]),
+            ActionRequest.operation.in_(
+                ["browser.open", "browser.read", "browser.navigate", "browser.fetch"]
+            ),
             ActionRequest.status == "completed",
         )
         .order_by(ActionRequest.created_at)

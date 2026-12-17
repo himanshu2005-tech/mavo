@@ -609,6 +609,9 @@ def eligible(crew) -> bool:
         and not plan.get("upstream")
         and not plan.get("lead")
         and not plan.get("recipe_off")
+        # Gather, think, do (three_stage.py) is its way of working: a recipe planned for it
+        # was a model call each first run, never used.
+        and plan.get("pipeline") != "three_stage"
     )
 
 

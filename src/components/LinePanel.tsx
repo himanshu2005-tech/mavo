@@ -6,6 +6,7 @@ import { botState } from "./AgentGraph";
 import { useAppStore } from "../store/app";
 import type { CrewInstance } from "../types";
 import { agentStyle } from "./CrewFan";
+import { triggerLine } from "./CrewCard";
 
 /** The agents this one takes work from, and the ones it hands its work to. */
 export function lineOf(crew: CrewInstance, all: CrewInstance[]) {
@@ -63,7 +64,7 @@ export function LineSettings({ crew, crews }: { crew: CrewInstance; crews?: Crew
       <div className="line-row"><ArrowDown size={13} className="line-dir" aria-hidden="true" /><span className="line-label">Gets work from</span>
         <div className="line-chips">
           {ups.map(u => <Face key={u.id} crew={u} onClick={() => open(u.id)} onRemove={() => void save({ upstream: ups.filter(x => x.id !== u.id).map(x => x.id) })} />)}
-          {!ups.length && !adding && <span className="line-none">Nobody: it starts on its own schedule</span>}
+          {!ups.length && !adding && <span className="line-none">{/_message$|_changed$/.test(crew.trigger_type ?? "") ? `Nobody: it starts ${triggerLine(crew).replace(/^W/, "w")}` : "Nobody: it starts on its own schedule"}</span>}
           {adding
             ? <select className="line-pick" aria-label="Choose an upstream Crew" autoFocus defaultValue="" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAdding(false); }} onChange={e => { const id = e.target.value; setAdding(false); if (id) void save({ upstream: [...ups.map(u => u.id), id] }); }}>
                 <option value="" disabled>Choose an agent…</option>

@@ -479,6 +479,25 @@ def test_the_critic_sees_how_often_an_agent_runs_and_is_told_not_to_judge_review
     asyncio.run(planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=design)))
     assert '"every_minutes": 5' in shown[0]
     assert "do not fault, ask for or count review chains" in CRITIC
+    # Asking first is the person's choice with buttons: the critic faulted "It asks permission
+    # instead of doing it immediately" on a cleaner told to ask before deleting.
+    assert "never fault, count or mention asking first" in CRITIC
+    # It is told what each action does, not just its name: named windows.clean_temp only, it
+    # faulted a cleaner for "not emptying the Recycle Bin", which that action does.
+    assert "Delete your Windows temp files" not in shown[0]
+    from mavo.resources.device_config import DeviceMonitor
+    from mavo.schemas import SuggestedAction
+
+    design.requested_actions = [SuggestedAction(operation="windows.clean_temp", ask=True)]
+    asyncio.run(planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=design)))
+    assert "windows.clean_temp: Delete your Windows temp files" in shown[-1]
+    # Mavo's own cleanup on a computer agent replaces that action: told what it deletes.
+    design.template_id = "computer"
+    design.device_monitor = DeviceMonitor(kind="storage", clean_temp_days=1, empty_recycle_bin=True)
+    asyncio.run(planner.critique(turn, CoordinatorDecision(reply="Here", crew_proposal=design)))
+    assert "older than 1 day(s) and empties the Recycle Bin" in shown[-1]
+    assert "windows.clean_temp" not in shown[-1]
+    assert "PowerShell commands" in CRITIC
 
 
 def test_the_critic_sees_whole_instructions_and_what_mail_can_carry(

@@ -4,7 +4,10 @@ import { expect, it } from "vitest";
 
 it("has its own setup step after Connect, and sits in Settings' models, as three plain choices", () => {
   const setup = readFileSync(new URL("./OnboardingGate.tsx", import.meta.url), "utf8");
-  expect(setup).toContain("{state.step==='act'&&<div className=\"ob-body\"><ActionDefaults connectedOnly/><ActionAsks connectedOnly/></div>}");
+  // The setup step shows the real Action rules cards (only connected apps), then these choices.
+  expect(setup).toContain("<ActionRulesSetup/>");
+  expect(setup).toContain("<ActionAsks connectedOnly/>");
+  expect(setup).not.toContain("<ActionDefaults");
   expect(setup).toContain("const steps=['providers','connect','act','about'] as const;");
   expect(setup).not.toContain("{routesLoaded&&<ActionAsks/>}");
   const settings = readFileSync(new URL("../pages/SettingsPage.tsx", import.meta.url), "utf8");

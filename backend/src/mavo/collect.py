@@ -427,14 +427,13 @@ report the person reads, from ALL of the records, never a sample.
 THE JOB: {job}
 WHAT WAS READ: {coverage}
 
-Write it in this small LaTeX, which Mavo draws as a styled report:
-- First line: the answer in one sentence, its key figure in \textbf{} (for example
-  "\textbf{2 new openings} since the last check; 3 are open in all.").
-- \section{...} for at most three short headings.
-- A table for several items: \begin{tabular}{lllll} Header & ... \\ one row per item \\
-  \end{tabular}. Short cells, at most 15 rows, most important first (open ones, soonest
-  deadline first). Write & inside a cell as \&.
-- \href{link}{Open} for an item's link; \textbf{} sparingly.
+Write it in Markdown (never LaTeX), which Mavo draws as a styled report:
+- First line: the answer in one sentence, its key figure in **bold** (for example
+  "**2 new openings** since the last check; 3 are open in all.").
+- ## for at most three short headings.
+- A Markdown table for several items: | Header | ... |, one row per item. Short cells, at
+  most 15 rows, most important first (open ones, soonest deadline first).
+- [Open](link) for an item's link; **bold** sparingly.
 
 Rules:
 - "new": true marks a record that was not there at the last check. When the job is about new
@@ -461,11 +460,11 @@ def plain_report(result: dict) -> str:
     new = [r for r in records if r["new"]]
     shown = (new or records)[:15]
     if result["first_check"]:
-        head = f"\\textbf{{{len(records)} open}} on this check."
+        head = f"**{len(records)} open** on this check."
     elif new:
-        head = f"\\textbf{{{len(new)} new}} since the last check; {len(records)} open in all."
+        head = f"**{len(new)} new** since the last check; {len(records)} open in all."
     else:
-        head = f"\\textbf{{Nothing new}} since the last check; {len(records)} open in all."
+        head = f"**Nothing new** since the last check; {len(records)} open in all."
     if not shown:
         return head
     # Every column that says something for these rows (a posted date was the 7th, and cut);
@@ -475,18 +474,17 @@ def plain_report(result: dict) -> str:
         for k in dict.fromkeys(k for r in shown for k in r["columns"])
         if any(re.search(r"\w", r["columns"].get(k, "")) for r in shown)
     ][:8]
-    esc = lambda s: str(s).replace("&", "\\&").replace("%", "\\%").replace("#", "\\#")  # noqa: E731
+    esc = lambda s: " ".join(str(s).replace("|", "/").split())  # noqa: E731 - one table cell
     lines = [
         head,
         "",
-        "\\begin{tabular}{" + "l" * (len(columns) + 1) + "}",
-        " & ".join(map(esc, columns)) + " & Link \\\\",
+        "| " + " | ".join(map(esc, columns)) + " | Link |",
+        "|" + " --- |" * (len(columns) + 1),
     ]
     for r in shown:
         cells = [esc(r["columns"].get(c, "")[:140]) for c in columns]
-        link = f"\\href{{{r['link']}}}{{Open}}" if r.get("link") else ""
-        lines.append(" & ".join(cells + [link]) + " \\\\")
-    lines.append("\\end{tabular}")
+        link = f"[Open]({r['link']})" if r.get("link") else ""
+        lines.append("| " + " | ".join(cells + [link]) + " |")
     if result["problems"]:
         lines += ["", "Not read this time: " + "; ".join(result["problems"][:3])]
     return "\n".join(lines)
@@ -542,7 +540,7 @@ async def write(chat, route, job: str, result: dict, review: str = "") -> str:
         logger.warning("Writer call failed; using the plain report", exc_info=True)
         return plain_report(result)
     written = re.sub(r"<think>.*?</think>", "", str(written or ""), flags=re.S).strip()
-    written = re.sub(r"^```(?:latex|tex)?\s*|\s*```$", "", written).strip()
+    written = re.sub(r"^```(?:latex|tex|markdown|md)?\s*|\s*```$", "", written).strip()
     # The figures it was told (pages read, rows, how many opened) are as much its source as the
     # records: a report saying "134 listings" was refused for a number it was given.
     given = coverage + "\n" + source

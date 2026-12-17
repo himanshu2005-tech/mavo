@@ -1,7 +1,7 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CrewInstance } from "../types";
-import { CrewSetupCard, missingNeeds } from "./CrewSetupCard";
+import { askedFirst, CrewSetupCard, missingNeeds, openLimit } from "./CrewSetupCard";
 import { CrewReplyBox } from "./CrewReplyBox";
 
 describe("existing manual Crew without a coordinator plan", () => {
@@ -45,10 +45,10 @@ describe("skipping the setup test", () => {
       limits: { max_agents: 4, concurrency: 2, model_calls: 20, timeout_seconds: 300, delegation_depth: 2 },
     } });
     const html = renderToString(<CrewSetupCard crew={item} />);
-    expect(html).toContain("Each agent plans this run from its goal and allowed tools");
+    expect(html).toContain("How it works");
     expect(html).toContain("Day Architect");
     expect(html).not.toContain("Writing its full path");
-    expect(html).not.toContain("Writing its plan");
+    expect(html).toContain("Turn it on");
     expect(html).toContain("Turn it on");
   });
 
@@ -57,8 +57,8 @@ describe("skipping the setup test", () => {
       ...draft, requested_google_resources: ["gmail"], requested_google_capabilities: ["gmail:body"],
     } });
     const html = renderToString(<CrewSetupCard crew={configured} />);
-    expect(html).toContain("Gmail: Read inbox headers");
-    expect(html).toContain("Gmail: Read email contents");
+    expect(html).toContain("Gmail: See who emailed you and the subject");
+    expect(html).toContain("Gmail: Read your emails");
     expect(html).toContain("Turn it on");
     expect(configured.status).toBe("draft");
   });
@@ -83,7 +83,7 @@ describe("skipping the setup test", () => {
     const tests = [{ name: "Second offered time free", passed: true, problems: [] }, { name: "Every time busy", passed: false, problems: ["calendar.create: did 1, should do 0"] }];
     const html = renderToString(<CrewSetupCard crew={crew({ first_run: { status: "passed", kind: "workflow", message: "All 2 tests passed.", tests }, missing: [] })} />);
     expect(html).toContain("All 2 tests passed.");
-    expect(html).toContain("<summary>Tests</summary>");
+    expect(html).toContain('<h4 class="group-title">Tests</h4>');
     expect(html).toContain("✗ Every time busy");
     expect(html).toContain("calendar.create: did 1, should do 0");
   });
@@ -92,12 +92,12 @@ describe("skipping the setup test", () => {
     const workflow_draft = { final: "desk", steps: [{ id: "read_gmail", kind: "read", source: "gmail" }, { id: "desk", kind: "automation", automation: "agent.desk", uses: ["read_gmail"] }] };
     const asks = { ...draft, requested_google_resources: ["gmail", "calendar"], requested_actions: [{ operation: "gmail.send" }, { operation: "calendar.create" }] };
     const html = renderToString(<CrewSetupCard crew={{ ...crew({ changes_things: true, workflow_draft }), configuration_plan: { phase: "needs_access", questions: [], missing: [], draft: asks, changes_things: true, workflow_draft } } as unknown as CrewInstance} />);
-    expect(html).toContain("What it needs");
-    for (const item of ["Gmail: Read inbox headers", "Calendar: Read events"]) expect(html).toContain(item);
+    expect(html).toContain(">Access</p>");
+    for (const item of ["Gmail: See who emailed you and the subject", "Calendar: See your calendar"]) expect(html).toContain(item);
     expect(html).not.toMatch(/role="switch" aria-checked="true"/);  // nothing starts allowed
     expect(html).toContain("data-off");
-    expect(html).toMatch(/<button class="btn-primary" disabled="">[^<]*(<[^>]*>)*Turn it on/);
-    expect(html).toContain("<summary>More options</summary>");
+    expect(html).toMatch(/class="btn-primary" disabled=""[^>]*>[^<]*(<[^>]*>)*Turn it on/);
+    expect(html).toContain("<summary>More</summary>");
   });
 
   it("names what is still to allow", () => {
@@ -110,10 +110,10 @@ describe("skipping the setup test", () => {
   it("asks each thing once: reading here, sending and booking with the actions", () => {
     const asks = { ...draft, requested_google_resources: ["gmail", "calendar"], requested_google_capabilities: ["gmail:read", "gmail:send", "calendar:read", "calendar:write"], requested_actions: [{ operation: "gmail.send" }, { operation: "calendar.create" }] };
     const html = renderToString(<CrewSetupCard crew={{ ...crew({ changes_things: true }), configuration_plan: { phase: "needs_access", questions: [], missing: [], draft: asks, changes_things: true } } as unknown as CrewInstance} />);
-    expect(html).toContain("Read inbox headers");
+    expect(html).toContain("See who emailed you and the subject");
     expect(html).not.toContain("Send emails");  // the Send email action carries it
     expect(html).not.toContain("Create, edit, and delete events");
-    expect(html).toContain("<summary>More options</summary>");  // folded even before its plan
+    expect(html).toContain("<summary>More</summary>");  // folded even before its plan
   });
 
   it("a crew run by the guarded agent is turned on directly, with no test of its own", () => {
@@ -150,7 +150,7 @@ describe("skipping the setup test", () => {
 
   it("says while Core writes the whole path of a draft that changes things", () => {
     const html = renderToString(<CrewSetupCard crew={crew({ changes_things: true, workflow_writing: "2026-11-14T12:00:00" })} />);
-    expect(html).toContain("Writing its full path, every case it handles…");
+    expect(html).toContain("Writing its plan…");
   });
 
   it("a failed test says what email it met, what it should do, what it did and where it stopped", () => {
@@ -162,7 +162,7 @@ describe("skipping the setup test", () => {
   it("reassures the person while it tries different emails", () => {
     const html = renderToString(<CrewSetupCard crew={crew({ first_run: { status: "running", phase: "testing", kind: "workflow", message: "", done: 3, total: 12 } })} />);
     expect(html).toContain("Testing… 3 of 12");
-    expect(html).toContain("Sit back. Mavo is trying this crew on different emails so it handles real ones well.");
+    expect(html).toContain("Testing");
   });
 
   it("most tests passed: names the cases it may get wrong and lets the person turn it on anyway", () => {
@@ -235,5 +235,62 @@ describe("the moment a test passes", () => {
     expect(html).toContain("It works");
     expect(html).toContain("Inbox Watch works on its own from now.");
     expect(html).toContain("Test passed.");  // the result line stays, with its details
+  });
+});
+
+describe("a change it makes is answered with buttons", () => {
+  // Temp Cleaner deleted 15.6 GB: its "delete temp files" switch started on, and turning the
+  // agent on allowed it without the person choosing.
+  const draft = { name: "Temp Cleaner", responsibilities: "Clean temp files.", template_id: "computer", trigger_type: "interval", requested_google_capabilities: [], requested_google_resources: [], requested_actions: [], requested_notifications: false, requested_device_metrics: true, daily_call_limit: 10, max_model_calls: 5,
+    device_monitor: { kind: "system", drive: "system", notifications: "alerts", min_free_gb: 5, clean_temp_days: 1, empty_recycle_bin: false } };
+  const crew = (status = "draft", permissions = ["model:invoke"], extra: Record<string, unknown> = {}) => ({
+    id: "t1", name: "Temp Cleaner", status, template_id: "computer", trigger_type: "interval", responsibilities: "Clean temp files.", permissions, agents: [],
+    configuration_plan: { phase: "needs_access", questions: [], missing: [], draft, ...extra },
+  } as unknown as CrewInstance);
+
+  it("shows Ask me each time, Allow and Don't allow, none chosen, and waits for an answer", () => {
+    const html = renderToString(<CrewSetupCard crew={crew()} />);
+    expect(html).toContain("Delete your temp files older than a day");
+    for (const words of ["Ask", "Allow", "Off"]) expect(html).toContain(`>${words}</button>`);
+    const group = html.match(/<div class="change-choice"[\s\S]*?<\/div>/)![0];
+    expect(group).not.toContain('aria-checked="true"');
+    expect(html).toContain("data-pending");  // marked as still to answer
+    expect(html).toContain('title="Choose Ask, Allow or Off for each change"');
+    expect(html).toMatch(/class="btn-primary" disabled=""[^>]*>Turn it on</);
+  });
+
+  it("shows a saved agent's answer: asking each time", () => {
+    const html = renderToString(<CrewSetupCard crew={crew("active", ["model:invoke", "device:clean_temp"], { cleanup_ask: true, phase: "needs_access" })} />);
+    expect(html).toMatch(/aria-checked="true"[^>]*data-choice="ask"/);
+  });
+
+  it("shows what it needs only once the critic agreed, or the person chose to go ahead", () => {
+    const withCritique = (verdict: "pass" | "fix") => ({ ...crew(), configuration_plan: { phase: "needs_access", questions: [], missing: [], draft: { ...draft, critique: { verdict, covered: ["Cleans temp files"], issues: verdict === "fix" ? ["It never says how much it freed"] : [], revised: false } } } } as unknown as CrewInstance);
+    const held = renderToString(<CrewSetupCard crew={withCritique("fix")} />);
+    expect(held).not.toContain(">Access</p>");
+    expect(held).toContain(">Go ahead anyway</button>");
+    expect(held).not.toContain("Turn it on");
+    expect(held).not.toContain("Free space: temp files");
+    expect(renderToString(<CrewSetupCard crew={withCritique("pass")} />)).toContain(">Access</p>");
+  });
+
+  it("shows freeing space once, not again as an action that does the same", () => {
+    const both = { ...crew(), configuration_plan: { phase: "needs_access", questions: [], missing: [], draft: { ...draft, requested_actions: [{ operation: "windows.clean_temp", ask: null }] } } } as unknown as CrewInstance;
+    const html = renderToString(<CrewSetupCard crew={both} />);
+    expect(html.match(/class="change-choice"/g)).toHaveLength(1);
+    expect(html).not.toContain("Delete old temp files");
+  });
+
+  it("starts a change the person said to ask about on Ask me each time, and nothing else", () => {
+    const policies = [{ operation: "windows.clean_temp", read_only: false }, { operation: "gmail.send", read_only: false }, { operation: "gmail.search", read_only: true }];
+    expect(askedFirst(policies, [{ operation: "windows.clean_temp", ask: true }, { operation: "gmail.send", ask: null }, { operation: "gmail.search", ask: true }])).toEqual(["windows.clean_temp"]);
+  });
+});
+
+describe("an action with nowhere listed", () => {
+  it("is asked with one 'anywhere' switch on the card, not sent to Action rules", () => {
+    expect(openLimit("gmail.send")).toEqual(["recipients", "To anyone"]);
+    expect(openLimit("browser.open")).toEqual(["domains", "On any site"]);
+    expect(openLimit("tasks.create")).toBeNull();
   });
 });

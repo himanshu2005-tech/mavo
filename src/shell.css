@@ -1,0 +1,390 @@
+/* ───────────────────────────── The window ─────────────────────────────
+   A sidebar on the left (the places, then your agents) and the place you are in beside it. Flat
+   surfaces, hairline rules, one radius; colour only where it means something (a state, the
+   current place). Loaded after theme.css. */
+
+.app-shell { background: var(--background); color: var(--text); }
+.shell { display: grid; grid-template-columns: auto minmax(0, 1fr); height: 100%; min-height: 0; background: var(--background); }
+
+/* ── Sidebar ──────────────────────────────────────────────────────────── */
+.sidebar { width: var(--side-width); min-height: 0; display: flex; flex-direction: column; gap: 4px; padding: 12px 10px 10px; background: var(--sidebar); border-right: 1px solid var(--border); transition: width .2s var(--fx-ease, ease); }
+.side-top { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 4px 0 6px; margin-bottom: 6px; }
+.side-brand { display: inline-flex; align-items: center; gap: 9px; color: var(--text); }
+.side-brand b { font-family: var(--font-display); font-size: 18px; font-weight: 700; letter-spacing: -.035em; }
+.side-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--faint); background: none; border: 0; }
+.side-icon:hover { color: var(--text); background: var(--fill); }
+.side-new { display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 10px; margin-bottom: 8px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font-size: 13.5px; font-weight: 550; text-align: left; }
+.side-new:hover { border-color: rgb(var(--ink-rgb) / .3); }
+.side-new kbd { margin-left: auto; padding: 1px 6px; border-radius: 5px; background: var(--fill); font-size: 10.5px; color: var(--faint); }
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 10px 8px; display: grid; align-content: start; gap: 14px; scrollbar-width: thin; }
+.side-group { display: grid; gap: 1px; }
+.side-heading { margin: 0 0 4px; padding: 0 10px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
+.side-link { position: relative; display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 13.5px; font-weight: 500; text-align: left; }
+.side-link svg { flex: none; color: var(--faint); }
+.side-link:hover { background: var(--fill); color: var(--text); }
+.side-link[aria-current=page] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+.side-link[aria-current=page] svg { color: var(--text); }
+.side-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-count { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: #1a1405; font-family: var(--font-mono); font-size: 10.5px; font-style: normal; font-weight: 600; line-height: 18px; text-align: center; }
+.side-find { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; margin: 0 2px; border-radius: 7px; background: var(--fill); color: var(--faint); }
+.side-find input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 12.5px; }
+.side-find input::placeholder { color: var(--faint); }
+.side-find button { display: grid; place-items: center; padding: 2px; border: 0; background: none; color: var(--faint); }
+.side-agent { position: relative; display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 4px 10px 4px 6px; border: 0; border-radius: 7px; background: none; color: var(--text); text-align: left; }
+.side-agent:hover { background: var(--fill); }
+.side-agent[aria-current=page] { background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
+.side-face { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: color-mix(in srgb, var(--identity, var(--muted)) 14%, transparent); overflow: hidden; }
+.side-face.lg { width: 34px; height: 34px; border-radius: 9px; }
+.side-face > * { width: 100%; height: 100%; }
+.side-agent-text { flex: 1; min-width: 0; display: grid; }
+.side-agent-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; }
+.side-agent-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--faint); }
+.side-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
+.side-agent[data-state=working] .side-dot { background: var(--c-blue); }
+.side-agent:is([data-state=stopped], [data-state=draft], [data-state=done]) .side-dot { background: rgb(var(--ink-rgb) / .22); }
+.side-agent[data-state=needs] small { color: var(--warn); }
+.side-empty { margin: 0; padding: 0 10px; font-size: 12px; color: var(--faint); }
+.side-foot { display: grid; gap: 2px; padding-top: 8px; border-top: 1px solid var(--border); }
+.side-foot [role=status] { padding: 2px 10px; }
+/* Collapsed: icons only. */
+.sidebar[data-collapsed] { width: 60px; padding-inline: 10px; }
+.sidebar[data-collapsed] :is(.side-label, .side-brand b, .side-heading, .side-find, .side-agent-text, .side-count, .side-foot [role=status]) { display: none; }
+.sidebar[data-collapsed] .side-top { flex-direction: column; height: auto; gap: 6px; padding: 0; }
+.sidebar[data-collapsed] :is(.side-link, .side-new, .side-agent) { justify-content: center; padding: 0; }
+.sidebar[data-collapsed] .side-agent .side-dot { position: absolute; right: 6px; top: 6px; }
+
+/* ── Main ─────────────────────────────────────────────────────────────── */
+.shell-main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.shell-main > :not(.shell-alert) { flex: 1; min-height: 0; }
+.shell-alert { flex: none; margin: 0; padding: 8px 20px; font-size: 12.5px; color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--bad) 22%, transparent); }
+.shell-note { color: var(--muted); background: var(--fill); border-color: var(--border); }
+.main-page { overflow-y: auto; }
+.main-room { position: relative; display: flex; min-height: 0; }
+.main-room > .room { flex: 1; }
+
+/* A page's top: title, one quiet line, its tools on the right. */
+.page-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; width: 100%; max-width: 1040px; margin: 0 auto; padding: 32px 40px 20px; box-sizing: border-box; }
+.page-bar h1 { margin: 0; font-size: 26px; line-height: 1.15; letter-spacing: -.03em; }
+.page-bar p { margin: 4px 0 0; max-width: 620px; font-size: 13.5px; color: var(--muted); }
+.page-bar-tools { display: flex; align-items: center; gap: 8px; }
+.main-page .page-content { max-width: 1040px; margin-inline: auto; padding: 0 40px 48px; box-sizing: border-box; width: 100%; }
+.main-page .page-content .narrow { max-width: none; }
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--fill); }
+.seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 12.5px; font-weight: 550; }
+.seg button[aria-selected=true] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / .08); }
+
+/* ── Agents: the list ─────────────────────────────────────────────────── */
+.agents-page { display: flex; flex-direction: column; min-height: 0; }
+.agents-page[data-view=list] { overflow-y: auto; }
+.agents-page[data-view=map] .page-bar { max-width: none; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.agents-body { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 40px 48px; box-sizing: border-box; }
+.agent-cols, .agent-row { display: grid; grid-template-columns: minmax(220px, 2.4fr) 1.05fr 1.1fr .9fr .7fr 40px; align-items: center; column-gap: 16px; }
+.agent-cols { padding: 0 12px 8px; border-bottom: 1px solid var(--border); font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.agents-section { margin-top: 22px; }
+.agents-section h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; padding: 0 12px; font-family: var(--font-text); font-size: 12.5px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
+.agents-section h2 span { font-family: var(--font-mono); font-size: 11px; font-weight: 400; color: var(--faint); }
+.agent-table { margin: 0; padding: 0; list-style: none; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--border); overflow: hidden; }
+.agent-row { min-height: 58px; padding: 0 12px; border-top: 1px solid var(--border); font-size: 13px; }
+.agent-row:first-child { border-top: 0; }
+.agent-row:hover { background: color-mix(in srgb, var(--fill) 70%, transparent); }
+.agent-row-main { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 0; border: 0; background: none; color: inherit; text-align: left; }
+.agent-row-name { min-width: 0; display: grid; gap: 1px; }
+.agent-row-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.agent-row-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+.agent-row[data-state=needs] .agent-row-name small { color: var(--warn); }
+.agent-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.agent-cell.muted, .agent-cell[data-tone=off] { color: var(--faint); }
+.agent-cell[data-tone=wait] { color: var(--warn); }
+.agent-cell.state { display: inline-flex; align-items: center; gap: 7px; color: var(--text); }
+.agent-cell.state i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
+.agent-row[data-state=working] .agent-cell.state i { background: var(--c-blue); }
+.agent-row[data-state=needs] .agent-cell.state i { background: var(--warn); }
+.agent-row:is([data-state=stopped], [data-state=draft], [data-state=done]) .agent-cell.state i { background: rgb(var(--ink-rgb) / .25); }
+.agent-cell.end { justify-self: end; }
+.btn-row { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--faint); }
+.btn-row:hover { background: var(--fill-hover); color: var(--text); }
+.empty-state { max-width: 520px; margin: 48px auto; padding: 32px; text-align: center; border-radius: 14px; border: 1px dashed var(--line-strong); }
+.empty-state h2 { margin: 0 0 8px; font-size: 22px; }
+.empty-state p { margin: 0 0 18px; color: var(--muted); line-height: 1.55; }
+.empty-state .btn-primary { margin-inline: auto; }
+@media (max-width: 1100px) { .agent-cols, .agent-row { grid-template-columns: minmax(200px, 2.4fr) 1.1fr 1fr 40px; } .agent-cols > :nth-child(3), .agent-cols > :nth-child(5), .agent-row > :nth-child(3), .agent-row > :nth-child(5) { display: none; } }
+
+/* ── Agents: the map, quiet ──────────────────────────────────────────── */
+.agents-map { flex: 1; min-height: 0; display: flex; background: var(--background); }
+.agents-map .home-stage { position: relative; flex: 1; min-height: 0; }
+:root .agents-map[data-view=map] .graph-canvas { background: radial-gradient(circle, rgb(var(--ink-rgb) / .07) 1px, transparent 1.2px) 0 0 / 22px 22px, var(--background) !important; }
+:root .agents-map .graph-agent { border-radius: 10px !important; background: var(--surface) !important; box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / .06) !important; border: 0 !important; }
+:root .agents-map .graph-agent:is(:hover, [aria-pressed=true]) { box-shadow: 0 0 0 1px var(--line-strong), 0 6px 18px -10px rgb(0 0 0 / .4) !important; }
+:root .agents-map .graph-side { border-radius: 14px; background: var(--surface) !important; box-shadow: 0 0 0 1px var(--border), var(--shadow-pop) !important; backdrop-filter: none !important; }
+
+/* ── Chat ─────────────────────────────────────────────────────────────── */
+.main-chat { display: flex; min-height: 0; }
+.main-chat > .chat-dock-inner { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+:root .main-chat .chat-workspace { flex: 1; min-height: 0; display: flex; }
+:root .main-chat .chat-stage { background: transparent; }
+:root .main-chat .chat-dock-bar { display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 16px 0 24px; border-bottom: 1px solid var(--border); background: transparent; }
+:root .main-chat .chat-conversation-title { font-family: var(--font-text); font-size: 13.5px !important; font-weight: 600; color: var(--text) !important; }
+:root .main-chat .chat-message-scroll { padding: 28px 24px 12px !important; }
+:root .main-chat :is(.chat-reading-column, .chat-composer-column) { max-width: 760px; margin-inline: auto; }
+:root .main-chat .chat-reading-column > * + * { margin-top: 22px; }
+:root .main-chat .chat-composer { padding: 0 24px 18px !important; }
+/* You: a soft block on the right. Mavo: plain text on the page, its mark beside it. */
+:root .message-user { max-width: 78% !important; padding: 10px 14px !important; border-radius: 14px 14px 4px 14px !important; background: var(--fill-hover) !important; color: var(--text) !important; border: 0 !important; box-shadow: none !important; font-size: 14px; line-height: 1.6; }
+:root .message-assistant { position: relative; padding-left: 36px !important; color: var(--text) !important; font-size: 14.5px; line-height: 1.7 !important; }
+:root .message-assistant::before { content: ""; position: absolute; left: 0; top: 2px; width: 24px; height: 24px; border-radius: 7px; background: var(--accent-solid) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23888' d='M4 28V9h6.5L16 17.5 21.5 9H28v19h-5.5V18.5L16 27l-6.5-8.5V28z'/%3E%3Cpath fill='%236c4cff' d='M13 3h6v5h-6z'/%3E%3C/svg%3E") center / 15px no-repeat; }
+:root .chat-reading-column :is(.task-run-card, .crew-setup-card, .chat-setup-inline, .conversation-activity) { margin-left: 36px; }
+:root .thinking { padding-left: 36px; font-size: 13px; color: var(--muted); }
+:root .composer { border-radius: 14px !important; border: 1px solid var(--line-strong) !important; background: var(--surface) !important; box-shadow: 0 1px 2px rgb(0 0 0 / .05) !important; padding: 6px !important; flex-direction: column; align-items: stretch !important; }
+:root .composer:focus-within { border-color: rgb(var(--ink-rgb) / .35) !important; box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent) !important; }
+:root .composer .mention-input, :root .composer .mention-mirror { font-size: 14.5px !important; line-height: 1.55; padding: 8px 10px !important; }
+:root .composer-toolbar { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
+:root .composer-guidance { flex: 1; font-size: 12px; color: var(--faint); }
+:root .composer-send { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: auto !important; height: 32px; padding: 0 12px !important; border-radius: 9px !important; background: var(--accent-solid) !important; color: var(--on-accent) !important; font-size: 13px; font-weight: 600; border: 0; }
+:root .composer-send:disabled { background: var(--fill-hover) !important; color: var(--faint) !important; opacity: 1; }
+:root .composer-keyboard-hint { margin: 8px 0 0; text-align: center; font-size: 11px; color: var(--faint); }
+/* A new chat: a greeting and three starters, centred. */
+:root .main-chat .chat-stage[data-empty=true] .chat-message-scroll { flex: none; overflow: visible; margin-top: auto; }
+:root .main-chat .chat-stage[data-empty=true] .chat-starters { margin-bottom: auto; }
+:root .chat-welcome { text-align: center; padding-top: 8vh; }
+:root .chat-welcome h2 { margin: 0 0 6px; font-size: 34px; letter-spacing: -.035em; }
+:root .chat-welcome p { margin: 0; color: var(--muted); font-size: 15px; }
+:root .chat-starters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: min(760px, calc(100% - 48px)); margin: 4px auto 0; padding-bottom: 12vh; border: 0 !important; }
+:root .chat-starter { display: grid !important; grid-template-columns: auto 1fr auto; align-items: start; gap: 10px; padding: 12px 14px !important; border-radius: 12px !important; border: 1px solid var(--border) !important; background: var(--surface) !important; color: var(--muted); font-size: 13px; line-height: 1.45; text-align: left; }
+:root .chat-starter:hover { color: var(--text); border-color: var(--line-strong) !important; }
+:root .chat-starter svg:last-child { color: var(--faint); }
+:root .chat-history-pop { border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--border), var(--shadow-pop); }
+:root .chat-side { border-left: 1px solid var(--border); background: transparent; }
+
+/* ── An agent ─────────────────────────────────────────────────────────── */
+:root .room-head { min-height: 64px; padding: 12px 24px; border-bottom: 1px solid var(--border); background: transparent; }
+:root .room-head h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
+:root .room-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+:root .room-drawer { border-radius: 0; background: var(--surface) !important; box-shadow: -1px 0 0 var(--border), var(--shadow-pop) !important; backdrop-filter: none !important; }
+:root .room-card { border-radius: 12px; }
+
+/* ── Dialogs: solid, never see-through ───────────────────────────────── */
+:root :is(.modal-layer, .sheet-backdrop, .workspace-backdrop) { background: var(--scrim); backdrop-filter: none; }
+:root :is([role=dialog], .dialog, .drawer) { background-color: var(--surface); }
+
+/* ── Faces: initials in the agent's own colour, on a tint of it ───────── */
+:root .crew-initials text { font-family: var(--font-text); font-size: 12.5px; font-weight: 650; letter-spacing: -.02em; fill: var(--identity, var(--text)); }
+:root .crew-initials[data-state=stopped] { opacity: .5; }
+:root :is(.map-face, .side-face) { border-radius: 8px !important; background: color-mix(in srgb, var(--identity, var(--muted)) 15%, transparent) !important; box-shadow: none !important; }
+:root .map-face.lg { border-radius: 10px !important; }
+.side-brand .mavo-word { color: var(--text); }
+.sidebar[data-collapsed] .side-brand .mavo-word { width: 22px; overflow: hidden; }
+
+/* The conversation's title and the composer's hint are shown again (an older layer hid them). */
+:root .main-chat .chat-conversation-title { display: block !important; }
+:root .main-chat .composer-guidance { display: block !important; }
+
+/* ── Pages: the header and the content share one column ──────────────── */
+:root .main-page.workspace-body .page-content { max-width: 1040px; padding: 0 40px 56px; }
+:root .main-page.workspace-body .page-content > * { max-width: none; }
+.agent-cols { padding: 9px 12px; border-bottom: 0; background: color-mix(in srgb, var(--fill) 60%, transparent); }
+.agent-table .agent-cols + .agent-row { border-top: 1px solid var(--border); }
+
+/* Action rules: one icon per group, no pictures. */
+:root .group-card .group-top { display: flex; align-items: center; gap: 14px; padding: 4px 16px; text-align: left; }
+:root .group-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--fill); color: var(--text); }
+:root .group-card h2 { font-size: 16px; letter-spacing: -.015em; }
+:root .group-card .group-top p { font-size: 12.5px; color: var(--muted); }
+
+/* Switches: ink when on, like the buttons. */
+:root .resource-switch { border-radius: 20px; background: rgb(var(--ink-rgb) / .16); box-shadow: none; }
+:root .resource-switch span { border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / .25); }
+:root .resource-switch[aria-checked=true] { background: var(--accent-solid); }
+:root .resource-switch[aria-checked=true] span { background: var(--on-accent); }
+
+/* An agent's feed: each automatic update is a card with its time on the right. */
+:root .room-update { margin: 14px 0; padding: 14px 16px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--border); overflow-wrap: anywhere; }
+:root .room-update > header { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; font-size: 11.5px; color: var(--faint); }
+:root .room-update > header span { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; }
+:root .room-update > header time { margin-left: auto; }
+:root .room-update details { margin-top: 10px; font-size: 12px; color: var(--muted); }
+:root .room-update summary { cursor: pointer; padding: 3px 0; }
+:root .room-update summary:hover { color: var(--text); }
+:root .room-chat { background: transparent; }
+
+/* ── Setup: the Action rules step ─────────────────────────────────────────
+   The same cards as Action rules, so the setup column widens for this one step. */
+.onboarding .ob-column:has(.ob-body-wide) { width: min(1000px, 100%); }
+/* The Models step is a map (Core, the thread, the agents): it takes the stage's whole width, not the
+   580px text column that squeezed both cards. */
+.onboarding .ob-column:has(.model-map) { width: min(1240px, 100%); }
+.onboarding .ob-column:has(.model-map) > :is(h1, .ob-line, .ob-eyebrow) { max-width: 580px; }
+.onboarding .ob-stage:has(.model-map) { padding-right: clamp(28px, 4vw, 64px); }
+.onboarding .ob-body-wide { display: grid; gap: 28px; }
+.onboarding .ob-body-wide .group-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.setup-rules { display: grid; gap: 14px; }
+.setup-rules-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.setup-rules-bar p { margin: 0; font-size: 13px; color: var(--muted); }
+.ob-asks { display: grid; gap: 10px; padding-top: 22px; border-top: 1px solid var(--border); }
+.ob-asks h2 { font-size: 16px; margin: 0; }
+
+/* ── Connections: "On this computer" and "Accounts" ──────────────────────
+   Each row its own card, with room inside it and between them, and the section titles
+   lined up with the cards' edges (in Connections and in setup's Connect step). */
+:root .tile-grid:has(.resource-tile) { display: grid; gap: 10px; }
+:root .resource-tile .tile-body { padding: 16px 18px; gap: 16px; align-items: center; }
+:root .resource-tile-icon { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 9px; background: var(--fill); color: var(--text); }
+:root .resource-tile-icon svg { width: 18px; height: 18px; }
+:root .resource-tile h3 { margin: 0 0 2px; }
+:root .resource-tile p { margin: 0; }
+:root :is([aria-label="Default resources"], [aria-label="Accounts"], [aria-label="Access"]) > .group-title { margin: 0 0 12px; }
+:root :is(.onboarding-resources, .page-content.masonry) > section + section { margin-top: 32px; }
+:root .tile-grid:has(.resource-tile) { grid-template-columns: 1fr; }
+:root [aria-label="Accounts"] > section.surface { padding: 16px 18px; margin: 0 0 10px; }
+:root [aria-label="Accounts"] > * + * { margin-top: 0; }
+:root [aria-label="Accounts"] .mcp-cards { display: grid; gap: 10px; }
+
+/* ── Models: Mavo Core and Your agents (setup step 1, and Settings) ────────
+   Two plain cards. Adding a model is a short form in the card, not a grey box inside it:
+   the service, its key, then the model picked from that service's own list. */
+:root .model-roles { gap: 16px; align-items: start; }
+:root .model-role, :root .model-role[data-role=core] { gap: 10px; padding: 22px; border-radius: var(--radius-card); background: var(--surface) !important; border: 1px solid var(--border); }
+:root .model-role h2 { font-size: 17px; }
+:root .model-role-what { font-size: 13px; line-height: 1.55; }
+:root .model-role-same { font-size: 13px; color: var(--text); }
+:root .model-role-same input { accent-color: var(--text); }
+:root .model-form, :root .model-role .model-form { display: grid; gap: 14px; margin: 6px 0 0; padding: 16px 0 0; border-radius: 0; background: none; border-top: 1px solid var(--border); }
+:root .model-form label, :root .model-role .model-form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--text); }
+:root .model-form :is(input, select).form-control { height: 38px; margin: 0; padding: 0 12px; font-size: 13.5px; font-weight: 400; border-radius: var(--radius-control); background-color: var(--background); border: 1px solid var(--line-strong); box-shadow: none; }
+:root .model-form input[type=password].form-control { letter-spacing: normal; }
+:root .model-form input[type=password].form-control:not(:placeholder-shown) { letter-spacing: .12em; }
+:root .model-form .mavo-model-input > input { padding-inline-end: 76px; }
+:root .model-form .mavo-model-toggle { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+:root .model-form .key-help { margin: 0; font-size: 11.5px; font-weight: 400; line-height: 1.5; color: var(--faint); }
+:root .model-form .key-quip { font-size: 11.5px; font-weight: 400; }
+.model-list-note { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.model-list-note[data-error] { color: var(--bad); }
+:root .model-form-actions, :root .model-role .model-form-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+:root .model-form-actions .btn-primary { border-radius: var(--radius-control); min-height: 36px; padding: 0 16px; }
+:root .model-form-actions .btn-primary:disabled { opacity: .35; }
+:root .model-role-pick select.form-control { height: 38px; margin: 0; border-radius: var(--radius-control); background-color: var(--background); }
+:root .onboarding-add { border-radius: var(--radius-control); border: 1px dashed var(--line-strong); padding: 8px 13px; font-size: 13px; font-weight: 500; }
+:root .model-role-tried { font-size: 12px; }
+:root .model-role-warn { border-radius: var(--radius-control); }
+/* Dropdowns and the model list (dropdowns.css) in the app's colours and corners. */
+:root, :root[data-theme=light] { --mavo-menu-accent: var(--accent); --mavo-menu-curve: var(--radius-control); --mavo-menu-rim: var(--line-strong); }
+:root select:not([multiple]):not([size]) { border-radius: var(--radius-control); }
+/* assistant.css takes every border and shadow away app-wide (the older flat look); fields in
+   the model form and the two cards need their edge to be seen, so they get it back here. */
+:root .model-role, :root .model-role[data-role=core] { border-width: 1px !important; border-style: solid; border-color: var(--border); }
+:root .model-form :is(input, select).form-control, :root .model-role-pick select.form-control { border-width: 1px !important; border-style: solid; border-color: var(--line-strong); }
+:root .model-form :is(input, select).form-control:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent) !important; }
+:root .model-form { border-top-width: 1px !important; border-top-style: solid; }
+:root .onboarding-add { border-width: 1px !important; border-style: dashed; }
+/* The model list (combobox popup) needs its rim, too. */
+:root .mavo-options { border: 1px solid var(--line-strong) !important; border-radius: var(--radius-control); box-shadow: var(--shadow-pop) !important; background: var(--raised); }
+/* A new model's test result: a short line and, under it, what to do, wrapped inside the card. */
+:root .model-role-tried { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 0; padding: 10px 12px; border-radius: var(--radius-control); background: var(--fill); color: var(--muted); min-width: 0; }
+:root .model-role-tried[data-ok=true] { color: var(--good); background: color-mix(in srgb, var(--good) 9%, transparent); }
+:root .model-role-tried[data-ok=false] { color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent); }
+.model-role-tried-text { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.model-role-tried-text b { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+.model-role-tried-text small { font-size: 12px; line-height: 1.5; color: var(--muted); }
+:root .model-role-tried .startup-spin-inline { margin-top: 2px; flex: none; }
+
+/* ── Spacing pass: setup and Connections ─────────────────────────────────
+   Models: the chosen model gets the card's whole width (long names like
+   "minimax/minimax-m3.1-flash" stay on one line, cut with … if they must), and remove / Add
+   sit on the line under it. */
+:root .model-role-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; }
+:root .model-role-pick select.form-control { flex: 1 1 100%; min-width: 0; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-inline: 12px 32px; }
+:root .model-role-pick .model-role-remove { order: 2; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--radius-control); font-size: 12.5px; color: var(--muted); }
+:root .model-role-pick .model-role-remove:hover { color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent); }
+:root .model-role-pick .onboarding-add { order: 1; height: 32px; padding: 0 12px; }
+:root .model-role-warn { margin: 0; padding: 9px 12px; font-size: 12px; line-height: 1.5; }
+
+/* Connect / Connections: every account card the same (Google, GitHub and Mavo News looked unlike
+   Notion, Slack and WhatsApp): one surface, one hairline edge, one padding, one text size. */
+:root [aria-label="Accounts"] > section.surface,
+:root [aria-label="Accounts"] .mcp-card { padding: 18px 20px !important; margin: 0 0 12px !important; border-radius: var(--radius-card) !important; background: var(--surface) !important; border: 1px solid var(--border) !important; border-width: 1px !important; }
+:root [aria-label="Accounts"] .mcp-cards { gap: 12px; }
+:root [aria-label="Accounts"] .mcp-cards .mcp-card { margin: 0 !important; }
+:root [aria-label="Accounts"] details > summary { font-size: 13px; color: var(--text); }
+:root [aria-label="Accounts"] details { font-size: 13px; }
+:root [aria-label="Accounts"] .badge { font-size: 11.5px; }
+:root .resource-tile { background: var(--surface) !important; border: 1px solid var(--border); border-width: 1px !important; }
+:root .resource-error { margin: 12px 0 0; }
+
+/* About you: room between a question, its line, and its choices. */
+:root .onboarding .ob-body { gap: 20px; }
+:root .onboarding :is(.about-you-field, .ob-workplace, .first-job) { display: grid; gap: 8px; }
+:root .onboarding .first-job .ob-line, :root .onboarding .ob-workplace .ob-line { margin: 0; }
+:root .onboarding .about-you-ideas { margin-top: 2px; }
+/* Secondary buttons keep their outline (assistant.css removed every border), so "Revoke access"
+   or "Choose topics" still read as buttons on a card of the same colour. */
+:root .btn-secondary { border-width: 1px !important; border-style: solid; border-color: var(--line-strong); background: var(--surface); }
+:root .btn-secondary:hover:not(:disabled) { background: var(--fill); }
+
+/* "New agent": the fixed start of the request on the text's first line; what's typed carries on
+   after it and wraps under it, as one sentence. It is a label, not text: it can't be deleted. */
+.mention-field[data-start] .composer-start { position: absolute; left: 0; top: 0; z-index: 2; padding: 8px 0 0 10px; font-size: 14.5px; line-height: 1.55; font-weight: 600; color: var(--text); white-space: nowrap; pointer-events: none; user-select: none; }
+.mention-field[data-start] :is(textarea, .mention-mirror) { text-indent: var(--start, 0px); }
+
+/* ── Models as a small map ────────────────────────────────────────────────
+   Mavo Core is the hub; a thread runs from it to Your agents, with a pulse travelling along it.
+   Its label says which model the agents use. Shared with Core: the thread is a solid ink line.
+   Their own model: it is dashed. Neutral ink only, no accent colour or gradients. Below 820px
+   the map stands up, the thread running down. */
+:root .model-map { display: grid; grid-template-columns: minmax(0, 1.12fr) 128px minmax(0, 1fr); align-items: start; gap: 0; }
+:root .model-map > .notice { grid-column: 1 / -1; margin-top: 14px; }
+:root .model-map .model-role { gap: 12px; padding: 24px; }
+:root .model-map .model-role h2 { display: flex; align-items: center; gap: 9px; margin: 0; line-height: 1.25; }
+:root .model-map .model-role-what { margin: 0; max-width: 46ch; }
+:root .model-map .model-role-pick { margin-top: 2px; }
+:root .model-map .model-role .model-form { margin-top: 4px; padding-top: 18px; }
+:root .model-map .model-role-same { width: fit-content; margin-top: 2px; padding: 8px 12px 8px 10px; border-radius: 999px; background: var(--fill); border: 1px solid var(--border); transition: background .2s, border-color .2s; }
+:root .model-map .model-role-same:hover { background: var(--fill-hover); }
+:root .model-map[data-shared] .model-role-same { border-color: var(--line-strong); }
+:root .model-map .model-role-same input { accent-color: var(--text); }
+
+/* The hub: a node on each title; Core's is filled and has a firmer edge. */
+:root .model-map .model-role[data-role=core] { border-color: var(--line-strong) !important; }
+:root .model-map .model-role h2::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; }
+:root .model-map .model-role[data-role=core] h2::before, :root .model-map[data-shared] .model-role[data-role=agents] h2::before { background: var(--text); border-color: var(--text); }
+:root .model-map .model-role[data-role=core] h2::before { animation: model-hub 2.4s ease-in-out infinite; }
+
+/* The thread, level with the titles. Its box is 128 x 112, the path drawn into it unscaled. */
+.model-thread { position: relative; height: 112px; margin-top: -21px; }
+.model-thread svg { position: absolute; inset: 0; overflow: visible; }
+.model-thread path { fill: none; vector-effect: non-scaling-stroke; }
+.model-thread-glow { display: none; }
+.model-thread-line { stroke: var(--line-strong); stroke-width: 1.5; stroke-dasharray: 5 6; animation: model-flow 1.2s linear infinite; }
+/* Always a dashed line, flowing from Core to the agents: firmer ink when they share Core's model. */
+.model-map[data-shared] .model-thread-line { stroke: var(--text); stroke-opacity: .75; }
+/* The pulse rides the line itself: offset-path centres it on the path (no extra margin). */
+.model-thread-dot { position: absolute; left: 0; top: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--text);
+  offset-path: path("M0 56 C 44.8 20.2, 83.2 91.8, 128 56"); offset-anchor: center; offset-rotate: 0deg; animation: model-pulse 2.6s cubic-bezier(.45, 0, .2, 1) infinite; }
+.model-map:not([data-shared]) .model-thread-dot { background: var(--muted); }
+.model-thread-end { position: absolute; top: 56px; width: 9px; height: 9px; margin-top: -4.5px; border-radius: 50%; background: var(--surface); border: 1.5px solid var(--line-strong); }
+.model-thread-end[data-end=core] { left: -4.5px; border-color: var(--text); }
+.model-thread-end[data-end=agents] { right: -4.5px; }
+.model-map[data-shared] .model-thread-end[data-end=agents] { border-color: var(--text); }
+.model-thread-label { position: absolute; left: 50%; top: 84px; translate: -50% 0; display: grid; justify-items: center; gap: 1px; max-width: 124px; padding: 4px 9px; border-radius: 8px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.3; text-align: center; color: var(--text); background: var(--background); border: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-thread-label small { font-size: 10px; font-weight: 500; color: var(--faint); }
+
+@keyframes model-pulse { 0% { offset-distance: 0%; opacity: 0; } 12% { opacity: 1; } 88% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
+@keyframes model-drop { 0% { top: 0; opacity: 0; } 12% { opacity: 1; } 88% { opacity: 1; } 100% { top: 100%; opacity: 0; } }
+@keyframes model-fall { to { background-position: 0 11px; } }
+@keyframes model-flow { to { stroke-dashoffset: -22; } }
+@keyframes model-hub { 50% { box-shadow: 0 0 0 5px var(--fill-hover); } }
+
+@media (max-width: 820px) {
+  :root .model-map { grid-template-columns: 1fr; }
+  .model-thread { height: 76px; margin: 0; }
+  .model-thread svg { display: none; }
+  .model-thread::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1.5px; margin-left: -.75px; color: var(--line-strong);
+    background: repeating-linear-gradient(to bottom, currentColor 0 5px, transparent 5px 11px); animation: model-fall 1.2s linear infinite; }
+  .model-map[data-shared] .model-thread::before { color: var(--text); opacity: .75; }
+  .model-thread-dot { left: 50%; top: 0; margin: -3.5px 0 0 -3.5px; offset-path: none; animation-name: model-drop; }
+  .model-thread-end { display: none; }
+  .model-thread-label { top: 50%; left: calc(50% + 14px); translate: 0 -50%; justify-items: start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-thread-line, .model-thread-dot, .model-thread::before, :root .model-map .model-role h2::before { animation: none !important; }
+  .model-thread-dot { display: none; }
+}

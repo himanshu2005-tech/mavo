@@ -51,6 +51,8 @@ from mavo.schemas import (
     CrewUpdateRequest,
     CrewView,
     HandoverDecision,
+    ModelInfo,
+    ModelListRequest,
     ModelRouteCreateRequest,
     ModelRouteUpdateRequest,
     ModelRouteView,
@@ -148,6 +150,38 @@ def build_api(  # type: ignore[no-untyped-def]
             return result
         except WeatherResourceError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post("/providers/{provider}/models", response_model=list[ModelInfo])
+    async def list_provider_models(
+        provider: ProviderId,
+        payload: ModelListRequest,
+        session: Session = Depends(get_session),
+    ) -> list[ModelInfo]:
+        """Every model the service offers this key, to pick from: the key being typed in the
+        form, else the one already saved for the service. Only read from the service's model
+        list; nothing is saved and no model is called."""
+        if provider == "ollama":
+            status = await model_router.ollama.status()
+            return status.models
+        if provider not in PROVIDERS:
+            raise HTTPException(status_code=404, detail="Unknown model provider")
+        key = payload.api_key.get_secret_value().strip() if payload.api_key else ""
+        if not key:
+            saved = session.scalars(
+                select(ModelRoute).where(
+                    ModelRoute.provider == provider, ModelRoute.credential_id.is_not(None)
+                )
+            ).first()
+            key = (credentials.get(saved.credential_id) if saved else None) or (
+                credentials.get(provider) or ""
+            )
+        if not key:
+            raise HTTPException(status_code=400, detail="Add a key first.")
+        try:
+            return await model_router.models_for(provider, key)
+        except ModelProviderError as exc:
+            said = str(exc).replace("The saved API key was rejected", "That key was rejected")
+            raise HTTPException(status_code=400, detail=said) from exc
 
     @router.put("/providers/{provider}", response_model=ProviderConfigurationView)
     def configure_provider(
@@ -681,7 +715,11 @@ def build_api(  # type: ignore[no-untyped-def]
         source gathered and how much came in, what the planner and checker said, and each
         action with how it ended. None for any other run."""
         planned = {s.get("id"): s for s in (run.plan or {}).get("steps", [])}
-        if not any(s.get("automation") == "pipeline.think" for s in planned.values()):
+        if not any(
+            s.get("automation") == "pipeline.think"
+            or (s.get("automation") == "actions.loop" and (s.get("params") or {}).get("agent"))
+            for s in planned.values()
+        ):
             return None
         shown = []
         for step in run.steps or []:
@@ -916,8 +954,12 @@ def build_api(  # type: ignore[no-untyped-def]
         safe_limits(crew, changes)
         connector_capabilities = changes.pop("connector_capabilities", None)
         if connector_capabilities is not None:
+            # The list replaces every connector grant (GitHub, feeds, WhatsApp, Notion, Slack):
+            # switching WhatsApp off on an agent's card once left it on.
+            from mavo.connectors.catalog import CAPABILITIES as CONNECTOR_CAPABILITIES
+
             crew.permissions = [
-                p for p in crew.permissions if not p.startswith(("github:", "feeds:"))
+                p for p in crew.permissions if p not in CONNECTOR_CAPABILITIES
             ] + connector_capabilities
         if crew.status == "draft":
             raise HTTPException(409, "Finish this draft in Chat and press Turn it on.")
@@ -1136,31 +1178,9 @@ def build_api(  # type: ignore[no-untyped-def]
             raise HTTPException(
                 status_code=409, detail="Add a key to this Crew's model route first"
             )
-        if crew.configuration_plan.get("draft"):
-            crew.configuration_plan = {**crew.configuration_plan, "user_paused": False}
-        crew.is_running = True
-        crew.status = "active"
-        from mavo.crew_workers import start_watching
+        from mavo.crew_workers import begin_running
 
-        start_watching(crew)  # mail already in the inbox never counts as new
-        crew.runtime_generation += 1
-        crew.runtime_state = "waiting"
-        crew.last_runtime_error = None
-        # A Crew that works at a time of day ("shut down at 10:55") first works at that time,
-        # not when it is added (it ran at 10:43, found nothing to do, and spent its budget).
-        crew.next_run_at = first_run_at(crew, utcnow())
-        crew.observation = {
-            **crew.observation,
-            "failures": 0,
-            "run_failures": 0,
-            "automation_steps": 0,
-            "question": None,
-        }
-        crew.event_cursor = session.scalar(select(func.max(ResourceEvent.id))) or 0
-        crew.observation = {
-            key: value for key, value in crew.observation.items() if not key.startswith("pending_")
-        }
-        crew.updated_at = utcnow()
+        begin_running(session, crew)
         session.commit()
         session.refresh(crew)
         return crew
@@ -1459,6 +1479,18 @@ def build_api(  # type: ignore[no-untyped-def]
         if problem:
             raise HTTPException(status_code=problem[0], detail=problem[1])
         return Response(status_code=204)
+
+    @router.get("/reminders/{reminder_id}/picture")
+    def reminder_picture(reminder_id: str, session: Session = Depends(get_session)) -> Response:
+        """The picture an alert shows (a screenshot a task sent the person): only one its
+        message names, and only from Mavo's workplace folder."""
+        from mavo.reminders import PICTURE_TYPES, picture_of
+
+        reminder = session.get(ReminderEvent, reminder_id)
+        path = picture_of(session, reminder.message) if reminder else None
+        if path is None:
+            raise HTTPException(status_code=404, detail="No picture")
+        return Response(path.read_bytes(), media_type=PICTURE_TYPES[path.suffix.lower()])
 
     @router.post("/reminders/{reminder_id}/dismiss", status_code=204)
     def dismiss_reminder(reminder_id: str, session: Session = Depends(get_session)) -> Response:

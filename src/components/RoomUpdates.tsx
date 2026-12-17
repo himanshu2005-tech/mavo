@@ -50,12 +50,7 @@ export function RoomUpdate({ run }: { run: RoomReport }) {
     <header><Clock3 size={13} aria-hidden="true" /><span>Agent update</span><time dateTime={run.at}>{whenWords(run.at)}</time></header>
     <Report compact text={run.report || (run.error ? plainError(run.error) : "") || (run.state === "stopped" ? "Stopped." : "No report was recorded.")} />
     {run.report && run.error && <p role="status">{plainError(run.error)}</p>}
-    <details><summary>Work details</summary>
-      {/* One row of soft pills: how it ended, then each step and how it went. */}
-      <div className="work-chips">
-        <span className="work-chip" data-status={run.state}>{run.reminderStatus ? `Reminder ${run.reminderStatus}` : run.state === "done" ? "Completed" : run.state === "needs" ? "Needs you" : run.state} · {run.calls} model {run.calls === 1 ? "call" : "calls"}</span>
-        {run.steps?.map((step, n) => <span key={n} className="work-chip" data-status={step.status}>{step.title} · {step.status}</span>)}
-      </div>
-    </details>
+    {/* One quiet line: how it ended and what it cost. Its steps are in the report above. */}
+    <p className="room-update-foot">{run.reminderStatus ? `Reminder ${run.reminderStatus}` : run.state === "done" ? "Done" : run.state === "needs" ? "Needs you" : run.state === "stopped" ? "Stopped" : run.state === "failed" ? "Didn't finish" : ""}{run.calls ? ` · ${run.calls} model ${run.calls === 1 ? "call" : "calls"}` : ""}</p>
   </article>;
 }

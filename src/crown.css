@@ -1,0 +1,100 @@
+/* The crown: an arriving alert at the top middle of the screen. It drops in as a small pill,
+   widens into a bar, and its words follow. Mavo's own neutral ink only: no accent colour and no
+   gradients (the person asked for none). Light and dark come from the theme's variables. */
+
+.crown-stage { position: absolute; inset: 0; display: grid; place-items: start center; padding: 8px 14px 0; background: transparent; }
+
+.crown {
+  --crown-ease: cubic-bezier(.32, .72, 0, 1);
+  position: relative; display: flex; align-items: center; width: 100%; height: 64px; overflow: hidden;
+  border-radius: 20px; color: var(--text); font-family: var(--font-text);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-pop);
+  animation: crown-drop .62s var(--crown-ease) both, crown-widen .5s .26s var(--crown-ease) both;
+  transition: transform .35s var(--crown-ease), box-shadow .3s;
+}
+.crown:hover { transform: translateY(1px); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-pop); }
+
+.crown-main { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; height: 100%; padding: 0 6px 0 12px; text-align: left; color: inherit; background: none; border: 0; cursor: pointer; }
+.crown-main:focus-visible { outline: 2px solid var(--text); outline-offset: -3px; border-radius: 18px; }
+
+/* The alert's symbol: a bell on a plain tile, which rings once as it lands. */
+.crown-mark { position: relative; display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 12px; color: var(--text); background: var(--fill); box-shadow: inset 0 0 0 1px var(--border); }
+.crown-mark svg { transform-origin: 50% 12%; animation: crown-ring .9s .5s ease-in-out both; }
+/* One that waits for the person: a small dot on the bell, and it rings again now and then. */
+.crown[data-needs] .crown-mark::after { content: ""; position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 2px var(--surface); }
+.crown[data-needs] .crown-mark svg { animation: crown-ring .9s .5s ease-in-out both, crown-ring .9s 4s ease-in-out infinite; }
+
+.crown-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; animation: crown-words .4s .5s var(--crown-ease) both; }
+.crown-who { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); }
+.crown-who b { overflow: hidden; font-family: var(--font-display); font-size: 13px; font-weight: 650; color: var(--text); white-space: nowrap; text-overflow: ellipsis; }
+.crown-who em { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-style: normal; font-weight: 650; color: var(--text); background: var(--fill-hover); }
+.crown-who time { flex: none; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.crown-line { overflow: hidden; font-size: 13px; line-height: 1.35; color: var(--text); white-space: nowrap; text-overflow: ellipsis; }
+
+.crown-open { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 650; color: var(--background); background: var(--text); animation: crown-words .4s .58s var(--crown-ease) both; transition: opacity .15s; }
+.crown-main:hover .crown-open { opacity: .86; }
+
+.crown-close { display: grid; place-items: center; flex: none; width: 28px; height: 28px; margin-right: 12px; border-radius: 999px; color: var(--muted); background: none; border: 0; cursor: pointer; animation: crown-words .4s .62s var(--crown-ease) both; }
+.crown-close:hover { color: var(--text); background: var(--fill-hover); }
+.crown-close:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+/* How long a routine alert stays: a line running out along its foot, held while pointed at. */
+.crown-timer { position: absolute; left: 20px; right: 20px; bottom: 0; height: 2px; border-radius: 2px; background: var(--line-strong); transform-origin: left; animation: crown-time linear both; }
+.crown:hover .crown-timer { animation-play-state: paused; }
+
+/* One that waits for the person keeps a firmer edge until they open it. */
+.crown[data-needs] { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-pop); }
+
+@keyframes crown-drop { 0% { opacity: 0; transform: translateY(-120%) scale(.9); } 60% { opacity: 1; transform: translateY(4%) scale(1); } 100% { opacity: 1; transform: none; } }
+@keyframes crown-widen { from { clip-path: inset(0 41% 0 41% round 32px); } to { clip-path: inset(0 0 0 0 round 20px); } }
+@keyframes crown-words { from { opacity: 0; transform: translateY(4px); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes crown-time { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes crown-ring { 0%, 100% { transform: rotate(0); } 15% { transform: rotate(14deg); } 30% { transform: rotate(-12deg); } 45% { transform: rotate(8deg); } 60% { transform: rotate(-5deg); } 75% { transform: rotate(2deg); } }
+
+/* The card opened from the crown drops down from it. */
+.toast-stage[data-corner=top-center] { display: flex; justify-content: center; }
+.toast-stage[data-corner=top-center] .toast-shell { transform-origin: top center; animation: crown-card .42s cubic-bezier(.32, .72, 0, 1) both; }
+@keyframes crown-card { from { opacity: 0; transform: translateY(-14px) scaleY(.9); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .crown, .crown-mark svg, .crown-text, .crown-open, .crown-close, .toast-stage[data-corner=top-center] .toast-shell { animation: none !important; }
+  .crown-timer { animation-duration: 0s !important; opacity: 0; }
+}
+
+/* The icon at the top middle: hovering it drops the menu down from it, in the crown's style. The
+   icon stays where it was, the menu (and the agents, Missed and New agent lists) hangs under it,
+   joined by a short hairline, and its rows arrive one after another. */
+:root[data-dock=top-center] .orb-menu-stage { flex-direction: column-reverse; justify-content: flex-end; gap: 10px; }
+:root[data-dock=top-center] .orb-foot { position: relative; justify-content: center; }
+:root[data-dock=top-center] .orb-foot > span:empty { display: none; }
+:root[data-dock=top-center] .orb-foot::after {
+  content: ""; position: absolute; left: 50%; top: 100%; width: 1px; height: 10px; margin-left: -.5px;
+  background: var(--line-strong); transform-origin: top; animation: crown-thread .3s cubic-bezier(.32, .72, 0, 1) both;
+}
+:root[data-dock=top-center] .orb-menu-stage > .orb-menu {
+  border-radius: 18px !important; transform-origin: top center;
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-pop) !important;
+  animation: crown-menu .4s cubic-bezier(.32, .72, 0, 1) both;
+}
+:root[data-dock=top-center] .orb-menu-stage > .orb-menu :is(.dmenu-row, .dmenu-pill, .dmenu-seg, .dmenu-back) { border-radius: 10px !important; }
+:root[data-dock=top-center] .dmenu-rows > *, :root[data-dock=top-center] .dmenu-mute, :root[data-dock=top-center] .dmenu-confirm, :root[data-dock=top-center] .dmenu-quit {
+  animation: crown-words .32s cubic-bezier(.32, .72, 0, 1) both;
+}
+:root[data-dock=top-center] .dmenu-rows > :nth-child(1) { animation-delay: .06s; }
+:root[data-dock=top-center] .dmenu-rows > :nth-child(2) { animation-delay: .1s; }
+:root[data-dock=top-center] .dmenu-rows > :nth-child(3) { animation-delay: .14s; }
+:root[data-dock=top-center] .dmenu-rows > :nth-child(4) { animation-delay: .18s; }
+:root[data-dock=top-center] .dmenu-rows > :nth-child(n+5) { animation-delay: .22s; }
+:root[data-dock=top-center] :is(.dmenu-mute, .dmenu-confirm, .dmenu-quit) { animation-delay: .24s; }
+/* The icon, pointed at: a plain hairline ring and a little lift; no colour. */
+:root[data-dock=top-center] .status-orb { transition: transform .35s cubic-bezier(.32, .72, 0, 1), box-shadow .3s; }
+:root[data-dock=top-center] .status-orb:hover,
+:root[data-dock=top-center] .orb-menu-stage .status-orb { transform: translateY(1px); box-shadow: 0 0 0 1.5px var(--line-strong), 0 8px 20px -8px rgb(0 0 0 / .45) !important; }
+@keyframes crown-menu { from { opacity: 0; transform: translateY(-10px) scaleY(.92); clip-path: inset(0 18% 60% 18% round 18px); } to { opacity: 1; transform: none; clip-path: inset(0 0 0 0 round 18px); } }
+@keyframes crown-thread { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-dock=top-center] :is(.orb-menu-stage > .orb-menu, .orb-foot::after, .dmenu-rows > *, .dmenu-mute, .dmenu-confirm, .dmenu-quit) { animation: none !important; }
+}

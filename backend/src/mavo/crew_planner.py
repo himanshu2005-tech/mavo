@@ -22,6 +22,7 @@ from mavo.conversations import conversation_for, core_chat_view
 from mavo.coordinator_client import CoordinatorUnavailable
 from mavo.coordinator_contract import FILES_AND_MAIL, GatewayTurn, PlannerContext
 from mavo.core import core_conversation
+from mavo.crew_composition import working_agents
 from mavo.crew_workers import first_run_at, stop_crew
 from mavo.database import (
     Conversation,
@@ -126,6 +127,44 @@ def repair_request(raw: str, exc: Exception) -> str:
     )
 
 
+def solo_composition(crew, draft):
+    """One member doing the whole job, with exactly the agent's own access."""
+    from mavo.connectors.catalog import action_grant
+    from mavo.crew_composition import CrewComposition
+
+    actions = [a.operation for a in draft.requested_actions][:10]
+    capabilities = [p for p in crew.permissions if p != "model:invoke"]
+    for op in actions:
+        grant = action_grant(op)
+        if grant and grant not in capabilities:
+            capabilities.append(grant)
+    try:
+        return CrewComposition.model_validate(
+            {
+                "agents": [
+                    {
+                        "key": "solo",
+                        "name": crew.name[:60],
+                        "role": "Does the whole job",
+                        "instructions": draft.responsibilities[:3000],
+                        "capabilities": capabilities[:40],
+                        "actions": actions,
+                        "completion_criteria": "What the job asks, said plainly.",
+                    }
+                ]
+            }
+        )
+    except ValueError:
+        return None
+
+
+def tap_choices(decision) -> list[str]:
+    """Answers to the first question, short enough to be buttons."""
+    if not decision.questions:
+        return []
+    return [c.strip()[:60] for c in decision.question_choices if c.strip()][:4]
+
+
 def tidy_reply(decision):
     """The chat message is a sentence, not a report. Details live in the setup card, and a
     question is asked on its own, one at a time."""
@@ -163,8 +202,138 @@ def base_name(name):
     return re.sub(r"\s*\d+$", "", name.strip()).strip().lower()
 
 
+RULE_CHOICES = {
+    "Choose recipients before enabling automatic sends": (
+        "it needs to know who it may email. In this agent's Action rules, add the email "
+        "addresses it may send to, or choose Anyone"
+    ),
+    "Choose allowed browser sites": (
+        "it needs to know which sites it may use. In this agent's Action rules, add the sites, "
+        "or choose Any site"
+    ),
+    "Choose allowed Windows apps": (
+        "it needs to know which apps it may use. In this agent's Action rules, add the apps"
+    ),
+    "Choose exact repositories": (
+        "it needs to know which repositories it may change. In this agent's Action rules, add them"
+    ),
+}
+
+
+def rule_choice_needed(operation: str, exc: ValidationError) -> str:
+    """Why an agent cannot turn on yet, in plain words: the action's name, what it needs and
+    where to choose it. Never the raw validation text."""
+    label = CATALOG.get(operation, ("", operation))[1]
+    reasons = [str(e.get("ctx", {}).get("error") or e.get("msg") or "") for e in exc.errors()]
+    reason = next((r for r in reasons if r), "")
+    reason = reason.removeprefix("Value error, ")
+    plain = RULE_CHOICES.get(reason)
+    if plain is None:
+        plain = (reason[:1].lower() + reason[1:]) if reason else "it needs a choice first"
+        plain += ". Set it in this agent's Action rules"
+    return f"It can't turn on yet. {label}: {plain}, then turn it on again."
+
+
+def with_task_results(session, thread, session_id: str, messages: list[dict]) -> list[dict]:
+    """The chat so far, with what each task it started came back with. The planner saw only
+    its own "I'll plan your day" and never the timetable, so "add them to my calendar" planned
+    a different day. Each result is added once, after what was said before it finished."""
+    from mavo.database import TaskRun
+
+    conversation = conversation_for(session, thread)
+    if not conversation and session_id == "main":
+        conversation = core_conversation(session)
+    if not conversation:
+        return messages
+    said = "\n".join(m["content"] for m in messages)
+    runs = session.scalars(
+        select(TaskRun)
+        .where(
+            TaskRun.conversation_id == conversation.id,
+            TaskRun.status.in_(["done", "failed"]),
+            TaskRun.crew_id.is_(None),
+        )
+        .order_by(TaskRun.finished_at.desc())
+        .limit(3)
+    ).all()
+    added = []
+    for run in reversed(runs):
+        mark = f"[task {run.id[:8]}]"
+        if mark in said:
+            continue
+        outcome = (run.result or run.error or "").strip()
+        if not outcome:
+            continue
+        added.append(
+            {
+                "role": "assistant",
+                "content": f"{mark} The task \"{run.title}\" "
+                + ("finished" if run.status == "done" else "did not finish")
+                + ". What it showed the person:\n"
+                + outcome[:3000],
+            }
+        )
+    result = list(messages)
+    for message in added:
+        if result and result[-1]["role"] == "assistant":
+            # One assistant turn, not two in a row: its reply, then what the task came back with.
+            joined = result[-1]["content"] + "\n\n" + message["content"]
+            result[-1] = {**result[-1], "content": joined[-8000:]}
+        else:
+            result.append(message)
+    return result
+
+
+
+def with_question(session, conversation, message: str) -> str:
+    """The task's request, whole. When the message answers Mavo's question ("How should I message
+    Mummy?" → "whatsapp"), the answer alone lost the request itself: the agent never saw "test
+    message" and wrote its own. The request it answers comes with it."""
+    if conversation is None:
+        return message
+    earlier = session.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at.desc())
+        .limit(8)
+    ).all()
+    # The newest rows are this turn's own (its message and the reply, saved above): what
+    # came before this message is what it answers.
+    mine = next(
+        (i for i, m in enumerate(earlier) if m.role == "user" and m.content == message), None
+    )
+    rows = earlier[mine + 1 :] if mine is not None else earlier
+    if len(rows) < 2 or rows[0].role != "assistant" or not rows[0].content.rstrip().endswith("?"):
+        return message
+    asked = rows[0].content.strip()
+    before = next((m.content.strip() for m in rows[1:] if m.role == "user"), "")
+    if not before:
+        return message
+    return f"{before}\n(Mavo asked: {asked[:300]} They answered: {message})"
+
 class PlanError(ValueError):
     """A proposed plan is invalid in a way worth telling the user about."""
+
+
+def cleanup_asks(rules, session, crew) -> None:
+    """Freeing space as a change that waits for the person: the action it runs as, allowed for
+    this agent and set to ask first, so each run's cleanup is an alert with Approve and Decline."""
+    from uuid import uuid4
+
+    from mavo.database import WorkspaceSetting
+
+    key = rules.key("windows.clean_temp", crew.id)
+    value = {
+        **Rule(enabled=True, mode="unrestricted", ask=True).model_dump(),
+        "revision": str(uuid4()),
+    }
+    saved = session.get(WorkspaceSetting, key)
+    if saved:
+        saved.value = value
+    else:
+        session.add(WorkspaceSetting(key=key, value=value))
+    if "action:windows.clean_temp" not in crew.permissions:
+        crew.permissions = [*crew.permissions, "action:windows.clean_temp"]
 
 
 class CrewAccess(ConnectorAccess):
@@ -176,6 +345,9 @@ class CrewAccess(ConnectorAccess):
     notifications: bool = False
     device_metrics: bool = False
     temp_cleanup: bool = False
+    # Freeing space waits for the person's OK on each run (an alert with Approve and Decline)
+    # instead of deleting by itself.
+    temp_cleanup_ask: bool = False
     weather: bool = False
     route_id: str | None = Field(default=None, max_length=80)
     # Turn it on without the setup test. One that changes things then asks before its first
@@ -272,7 +444,13 @@ CRITIC = (
     "says so); anything added they did not ask for; access it never needs, or lacks for its "
     "job; a design made for a different job (booking meetings for a day planner); a design "
     "that only reports when the person asked for something to be done. Do not fault style or "
-    "wording. Reply "
+    "wording. Whether it asks the person before a change or goes ahead is not the design's "
+    "to decide: the person chooses that with buttons beside each change when turning it on, "
+    "so never fault, count or mention asking first, approval or permission either way. Mavo "
+    "runs on the person's own Windows computer: Windows tools, PowerShell commands and "
+    "Mavo's own Windows actions are the right way to do it there, never a fault. An action "
+    "does what its description in does (or frees_space) says. Saying briefly what it did "
+    "(what it sent, the space it freed) is part of doing the job, not something added. Reply "
     'with JSON only: {"verdict": "pass" or "fix", "covered": [<each thing asked, said as done, '
     'e.g. "Plans your day every morning at 7:40">], "issues": [<each fault as the person would '
     "understand it: plain words, under 12 words, no field names, codes or permission names "
@@ -282,6 +460,12 @@ CRITIC = (
     "permission or an ability Mavo does not have (below); a limit is said once in covered, "
     '"as far as Mavo can", never as an issue that can never be fixed.\n'
 )
+
+
+def describe_action(operation: str) -> str:
+    from mavo.action_help import describe
+
+    return describe(operation)
 
 
 def workplace_folder(session):
@@ -564,7 +748,23 @@ class CrewPlanner:
                             *[f"{r}:read" for r in d.requested_google_resources],
                         }
                     ),
-                    "does": [a.operation for a in d.requested_actions],
+                    # What each action does, not only its name: named windows.clean_temp, the
+                    # critic faulted it for "not emptying the Recycle Bin", which it does.
+                    "does": [
+                        f"{a.operation}: {describe_action(a.operation)}".rstrip(": ")
+                        for a in d.requested_actions
+                    ],
+                    "frees_space": (
+                        f"Mavo deletes the person's temp files older than "
+                        f"{d.device_monitor.clean_temp_days} day(s)"
+                        + (
+                            " and empties the Recycle Bin"
+                            if d.device_monitor.empty_recycle_bin
+                            else ""
+                        )
+                        if d.device_monitor and d.device_monitor.clean_temp_days
+                        else None
+                    ),
                     "desktop_alerts": d.requested_notifications,
                     "telegram": d.requested_telegram,
                 }
@@ -1037,6 +1237,7 @@ class CrewPlanner:
                     current_crew.configuration_plan = {
                         **current_crew.configuration_plan,
                         "questions": decision.questions,
+                        "question_choices": tap_choices(decision),
                         "phase": "needs_input",
                     }
             return current_crew if decision.questions else None
@@ -1170,6 +1371,7 @@ class CrewPlanner:
         crew.configuration_plan = {
             "draft": draft.model_dump(mode="json"),  # dates (run_until) as text, JSON-safe
             "questions": decision.questions,
+            "question_choices": tap_choices(decision),
             "phase": "needs_access",
             "denied_resources": old.get("denied_resources", []),
             "user_paused": False,
@@ -1200,6 +1402,10 @@ class CrewPlanner:
                     ],
                     in_a_line=bool(old.get("upstream") or draft.depends_on or draft.leads_team),
                 )
+                # A team: its members each run their own loop (schemas.runs_in_three_stages).
+                and not (
+                    draft.composition and len(working_agents(draft.composition.agents)) > 1
+                )
                 else {}
             ),
         }
@@ -1213,7 +1419,11 @@ class CrewPlanner:
         self.reconcile(session, crew)
         from mavo.crew_composition import default_agent, deterministic_fit, set_composition
 
-        fitted = deterministic_fit(crew, draft.composition) if draft.composition else None
+        # A one-agent job the planner gave no members: Mavo makes its one member from the job,
+        # so it runs as an agent of its own (three_stage, the action loop). Only a generic
+        # worker left it on the old path, where its run is not a log of what it did.
+        composition = draft.composition or solo_composition(crew, draft)
+        fitted = deterministic_fit(crew, composition) if composition else None
         if fitted:
             set_composition(session, crew, fitted)
         else:
@@ -1428,6 +1638,7 @@ class CrewPlanner:
                         {"role": m.role, "content": m.content[:8000]}
                         for m in conversation.messages[-16:]
                     ]
+            messages = with_task_results(session, thread, payload.session_id, messages)
             attached = attachments_of(payload)
             messages.append({"role": "user", "content": with_attachments(payload, attached)})
             messages = messages[-24:]
@@ -1533,6 +1744,7 @@ class CrewPlanner:
                     "generation": generation,
                 }
             session.commit()
+        keeper = asyncio.create_task(self.keep_claim(payload))
         try:
             direct = None if mentioned else self.mavo_agent(payload.message)
             if direct is not None:
@@ -1711,10 +1923,11 @@ class CrewPlanner:
                     self.runtime.task_runner.prepare(
                         session,
                         decision.task,
-                        payload.message
+                        with_question(session, conversation, payload.message)
                         + "".join(f"\nAttached saved file: {item['name']}" for item in attached),
                         task_run_id,
                         task_chat,
+                        from_chat=True,
                     )
                 session.get(CoordinatorTurn, payload.request_id).result = result
                 session.commit()
@@ -1739,7 +1952,27 @@ class CrewPlanner:
                 session.commit()
             raise
         finally:
+            keeper.cancel()
             ACTIVE_TURNS.pop(payload.request_id, None)
+
+    async def keep_claim(self, payload, every: float = 60) -> None:
+        """A reply still being written keeps its chat: its claim (220 s) is renewed each minute
+        while it works. A design the model got wrong three times took over four minutes; its
+        claim ran out, the next message took the chat, and the reply that was nearly done was
+        thrown away as "This planning turn expired"."""
+        while True:
+            await asyncio.sleep(every)
+            with self.factory() as session:
+                session.execute(
+                    update(CoordinatorSession)
+                    .where(
+                        CoordinatorSession.id == payload.session_id,
+                        CoordinatorSession.active_request == payload.request_id,
+                    )
+                    .values(lease_until=utcnow() + timedelta(seconds=220))
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
 
     async def after_previous(self, payload, wait: float = 200) -> None:
         """A message sent while this chat's last one is still being answered waits for it, as
@@ -1760,7 +1993,9 @@ class CrewPlanner:
         job = ACTIVE_TURNS.get(holder)
         if job is not None and not job.done():
             if job.get_loop() is asyncio.get_running_loop() and job is not asyncio.current_task():
-                await asyncio.wait({job}, timeout=wait)
+                # Waits while it is really being written (its claim is kept alive), up to 10
+                # minutes: the next message is answered after it, never instead of it.
+                await asyncio.wait({job}, timeout=max(wait, 600))
             return  # really running: the claim below decides
         with self.factory() as session:  # held by no reply running here: a leftover
             session.execute(
@@ -2164,7 +2399,12 @@ def build_planner_api(planner, get_session):
             from mavo.workplace import confine
 
             rule = confine(session, operation, rule)  # files and commands: the workplace
-            RuleChange(operation=operation, crew_id=crew.id, rule=rule)
+            try:
+                RuleChange(operation=operation, crew_id=crew.id, rule=rule)
+            except ValidationError as exc:
+                # A mail agent did not turn on, with no word why, until "Send mail" was set to
+                # anyone: say which action needs a choice and where to make it.
+                raise HTTPException(409, rule_choice_needed(operation, exc)) from None
             key = planner.runtime.actions.rules.key(operation, crew.id)
             data = {**rule.model_dump(), "revision": str(uuid4())}
             saved = session.get(WorkspaceSetting, key)
@@ -2277,6 +2517,12 @@ def build_planner_api(planner, get_session):
             and draft.device_monitor.clean_temp_days
         ):
             crew.permissions = [*crew.permissions, "device:clean_temp"]
+            if payload.temp_cleanup_ask:
+                cleanup_asks(planner.runtime.actions.rules, session, crew)
+        crew.configuration_plan = {
+            **(crew.configuration_plan or {}),
+            "cleanup_ask": bool(payload.temp_cleanup and payload.temp_cleanup_ask),
+        }
         for operation in expected:
             saved_rule = planner.runtime.actions.rules.read(session, operation, crew.id)
             rule = payload.actions.get(operation) or Rule.model_validate(
@@ -2285,7 +2531,12 @@ def build_planner_api(planner, get_session):
             from mavo.workplace import confine
 
             rule = confine(session, operation, rule)  # files and commands: the workplace
-            RuleChange(operation=operation, crew_id=crew.id, rule=rule)
+            try:
+                RuleChange(operation=operation, crew_id=crew.id, rule=rule)
+            except ValidationError as exc:
+                # A mail agent did not turn on, with no word why, until "Send mail" was set to
+                # anyone: say which action needs a choice and where to make it.
+                raise HTTPException(409, rule_choice_needed(operation, exc)) from None
             key = planner.runtime.actions.rules.key(operation, crew.id)
             data = {**rule.model_dump(), "revision": str(uuid4())}
             saved = session.get(WorkspaceSetting, key)
@@ -2294,7 +2545,12 @@ def build_planner_api(planner, get_session):
             else:
                 session.add(WorkspaceSetting(key=key, value=data))
             if rule.enabled and operation.split(".")[0] in LOCAL_SERVICES:
-                crew.permissions = [*crew.permissions, "action:" + operation]
+                # Its own grant and the one it is checked by (reading a page quickly is checked
+                # as opening one): an agent asking only to read python.org never turned on.
+                grants = {"action:" + operation, action_grant(operation)}
+                crew.permissions = [
+                    *crew.permissions, *sorted(grants - set(crew.permissions))
+                ]
         if payload.route_id:
             if payload.route_id not in {r.id for r in planner.agent_routes(session)}:
                 raise HTTPException(400, "Choose an available agent connection")
@@ -2441,7 +2697,18 @@ def build_planner_api(planner, get_session):
             for wanted in draft.requested_actions:
                 saved = planner.runtime.actions.rules.read(session, wanted.operation, crew.id)
                 rule = Rule.model_validate({k: saved[k] for k in Rule.model_fields if k in saved})
-                actions[wanted.operation] = rule.model_copy(update={"enabled": True})
+                # Where the design said it acts (python.org, a folder, a recipient), as the
+                # setup card's own switches apply it: Allow all here met "it needs to know
+                # which sites it may use" though the design named the site.
+                scope = {
+                    key: list(getattr(wanted, key))
+                    for key in ("folders", "domains", "apps", "recipients", "repositories")
+                    if getattr(wanted, key) and not getattr(rule, key)
+                }
+                ask = {"ask": True} if wanted.ask else {}
+                actions[wanted.operation] = rule.model_copy(
+                    update={"enabled": True, **scope, **ask}
+                )
             payload = CrewAccess(
                 capabilities=sorted(planner.requirements(draft)),
                 connector_capabilities=list(draft.requested_connector_capabilities),

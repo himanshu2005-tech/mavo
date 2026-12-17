@@ -9,6 +9,19 @@ import type { ModelRoute } from "../types";
 
 type Role = "core" | "agents";
 
+/** Why a new model didn't answer its one test message, said for what it is: no credit, a
+ *  wrong key, an unknown model, else the service's own words, kept short (links left out). */
+export function whyNoReply(said: string, provider: string, model: string): { text: string; detail?: string } {
+  const plain = said.replace(/^.*?could not (?:complete the request|answer):\s*/i, "").replace(/https?:\/\/\S+/g, "").replace(/\s+at\s*\.?$/i, "").replace(/\s+/g, " ").trim();
+  if (/credit|quota|billing|insufficient|balance|payment/i.test(said))
+    return { text: `${provider} has no credits on this account`, detail: `The key works, but ${provider} won't answer until you add credits on its website. Or add a model from another service.` };
+  if (/\b401\b|\b403\b|api key|unauthori[sz]ed|invalid.*key|key.*(invalid|rejected|incorrect)/i.test(said))
+    return { text: `${provider} didn't accept the key`, detail: "Check that you copied the whole key, then add the model again." };
+  if (/\b404\b|model.*(not found|does not exist|unknown)|no such model/i.test(said))
+    return { text: `${provider} doesn't have "${model}"`, detail: "Pick a model from the list, then add it again." };
+  return { text: "It didn't answer", detail: (plain || "No reply came back.").slice(0, 220) };
+}
+
 const ROLES: Record<Role, { title: string; what: string; hint: string }> = {
   core: { title: "Mavo Core", what: "The assistant you talk to. It plans your agents' work. Pick your best model.", hint: "e.g. gpt-5" },
   agents: { title: "Your agents", what: "The helpers that do the daily jobs, like reading mail and web pages. A cheaper model is fine.", hint: "e.g. gpt-5-mini" },
@@ -24,7 +37,7 @@ export function ModelRoles({ onChange }: { routes?: ModelRoute[]; onChange?: (ro
   const [error, setError] = useState<string | null>(null);
   const [ownForAgents, setOwnForAgents] = useState(false);  // unticked "Same as Mavo Core"
   // A model just added is tried once (one short message), so a wrong name or key shows now.
-  const [tried, setTried] = useState<Partial<Record<Role, { busy?: boolean; ok?: boolean; text: string }>>>({});
+  const [tried, setTried] = useState<Partial<Record<Role, { busy?: boolean; ok?: boolean; text: string; detail?: string }>>>({});
   async function addAndTry(role: Role, route: ModelRoute) {
     setTried(t => ({ ...t, [role]: { busy: true, text: "Testing…" } }));
     await reload();
@@ -41,7 +54,7 @@ export function ModelRoles({ onChange }: { routes?: ModelRoute[]; onChange?: (ro
         setTried(t => ({ ...t, [role]: { ok: false, text: `${provider} isn't answering right now, so it couldn't be tested. Its servers have a problem, not your setup. Try Test again later.` } }));
         await pick(role, route.id);
       } else {
-        setTried(t => ({ ...t, [role]: { ok: false, text: `No reply: ${said || "no answer"}. Check the model name and key.` } }));
+        setTried(t => ({ ...t, [role]: { ok: false, ...whyNoReply(said, provider, route.model) } }));
       }
     }
   }
@@ -80,8 +93,10 @@ export function ModelRoles({ onChange }: { routes?: ModelRoute[]; onChange?: (ro
     await reload();
   }
   const usable = routes.filter(r => r.has_credential);
-  return <div className="model-roles">
-    {(["core", "agents"] as Role[]).map((role, i) => {
+  const label = (r?: ModelRoute) => r ? (r.name !== r.model ? r.model : r.name) : null;
+  const coreModel = label(usable.find(r => r.id === chosen.core));
+  const agentsModel = ownForAgents ? label(usable.find(r => r.id === chosen.agents)) : coreModel;
+  const card = (role: Role, i: number) => {
       const about = ROLES[role], id = chosen[role];
       const current = usable.find(r => r.id === id);
       const picking = role === "core" || ownForAgents;
@@ -98,16 +113,31 @@ export function ModelRoles({ onChange }: { routes?: ModelRoute[]; onChange?: (ro
             {(role !== "core" || !id) && <option value="">Choose a model</option>}
             {usable.map(r => <option key={r.id} value={r.id}>{r.name !== r.model ? `${r.name} · ${r.model}` : r.model}</option>)}
           </select>}
-          {current && <button type="button" className="model-role-remove" aria-label={`Remove ${current.name}`} title="Remove this model" onClick={() => void remove(current)}><X size={14} /></button>}
-          {adding !== role && <button type="button" className="onboarding-add" onClick={() => setAdding(role)}><Plus size={14} />{usable.length ? "Add" : "Add a model"}</button>}
+          {current && <button type="button" className="model-role-remove" aria-label={`Remove ${current.name}`} title="Remove this model" onClick={() => void remove(current)}><X size={13} />Remove</button>}
+          {adding !== role && <button type="button" className="onboarding-add" onClick={() => setAdding(role)}><Plus size={14} />{usable.length ? "Add another" : "Add a model"}</button>}
         </div>}
         <AnimatePresence>{adding === role && picking && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} style={{ overflow: "hidden" }}>
           <RouteForm existing={null} hint={about.hint} onClose={() => setAdding(null)} onSaved={route => void addAndTry(role, route)} />
         </motion.div>}</AnimatePresence>
-        {tried[role] && <p className="model-role-tried" data-ok={tried[role]!.ok} role="status">{tried[role]!.busy && <span className="startup-spin-inline" />}{tried[role]!.text}</p>}
+        {tried[role] && <div className="model-role-tried" data-ok={tried[role]!.ok} role="status">{tried[role]!.busy && <span className="startup-spin-inline" />}
+          <span className="model-role-tried-text"><b>{tried[role]!.text}</b>{tried[role]!.detail && <small>{tried[role]!.detail}</small>}</span></div>}
         {role === "core" && current && looksLight(current.model) && <p className="model-role-warn" role="note">This looks like a small model. Mavo Core may plan less well with it.</p>}
       </motion.section>;
-    })}
+  };
+  // A small map: Mavo Core is the hub, and a thread runs from it to the agents it plans for. The
+  // thread says which model they use; it glows when they share Core's, and is dashed when not.
+  return <div className="model-roles model-map" data-shared={!ownForAgents || undefined}>
+    {card("core", 0)}
+    <div className="model-thread" aria-hidden="true">
+      <svg width="100%" height="100%" preserveAspectRatio="none" viewBox="0 0 100 100">
+        <path className="model-thread-glow" d="M0 50 C 35 18, 65 82, 100 50" />
+        <path className="model-thread-line" d="M0 50 C 35 18, 65 82, 100 50" />
+      </svg>
+      <i className="model-thread-dot" />
+      <i className="model-thread-end" data-end="core" /><i className="model-thread-end" data-end="agents" />
+      <span className="model-thread-label">{agentsModel ? <><small>{ownForAgents ? "Agents use" : "Shares"}</small>{agentsModel}</> : <small>Plans for</small>}</span>
+    </div>
+    {card("agents", 1)}
     {error && <p role="alert" className="notice error-notice">{error}</p>}
   </div>;
 }

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -195,6 +196,21 @@ class ActionSlip(ActionPolicyError):
     project, say). Not the person's to fix: it is told plainly and tries again."""
 
 
+def slip_words(exc: Exception) -> str:
+    """What was wrong with an action's details, short: each field and why (never its value)."""
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        try:
+            said = [
+                f"{'.'.join(str(p) for p in e.get('loc', ())) or 'details'}: {e.get('msg', '')}"
+                for e in errors(include_input=False, include_url=False)[:4]
+            ]
+            return "; ".join(said)[:300]
+        except Exception:  # noqa: BLE001 - said plainly below
+            pass
+    return str(exc).splitlines()[0][:300]
+
+
 def view(action):
     result = {
         key: getattr(action, key)
@@ -218,6 +234,36 @@ def view(action):
     return result
 
 
+# Things that are made once: a second "make it" by the same agent is the same thing, not another.
+# A small model made the same Notion database five times in one step, each try a little
+# different, so the exact-repeat check never matched.
+MADE_ONCE = {"notion.create_database": "title"}
+
+
+def made_before(session, crew_id, draft):
+    """The finished request by this agent that already made what this draft would make (the
+    same Notion database title), or None."""
+    field = MADE_ONCE.get(draft.operation)
+    name = str(draft.arguments.get(field) or "").strip().casefold() if field else ""
+    if not crew_id or not name:
+        return None
+    rows = session.scalars(
+        select(ActionRequest).where(
+            ActionRequest.crew_id == crew_id,
+            ActionRequest.operation == draft.operation,
+            ActionRequest.status == "completed",
+        )
+    )
+    return next(
+        (
+            row
+            for row in rows
+            if str((row.arguments or {}).get(field) or "").strip().casefold() == name
+        ),
+        None,
+    )
+
+
 class GoogleActions:
     first_run_preview_protocol = 2
 
@@ -238,7 +284,7 @@ class GoogleActions:
         if self.rules.paused(session):
             return result
         for operation, model in MODELS.items():
-            if agent and agent.definition and operation not in agent.definition.get("actions", []):
+            if agent and agent.definition and not listed(operation, agent.definition):
                 continue
             local = operation.split(".")[0] in LOCAL_SERVICES
             grant = action_grant(operation)
@@ -267,7 +313,7 @@ class GoogleActions:
                     if (
                         agent
                         and agent.definition
-                        and action.operation not in agent.definition.get("actions", [])
+                        and not listed(action.operation, agent.definition)
                     ):
                         raise ValueError("This action is outside the agent's restricted operations")
                     if agent and action.operation == "helper.ask":
@@ -319,8 +365,10 @@ class GoogleActions:
             ):
                 from mavo.orchestration import MissingCapability
 
+                # In plain words: the person sees this line ("browser.open is disabled" was shown).
                 raise ActionPolicyError(
-                    action.operation + " is disabled for this Crew",
+                    f'"{get_action(action.operation).label}" is disabled for '
+                    + ("this task" if crew.hidden else "this Crew"),
                     missing=MissingCapability(
                         capability=action_grant(action.operation),
                         operation=action.operation,
@@ -348,8 +396,12 @@ class GoogleActions:
     def propose(self, draft: ActionDraft, crew_id=None, generation=None, event_key=""):
         try:
             validate_arguments(draft.operation, draft.arguments)
-        except ValueError:
-            raise ActionPolicyError("Action arguments do not match the registered schema") from None
+        except ValueError as wrong:
+            # The agent's slip, not the person's to fix: it is told what was wrong and tries
+            # again. A researcher's malformed page read stopped a whole GATE task as "needs you".
+            raise ActionSlip(
+                f"The details of {draft.operation} do not fit it: {slip_words(wrong)}"
+            ) from None
         with self.factory() as session:
             account = session.get(GoogleAccount, "google")
             local = draft.operation.split(".")[0] in LOCAL_SERVICES
@@ -387,6 +439,9 @@ class GoogleActions:
             )
             if existing:
                 return view(existing)
+            made = made_before(session, crew_id, draft)
+            if made is not None:
+                return view(made)
             binding = None
             if draft.operation in NEEDS_APPROVAL and self.desktop and self.rules:
                 from mavo.verification_preview import verification_parent
@@ -982,13 +1037,24 @@ class GoogleActions:
                 raise RuntimeError("The mailbox state could not be verified")
             return {"id": item["id"], "verification": "provider_state_verified"}
         if service != "gmail":
-            verified = await self.request(
-                service,
-                capability,
-                "GET",
-                base + "/" + quote(item["id"], safe=""),
-                action=action,
-            )
+            # Read back, a few times: three study blocks added at once were all made, but two
+            # read-backs failed at that moment and were reported "Outcome uncertain".
+            for wait in (0.0, 0.7, 2.0):
+                await asyncio.sleep(wait)
+                try:
+                    verified = await self.request(
+                        service,
+                        capability,
+                        "GET",
+                        base + "/" + quote(item["id"], safe=""),
+                        action=action,
+                    )
+                except httpx.HTTPError:
+                    if wait == 2.0:
+                        raise
+                    continue
+                if verified.status_code < 400 or wait == 2.0:
+                    break
             verified.raise_for_status()
             observed = verified.json()
             if not isinstance(observed, dict) or observed.get("id") != item["id"]:
@@ -1042,7 +1108,7 @@ class GoogleActions:
     async def review_terminal(self, action_id):
         """The second agent's look at a command line, kept with the action. With no model
         connection to review it, it waits for the person."""
-        from mavo.database import CrewInstance, ModelRoute
+        from mavo.database import CrewInstance, ModelRoute, TaskRun
         from mavo.terminal_safety import review, save
 
         with self.factory() as session:
@@ -1056,7 +1122,18 @@ class GoogleActions:
                 if crew and visible is not crew
                 else ""
             )
+            run_id = ((crew.configuration_plan or {}) if crew else {}).get("task_run_id")
+            if run_id and (run := session.get(TaskRun, run_id)):
+                # A one-time task's holder Crew says only that it holds access: the reviewer
+                # is told what the person asked for, so it can judge whether the command fits.
+                job = f"The person asked: {run.request}\nThe task: {run.title}"
             route = session.get(ModelRoute, crew.route_id) if crew and crew.route_id else None
+            if route is None:
+                # A one-time task's access is held by a hidden Crew with no model of its own:
+                # its commands are checked with the person's own model, not all sent to them.
+                from mavo.mail_learning import route_for
+
+                route = route_for(session)
             args = dict(row.arguments)
         chat = getattr(self, "chat", None)
         if chat is None or route is None:
@@ -1251,7 +1328,23 @@ class GoogleActions:
             result, status, error = None, "failed", str(exc)
         except ConnectorRejected as exc:
             result, status, error = None, "failed", str(exc)
-        except (httpx.HTTPError, ValueError, RuntimeError, OSError, GoogleConnectionError):
+        except (httpx.HTTPError, ValueError, RuntimeError, OSError, GoogleConnectionError) as exc:
+            # Kept in the log: an uncertain outcome said nothing about why it was uncertain.
+            logging.getLogger(__name__).warning(
+                "Outcome uncertain for %s %s: %r", row.operation, action_id, exc
+            )
+            from mavo.action_registry import READ_ACTIONS
+
+            if row.operation in READ_ACTIONS:
+                # Opening or reading a page changes nothing: it failed, plainly, and may be
+                # tried again. "gate.cse.ac.in" (no such site) was "Outcome uncertain", and the
+                # agent stopped to ask the person for the address.
+                with self.factory() as session:
+                    row = session.get(ActionRequest, action_id)
+                    row.status, row.result, row.finished_at = "failed", None, utcnow()
+                    row.error = unreachable_words(exc)
+                    session.commit()
+                    return view(row)
             result, status, error = (
                 None,
                 "unknown",
@@ -1262,6 +1355,28 @@ class GoogleActions:
             row.status, row.result, row.error, row.finished_at = status, result, error, utcnow()
             session.commit()
             return view(row)
+
+
+def listed(operation: str, definition: dict) -> bool:
+    """Is this one of the agent's actions? An agent that may open pages may also read them
+    without the browser (browser.fetch): it reaches nothing more than opening them would."""
+    actions = definition.get("actions", [])
+    return operation in actions or (operation == "browser.fetch" and "browser.open" in actions)
+
+
+def unreachable_words(exc: Exception) -> str:
+    """Why a page could not be opened or read, in plain words, with what to do instead."""
+    import socket
+
+    if isinstance(exc, socket.gaierror) or "getaddrinfo" in str(exc):
+        return (
+            "That site could not be reached: no site has that address. Check the address, or "
+            "search for the page instead."
+        )
+    if isinstance(exc, TimeoutError | httpx.TimeoutException) or "timeout" in str(exc).lower():
+        return "That page took too long to answer. Try it again, or another page."
+    said = " ".join(str(exc).split())[:200]
+    return "That page could not be opened or read" + (f": {said}" if said else ".")
 
 
 def settle_alerts(session, action_id: str) -> None:

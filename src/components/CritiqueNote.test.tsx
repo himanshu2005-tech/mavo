@@ -12,3 +12,12 @@ it("offers Fix it on a design that is not quite right, so the person never has t
   const pass = { verdict: "pass" as const, covered: ["Every 5 minutes"], issues: [], revised: false };
   expect(renderToStaticMarkup(<CritiqueNote critique={pass} crewId="crew-1" />)).not.toContain("Fix it");
 });
+
+it("lets the person go ahead though the critic disagreed, and shows what it found at once", () => {
+  const fix = { verdict: "fix" as const, covered: [], issues: ["It reads mail it does not need"], revised: true };
+  const html = renderToStaticMarkup(<CritiqueNote critique={fix} crewId="crew-1" onGoAhead={() => undefined} />);
+  expect(html).toContain(">Go ahead anyway</button>");
+  expect(html).toContain("It reads mail it does not need");
+  const pass = { verdict: "pass" as const, covered: ["Every 5 minutes"], issues: [], revised: false };
+  expect(renderToStaticMarkup(<CritiqueNote critique={pass} crewId="crew-1" onGoAhead={() => undefined} />)).not.toContain("Go ahead anyway");
+});

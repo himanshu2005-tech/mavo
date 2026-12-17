@@ -28,8 +28,10 @@ from mavo.connectors.catalog import action_grant, provider_for
 from mavo.database import ActionRequest, CrewInstance, WorkspaceSetting, utcnow
 from mavo.projects import NEEDS_APPROVAL
 
-# Actions Mavo runs itself for every agent that may reach the person: never in Actions settings.
-BUILT_IN = frozenset({"user.remind"})
+# Never their own switch in Actions settings: Remind you, which Mavo runs itself for every agent
+# that may reach the person, and reading a page without the browser, which follows the rule for
+# opening pages.
+BUILT_IN = frozenset({"user.remind", "browser.fetch"})
 TRUST_PREFIX = "project:"
 RUN_TOOLS = {"python.exe", "blender.exe"}
 
@@ -62,6 +64,11 @@ BLOCKED_INPUT_APPS = {
     "cscript.exe",
     "rundll32.exe",
 }
+
+
+APP_WINDOW_ACTIONS = frozenset(
+    f"windows.{verb}" for verb in ("list", "focus", "minimize", "type", "key")
+)
 
 
 class Rule(BaseModel):
@@ -168,7 +175,9 @@ class RuleChange(BaseModel):
                         raise ValueError("Only python.exe and blender.exe can run scripts")
             if service == "browser" and not self.rule.domains:
                 raise ValueError("Choose allowed browser sites")
-            if service == "windows" and not self.rule.apps:
+            # Only the actions that work inside an app's window are limited to apps; freeing
+            # space, locking or the volume has none to name, and asking for one blocked them.
+            if self.operation in APP_WINDOW_ACTIONS and not self.rule.apps:
                 raise ValueError("Choose allowed Windows apps")
             if self.operation in {
                 "windows.type",
@@ -199,9 +208,16 @@ class ActionRules:
 
     @staticmethod
     def key(operation, crew_id=None):
+        if operation == "browser.fetch":
+            # Saved where it is read (read() below): an agent turned on to read python.org
+            # had its rule saved under browser.fetch, never found, and stayed a draft.
+            operation = "browser.open"
         return "action:" + (crew_id or "core") + ":" + operation
 
     def read(self, session, operation, crew_id=None):
+        if operation == "browser.fetch":
+            # Reading a page without the browser follows the rule for opening pages.
+            operation = "browser.open"
         if crew_id:
             from mavo.crew_composition import execution_agent
 
@@ -271,7 +287,10 @@ class ActionRules:
         if action.operation == "terminal.run" and rule["mode"] == "restricted":
             path = Path(args["folder"]).resolve(strict=True)
             if not any(path.is_relative_to(Path(folder)) for folder in rule["folders"]):
-                raise ValueError("The terminal folder is outside the approved scope")
+                raise ValueError(
+                    "The terminal folder is outside the approved scope. Run it in one of these "
+                    "folders (or a folder inside one): " + "; ".join(rule["folders"])[:600]
+                )
         if (
             action.operation in {"gmail.send", "gmail.draft"}
             and rule["mode"] == "restricted"
@@ -291,7 +310,7 @@ class ActionRules:
 
             if not host_allowed(search_url(args["query"]), rule["domains"]):
                 raise ValueError(f"Web search needs {SEARCH_HOST} in the allowed sites")
-        if action.operation == "browser.open" and rule["mode"] == "restricted":
+        if action.operation in {"browser.open", "browser.fetch"} and rule["mode"] == "restricted":
             from mavo.desktop_actions import host_allowed
 
             if not host_allowed(args["url"], rule["domains"]):
@@ -751,6 +770,8 @@ def build_policy_api(engine, runtime):
                 "page": pages[0] if pages else None,
                 "recording": bool(recording),
                 "steps": recording["count"] if recording else 0,
+                "recent": recording["recent"] if recording else [],
+                "reads": recording["reads"] if recording else 0,
             }
         }
 
@@ -771,6 +792,22 @@ def build_policy_api(engine, runtime):
             return {"recording": False, "steps": 0}
         try:
             return show_steps.start(crew_id, engine.desktop)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    # Read this page too: while recording, the page in front is marked to read on the way, in its
+    # place among the clicks (click, read, click, read).
+    @router.post("/crew/{crew_id}/drive/mark")
+    async def drive_mark(crew_id: str):
+        from mavo import show_me, show_steps
+
+        if DRIVING.get("crew_id") != crew_id:
+            raise HTTPException(404, "Not driving for this agent right now.")
+        pages = await show_me.showing(engine.desktop)
+        if not pages:
+            raise HTTPException(409, "Open the page you want read in Mavo's window first.")
+        try:
+            return show_steps.mark(crew_id, pages[0])
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -1067,6 +1104,20 @@ def build_policy_api(engine, runtime):
                 ],
             }
 
+    def widens(before: dict, after: dict) -> bool:
+        """The new rule allows at least all the old one did (asking first never narrows: the
+        action still happens, once the person says yes)."""
+        if not after.get("enabled"):
+            return not before.get("enabled")
+        if not before.get("enabled") or after.get("mode") == "unrestricted":
+            return True
+        if before.get("mode") == "unrestricted":
+            return False
+        return all(
+            set(before.get(k) or []) <= set(after.get(k) or [])
+            for k in ("folders", "domains", "apps", "recipients", "repositories")
+        )
+
     def write_rule(session, change, crew):
         key = engine.rules.key(change.operation, change.crew_id)
         data = {**change.rule.model_dump(), "revision": str(uuid4())}
@@ -1082,8 +1133,30 @@ def build_policy_api(engine, runtime):
             )
         return data
 
-    def restart_crew(crew):
-        """New access means new work: what the Crew was doing under the old settings is stopped."""
+    def restart_crew(crew, widened=False, label=None):
+        """New access means new work: what the Crew was doing under the old settings is stopped.
+
+        Widened (an action turned on, or allowed more): nothing it did is now wrong, so it keeps
+        working, and one that a narrower rule had stopped starts again by itself. Narrowed: it
+        stops, as before, and says why: it once went quiet with "Needs access" and nothing else,
+        and its owner thought it was broken."""
+        from sqlalchemy.orm import object_session
+
+        from mavo.crew_workers import begin_running, stop_crew, tell
+
+        session = object_session(crew)
+        plan = crew.configuration_plan or {}
+        if widened:
+            runtime.planner.reconcile(session, crew)
+            plan = crew.configuration_plan or {}
+            paused = plan.get("paused_by_rule") or {}
+            ready = plan.get("phase") in (None, "ready")
+            if paused.get("was_running") and not crew.is_running and ready:
+                begin_running(session, crew)
+                tell(session, crew, f"{crew.name} is running again: {label or 'the action'} is "
+                     "allowed again.", f"resumed:{crew.id}:{crew.runtime_generation}")
+            return
+        was_running = crew.is_running
         if crew.configuration_plan.get("composition"):
             from sqlalchemy import select
             from sqlalchemy.orm import object_session
@@ -1109,12 +1182,17 @@ def build_policy_api(engine, runtime):
                 # Do not change its generation or start a second scheduled cycle.
                 crew.runtime_state, crew.next_run_at = "needs_input", None
                 return
-            from mavo.crew_workers import stop_crew
-
-            # Revocation/narrowing during work fences every member immediately. Resuming is
-            # explicit; a new policy must not silently replay earlier successful writes.
+            # Revocation/narrowing during work fences every member immediately. A new policy
+            # must not silently replay earlier successful writes; it starts again only when
+            # the access is given back (above) or the person presses Start.
             stop_crew(session, crew)
             runtime.cancel(crew.id)
+            if was_running and label:
+                crew.configuration_plan = {**crew.configuration_plan, "paused_by_rule": {
+                    "label": label, "was_running": True, "at": utcnow().isoformat()}}
+                tell(session, crew, f"{crew.name} stopped: you changed '{label}' in Action "
+                     "rules. It starts again by itself if you allow it again, or press Start.",
+                     f"paused:{crew.id}:{crew.runtime_generation}")
             return
         crew.runtime_generation += 1
         runtime.cancel(crew.id)
@@ -1133,9 +1211,11 @@ def build_policy_api(engine, runtime):
     def save(change: RuleChange):
         with engine.factory() as session:
             crew = owner_of(session, change.crew_id)
+            before = engine.rules.read(session, change.operation, change.crew_id)
             data = write_rule(session, change, crew)
             if crew:
-                restart_crew(crew)
+                label = CATALOG.get(change.operation, (None, change.operation, None))[1]
+                restart_crew(crew, widened=widens(before, data), label=label)
             session.commit()
             return data
 

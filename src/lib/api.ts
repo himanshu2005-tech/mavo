@@ -236,8 +236,9 @@ export const api = {
   showMeUnmark: (id:string,url:string) => request<ShowMeState>(`/crew/${id}/show-me/unmark`,{method:"POST",body:JSON.stringify({url})}),
   showMeDone: (id:string) => request<{saved:boolean;lists:string[];titles:string[]}>(`/crew/${id}/show-me/done`,{method:"POST"}),
   driveStart: (id:string,url:string) => request<{opened:boolean;driving:boolean;message:string}>(`/crew/${id}/drive`,{method:"POST",body:JSON.stringify({url})}),
-  driving: () => request<{driving:{crew_id:string;name:string;page:{url:string;title:string}|null;recording?:boolean;steps?:number}|null}>(`/browser/driving`),
+  driving: () => request<{driving:import("../components/DriveBot").Driving|null}>(`/browser/driving`),
   driveRead: (id:string) => request<{page:{url:string;title:string};steps?:string[];needs?:string[]}>(`/crew/${id}/drive/read`,{method:"POST"}),
+  driveMark: (id:string) => request<{recording:boolean;count:number;reads:number;recent:string[]}>(`/crew/${id}/drive/mark`,{method:"POST"}),
   driveRecord: (id:string,on:boolean) => request<{recording:boolean;count?:number}>(`/crew/${id}/drive/record`,{method:"POST",body:JSON.stringify({on})}),
   driveSteps: (id:string,save:boolean) => request<{saved:boolean;steps?:string[]}>(`/crew/${id}/drive/steps`,{method:"POST",body:JSON.stringify({save})}),
   shownSteps: (id:string) => request<{steps:string[]}>(`/crew/${id}/shown-steps`),
@@ -300,7 +301,7 @@ export const api = {
   setAgentsModel:(routeId:string|null)=>request<{route_id:string|null}>('/orchestration/agents-model',{method:'PUT',body:JSON.stringify({route_id:routeId})}),
   setPlanningRoute:(routeId:string|null)=>request<{route_id:string|null}>('/orchestration/planner',{method:'PUT',body:JSON.stringify({route_id:routeId})}),
   allowCrew: (id:string, payload:{capabilities:GoogleCapability[];actions?:string[];ask?:Record<string,boolean>;notifications?:boolean}) => request<CrewInstance>(`/crew/${encodeURIComponent(id)}/allow`,{method:"POST",body:JSON.stringify(payload)}),
-  setCrewAccess: (id:string, payload:{capabilities:GoogleCapability[];connector_capabilities?:string[];actions:Record<string,import('../components/ActionAccessEditor').ActionRule>;notifications:boolean;device_metrics:boolean;temp_cleanup?:boolean;weather?:boolean;route_id:string|null;skip_test?:boolean;test_level?:'quick'|'standard'|'thorough';planning_mode?:'adaptive'}) => request<CrewInstance>(`/crew/${id}/access`,{method:"POST",body:JSON.stringify({...payload,actions:Object.fromEntries(Object.entries(payload.actions).map(([operation,rule])=>[operation,actionRuleInput(rule)]))})}),
+  setCrewAccess: (id:string, payload:{capabilities:GoogleCapability[];connector_capabilities?:string[];actions:Record<string,import('../components/ActionAccessEditor').ActionRule>;notifications:boolean;device_metrics:boolean;temp_cleanup?:boolean;temp_cleanup_ask?:boolean;weather?:boolean;route_id:string|null;skip_test?:boolean;test_level?:'quick'|'standard'|'thorough';planning_mode?:'adaptive'}) => request<CrewInstance>(`/crew/${id}/access`,{method:"POST",body:JSON.stringify({...payload,actions:Object.fromEntries(Object.entries(payload.actions).map(([operation,rule])=>[operation,actionRuleInput(rule)]))})}),
   /** Turn on a path that passed most of its tests, after seeing the cases it may get wrong. */
   acceptWorkflow:(id:string)=>request<CrewInstance>(`/crew/${encodeURIComponent(id)}/workflow/accept`,{method:'POST'}),
   /** The hours, days and meeting length a crew's agent works with. */
@@ -396,6 +397,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message, route_id: routeId, conversation_id: conversationId ?? null })
     }),
+  /** Every model a service offers this key (the one being typed, else the saved one). */
+  providerModels: (provider: ProviderId, apiKey?: string) => request<{ name: string }[]>(`/providers/${provider}/models`, { method: "POST", body: JSON.stringify(apiKey ? { api_key: apiKey } : {}) }),
   createRoute: (payload: ModelRouteInput) => request<ModelRoute>("/routes", { method: "POST", body: JSON.stringify(payload) }),
   updateRoute: (id: string, payload: Partial<ModelRouteInput>) => request<ModelRoute>(`/routes/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteRoute: (id: string) => request<void>(`/routes/${id}`, { method: "DELETE" }),
@@ -419,6 +422,19 @@ export const api = {
   answerReminder: (id: string, answer: string) => request<void>(`/reminders/${encodeURIComponent(id)}/answer`, { method: "POST", body: JSON.stringify({ answer }) }),
   dismissReminder: (id: string) => request<void>(`/reminders/${id}/dismiss`, { method: "POST" })
 };
+
+/** A picture an alert shows (a screenshot a task sent), as an object URL for an <img>. */
+export async function reminderPicture(id: string): Promise<string | null> {
+  try {
+    const config = await backendConfig();
+    const response = await fetch(`${config.base_url}/api/v1/reminders/${encodeURIComponent(id)}/picture`, {
+      headers: { Authorization: `Bearer ${config.token}` }
+    });
+    return response.ok ? URL.createObjectURL(await response.blob()) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function resetApiForTests(): void {
   cachedConfig = null;

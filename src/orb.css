@@ -1,0 +1,138 @@
+/* The desktop icon (status orb), last of all: a quiet graphite tile with a fine M and one small
+   light beneath it that says what Mavo is doing. At rest it breathes slowly; nothing shouts.
+   No gradients and no violet (the person asked for none). */
+
+:root .status-orb {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 12px;
+  background: #161616 !important;
+  color: #ece9e3 !important;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / .07),
+    inset 0 1px 0 rgb(255 255 255 / .06),
+    0 1px 2px rgb(0 0 0 / .28),
+    0 8px 18px -8px rgb(0 0 0 / .5);
+  transition: transform .45s cubic-bezier(.32, .72, 0, 1), box-shadow .3s, background .3s;
+}
+:root .status-orb:hover {
+  background: #1d1d1d !important;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / .1),
+    inset 0 1px 0 rgb(255 255 255 / .08),
+    0 2px 4px rgb(0 0 0 / .25),
+    0 12px 22px -10px rgb(0 0 0 / .55);
+}
+:root .status-orb:active { transform: translateY(0) scale(.96); }
+
+/* The M: finer, set a little high to leave room for the light. */
+:root .status-orb .orb-mark {
+  width: 18px;
+  height: 18px;
+  margin-top: -3px;
+  opacity: .92;
+  transition: opacity .4s;
+}
+:root .status-orb .orb-mark path { stroke-width: 1.85; }
+:root .status-orb:hover .orb-mark { opacity: 1; }
+
+/* The light: a small point under the M, never a badge on the corner. */
+:root .status-orb .orb-dot {
+  position: absolute;
+  inset: auto auto 6px 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgb(236 233 227 / .55);
+  box-shadow: none;
+  transform: translateX(-50%);
+  transition: width .4s cubic-bezier(.32, .72, 0, 1), background .4s, opacity .4s;
+  animation: none;
+}
+
+/* Idle: at rest, breathing slowly. */
+:root .status-orb[data-state=idle] .orb-mark { opacity: .8; }
+:root .status-orb[data-state=idle] .orb-dot { animation: orb-rest 6s ease-in-out infinite; }
+@keyframes orb-rest { 0%, 100% { opacity: .25; } 50% { opacity: .8; } }
+
+/* Agents on duty: a steady green point. */
+:root .status-orb[data-state=running] .orb-dot {
+  background: #6cc394;
+  box-shadow: 0 0 6px rgb(108 195 148 / .45);
+}
+
+/* Working right now: the point stretches into a short bar that glides, and a hairline ring
+   round the tile breathes with it. */
+:root .status-orb[data-state=working]::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 15px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .35);
+  animation: orb-ring 2.4s ease-in-out infinite;
+}
+:root .status-orb[data-state=working] .orb-dot {
+  width: 12px;
+  background: #ece9e3;
+  animation: orb-think 1.8s ease-in-out infinite;
+}
+@keyframes orb-ring { 50% { box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .08); } }
+@keyframes orb-think {
+  0%, 100% { width: 4px; opacity: .6; }
+  50% { width: 14px; opacity: 1; }
+}
+
+/* Something needs the person: warm amber, a gentle pulse. */
+:root .status-orb[data-state=attention] .orb-dot {
+  width: 5px;
+  height: 5px;
+  background: #e2aa52;
+  box-shadow: 0 0 8px rgb(226 170 82 / .55);
+  animation: orb-call 2s ease-in-out infinite;
+}
+@keyframes orb-call { 50% { opacity: .45; } }
+
+/* Paused: an empty ring where the light was. */
+:root .status-orb[data-state=paused] .orb-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgb(236 233 227 / .55);
+}
+
+/* Offline: everything dims; a muted red point. */
+:root .status-orb[data-state=offline] .orb-mark { opacity: .45; }
+:root .status-orb[data-state=offline] .orb-dot { background: #b8645a; opacity: .8; }
+
+:root .status-orb[data-muted=true] .orb-mark { opacity: .45; }
+
+/* Counts (missed, muted minutes): a small pill, the tile's own colours. */
+:root .status-orb .orb-badge {
+  border-radius: 999px;
+  background: #ece9e3;
+  color: #161616;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px #161616;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .status-orb .orb-dot, :root .status-orb::before { animation: none !important; }
+}
+
+/* On a dark desktop: a shade lighter, with a clearer rim, so it never sinks into the wallpaper. */
+:root[data-theme=dark] .status-orb {
+  background: #222 !important;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / .12),
+    inset 0 1px 0 rgb(255 255 255 / .08),
+    0 1px 2px rgb(0 0 0 / .4),
+    0 8px 18px -8px rgb(0 0 0 / .7);
+}
+:root[data-theme=dark] .status-orb:hover { background: #2a2a2a !important; }
+
+/* A routine update's glance scrolls too: it was cut off with no way down but "Read all". */
+:root .toast[data-glance] .toast-body { overflow-y: auto; }
+
+/* A picture sent with an alert (a screenshot, a QR code): whole, framed, never wider than it. */
+:root .alert-picture { display: block; max-width: 100%; max-height: 360px; margin: 10px auto 2px; border-radius: 10px; border: 1px solid var(--line, rgba(0,0,0,.12)); background: #fff; object-fit: contain; }

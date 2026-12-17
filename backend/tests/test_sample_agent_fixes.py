@@ -36,8 +36,8 @@ def test_a_refused_change_leads_the_update_and_the_report_is_marked_as_written_b
         "A new issue titled 'Mavo test' was created.",
         ["Not done: Create issue: Repository is outside the connection's selected repositories"],
     )
-    assert text.startswith("\\textbf{These changes were NOT made:}")
-    assert "\\item Create issue: Repository is outside" in text
+    assert text.startswith("**These changes were NOT made:**")
+    assert "- Create issue: Repository is outside" in text
     assert text.index("NOT made") < text.index("was created")
     assert "Written before the changes ran" in text
 

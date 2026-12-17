@@ -99,8 +99,8 @@ export function ResourcesPage({setup=false}:{setup?:boolean}={}) {
     : access?.location ? "Windows location access is required for automatic detection." : "Use this computer's location automatically when allowed.";
 
   return <>
-    {!setup&&<PageHeader eyebrow="Workspace" title="Resources" description="What Mavo can use." />}
-    <div className={setup?'onboarding-resources':'page-content masonry'}>
+    {!setup&&<PageHeader eyebrow="Workspace" title="Connections" description="The apps and parts of this computer Mavo can use. Agents still ask for each one." />}
+    <div className={setup?'onboarding-resources':'page-content connections'}>
       <section aria-label="Default resources">
         <h2 className="group-title">On this computer</h2>
         <div className="tile-grid">
@@ -108,8 +108,10 @@ export function ResourcesPage({setup=false}:{setup?:boolean}={}) {
           <ResourceTile scene="home" busy={detecting} title="Location" description={locationDetail} enabled={access?.location ?? false} disabled={!access || saving} onToggle={() => void toggle("location")} />
         </div>
         {!access && !error && <p role="status" className="mt-3 text-xs text-zinc-500">Loading resources...</p>}
+        {/* Said under the switches it is about (Location denied by Windows), not at the page's end. */}
+        {error && <p role="alert" className="notice error-notice resource-error">{error}</p>}
       </section>
-      <section aria-label="Accounts" className="space-y-4">
+      <section aria-label="Accounts" className="connections-accounts">
         <h2 className="group-title">Accounts</h2>
         {!setup&&<BrowserCard />}
         <GoogleAccountCard />
@@ -118,7 +120,6 @@ export function ResourcesPage({setup=false}:{setup?:boolean}={}) {
         {!setup&&<TelegramCard />}
       </section>
       {!setup&&<section aria-label="Access"><h2 className="group-title">Access</h2><ResourceAccess /></section>}
-      {error && <p role="alert" className="notice error-notice">{error}</p>}
     </div>
   </>;
 }

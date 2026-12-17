@@ -2,11 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it } from "vitest";
 import type { CrewInstance } from "../types";
 import { AgentRoom } from "./AgentRoom";
-import { Rooms, roomLine, roomOrder, waitingCount } from "./Rooms";
+import { roomLine, roomOrder, waitingCount } from "./Rooms";
+import { Sidebar } from "./Sidebar";
 import { clearWorkspace, useAppStore } from "../store/app";
 
 afterEach(clearWorkspace);
-const railOf = (html: string) => html.match(/<nav class="rooms-rail"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
 
 const crew = (id: string, extra: Partial<CrewInstance> = {}) => ({
   id, name: id, status: "active", is_running: true, runtime_state: "waiting", trigger_type: "interval", review_interval_minutes: 60,
@@ -35,15 +35,14 @@ it("says in one line what each agent is up to: its question, or what it last fou
   expect(roomLine(crew("Off", { is_running: false }))).toBe("Stopped");
 });
 
-it("lists only agents by what they need, with a count and the map one press away", () => {
-  const html = renderToStaticMarkup(<Rooms crews={[credits, asking]} drafts={[]} onOverview={() => undefined} />);
-  expect(railOf(html)).not.toContain("room-mavo");
-  expect(railOf(html)).not.toContain("<b>Mavo</b>");
+it("the sidebar lists agents by what they need, with a count, and narrows to a search", () => {
+  const side = (query = "") => renderToStaticMarkup(<Sidebar place={{ kind: "chat" }} onGo={() => undefined} crews={[credits, asking]} drafts={[]} query={query} onQuery={() => undefined} />);
+  const html = side();
   expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf("<b>Meeting Desk</b>"));
   expect(html.indexOf("<b>Meeting Desk</b>")).toBeLessThan(html.indexOf("<b>Credits Watch</b>"));
   expect(html).toContain('aria-label="1 waiting for you"');
-  expect(html).toContain(">Map<");
-  const narrowed = renderToStaticMarkup(<Rooms crews={[credits, asking]} drafts={[]} onOverview={() => undefined} query="credits" />);
+  for (const place of ["Chat", "Agents", "What&#x27;s next", "What happened", "Connections", "Action rules", "Library", "Knowledge", "Settings"]) expect(html).toContain(`>${place}<`);
+  const narrowed = side("credits");
   expect(narrowed).toContain("<b>Credits Watch</b>");
   expect(narrowed).not.toContain("<b>Meeting Desk</b>");
 });
@@ -59,13 +58,14 @@ it("an agent's room: its timeline, what waits for you with its answers, and the 
   expect(html.indexOf("It needs you")).toBeLessThan(html.indexOf('aria-label="Ask Meeting Desk"'));
 });
 
-it("offers sidebar collapse and an honest empty state without sample agents", () => {
+const sidebar = (crews: CrewInstance[], drafts: CrewInstance[] = []) => renderToStaticMarkup(<Sidebar place={{ kind: "chat" }} onGo={() => undefined} crews={crews} drafts={drafts} query="" onQuery={() => undefined} />);
+
+it("is a slim rail with Home first, and lists no sample agents when there are none", () => {
   clearWorkspace();
-  const html = renderToStaticMarkup(<Rooms crews={[]} drafts={[]} onOverview={() => undefined} />);
-  expect(html).toContain('aria-label="Collapse sidebar"');
-  expect(html).toContain('aria-controls="workspace-room-list"');
-  expect(html).toContain('id="workspace-room-list"');
-  expect(html).toContain("Zip. Nada.");
+  const html = sidebar([]);
+  expect(html).toContain('class="sidebar rail"');
+  expect(html).toContain('title="Home"');
+  expect(html).not.toContain("side-agent");
   expect(html).not.toContain("Recent chats");
 });
 
@@ -73,21 +73,17 @@ it("keeps saved and pending Mavo conversations out of the sidebar without deleti
   clearWorkspace();
   const conversations = [{ id: "real-history-id", title: '<script>Test</script> & a long title', created_at: "2026-11-16T00:00:00Z", updated_at: "2026-11-16T00:00:00Z", messages: [] }];
   useAppStore.setState({ conversations, activeConversationId: 'real-history-id', pendingChatMessages: {'real-history-id':'reply'} });
-  const html = renderToStaticMarkup(<Rooms crews={[credits]} drafts={[draft]} onOverview={() => undefined} />);
-  const rail = railOf(html);
-  expect(rail).toContain('<b>Credits Watch</b>');
-  expect(rail).toContain('<b>Price Watch</b>');
-  expect(rail).not.toContain('room-recent');
-  expect(rail).not.toContain('Recent chats');
-  expect(rail).not.toContain('real-history-id');
-  expect(rail).not.toContain('long title');
+  const html = sidebar([credits], [draft]);
+  expect(html).toContain('<b>Credits Watch</b>');
+  expect(html).toContain('<b>Price Watch</b>');
+  expect(html).not.toContain('real-history-id');
+  expect(html).not.toContain('long title');
   expect(useAppStore.getState().conversations).toEqual(conversations);
   expect(useAppStore.getState().pendingChatMessages['real-history-id']).toBe('reply');
 });
 
-it("opens on Mavo's chat, never on the agent that was open last time", () => {
-  try { globalThis.localStorage?.setItem("mavo-room", "Credits Watch"); } catch { /* no storage in tests */ }
-  const html = renderToStaticMarkup(<Rooms crews={[credits, asking]} drafts={[]} onOverview={() => undefined} />);
-  expect(html).not.toMatch(/aria-current="true"[^>]*aria-label="Credits Watch/);
-  expect(html).not.toMatch(/room-row[^>]*aria-current="true"/);  // no agent row is the open one
+it("opens on Mavo's chat: no agent is the current place", () => {
+  const html = sidebar([credits, asking]);
+  expect(html).toMatch(/aria-current="page"[^>]*title="Chat"/);
+  expect(html).not.toMatch(/side-agent[^>]*aria-current/);
 });

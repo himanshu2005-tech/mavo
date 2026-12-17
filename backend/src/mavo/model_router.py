@@ -19,6 +19,12 @@ from mavo.schemas import ModelInfo, ProviderId, ProviderStatus
 logger = logging.getLogger(__name__)
 
 
+def too_slow(name: str) -> str:
+    """A reply that took longer than Mavo waits: the service was reached, so not "not reachable"
+    (a long Notion step was reported that way, and the person thought AIRouter was down)."""
+    return f"{name} took too long to answer. Try again, or choose a faster model for this step."
+
+
 class ModelProviderError(RuntimeError):
     pass
 
@@ -71,6 +77,13 @@ def airouter_url() -> str:
         return url
     return "https://api.airouter.in/v1"
 
+
+# OpenAI model ids that are not for conversation, left out of the list to pick from.
+NOT_CHAT = re.compile(
+    r"embedding|whisper|tts|dall-e|gpt-image|image|audio|realtime|transcribe|moderation"
+    r"|davinci|babbage|^sora|search-preview|computer-use",
+    re.IGNORECASE,
+)
 
 PROVIDERS: dict[ProviderId, ProviderDefinition] = {
     "openai": ProviderDefinition("openai", "OpenAI", "https://api.openai.com/v1"),
@@ -166,7 +179,26 @@ class ModelRouter:
             token = OUTPUT_CEILING.set(self.max_output_tokens)
             try:
                 with self.activity.model_call(provider, model, credential_id):
-                    return await self._chat(provider, model, messages, system, credential_id)
+                    for wait in (2.0, 6.0, None):
+                        try:
+                            return await self._chat(
+                                provider, model, messages, system, credential_id
+                            )
+                        except ModelProviderError as exc:
+                            cause = exc.__cause__
+                            # A dropped or refused connection (never a slow reply, a refusal or
+                            # an answer): one lost connection failed a whole GATE task's Notion
+                            # step. Tried again shortly, twice, then reported as before.
+                            if wait is None or not str(exc).endswith("is not reachable"):
+                                raise
+                            logger.warning(
+                                "%s connection failed (%s: %s); trying again in %.0fs",
+                                provider,
+                                type(cause).__name__,
+                                str(cause)[:160],
+                                wait,
+                            )
+                            await asyncio.sleep(wait)
             except ModelProviderError as exc:
                 if OUT_OF_CREDIT.search(str(exc)):
                     self.spent[credential_id or provider] = time.monotonic()
@@ -366,6 +398,15 @@ class ModelRouter:
                     raise ModelProviderError(f"{name} returned invalid data") from exc
             return self._require_text(text, name)
 
+    async def models_for(self, provider: ProviderId, credential: str) -> list[ModelInfo]:
+        """The models a person can pick for chat with this key: the service's whole list, less
+        what can't hold a conversation (OpenAI also lists embedding, image, audio and moderation
+        models), newest names first within each family by plain sort."""
+        models = await self._cloud_models(provider, credential)
+        if provider == "openai":
+            models = [m for m in models if not NOT_CHAT.search(m.name)]
+        return models
+
     async def _cloud_models(self, provider: ProviderId, credential: str) -> list[ModelInfo]:
         definition = PROVIDERS[provider]
         headers = self._headers(provider, credential)
@@ -376,7 +417,10 @@ class ModelRouter:
                 timeout=10.0,
                 transport=self.transport,
             ) as client:
-                response = await client.get("/models")
+                # Anthropic pages its list (20 by default); one page of all of them.
+                response = await client.get(
+                    "/models", params={"limit": 1000} if provider == "anthropic" else None
+                )
                 response.raise_for_status()
                 items = response.json().get("data", [])
                 models = [
@@ -613,6 +657,8 @@ class ModelRouter:
             raise ModelProviderError(
                 f"{definition.name} could not complete the request ({exc.response.status_code})"
             ) from exc
+        except httpx.TimeoutException as exc:
+            raise ModelProviderError(too_slow(definition.name)) from exc
         except httpx.HTTPError as exc:
             raise ModelProviderError(f"{definition.name} is not reachable") from exc
         if not relay.raw.strip() and thought:
@@ -651,6 +697,8 @@ class ModelRouter:
                 f"{definition.name} could not complete the request "
                 f"({exc.response.status_code}){detail}"
             ) from exc
+        except httpx.TimeoutException as exc:
+            raise ModelProviderError(too_slow(definition.name)) from exc
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             raise ModelProviderError(f"{definition.name} is not reachable") from exc
 

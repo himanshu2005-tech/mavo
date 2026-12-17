@@ -341,6 +341,8 @@ async fn show_reminder_overlay(
         false,
         false,
         false,
+        true,
+        false,
         &app.state::<StatusWindowState>(),
     )?;
     window.show().map_err(|error| error.to_string())?;
@@ -399,6 +401,18 @@ fn close_reminder_overlay(
     Ok(())
 }
 
+/// The pointer came onto an open notification: the person means to read it. Arriving alerts
+/// never take focus, but WebView2 gives an unfocused window no mouse wheel, so a long
+/// notification could not be scrolled at all. Focus follows the person's own hand only.
+#[tauri::command]
+fn focus_status(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("status") {
+        if !window.is_focused().unwrap_or(false) {
+            let _ = window.set_focus();
+        }
+    }
+}
+
 #[tauri::command]
 fn quit_mavo(app: tauri::AppHandle) {
     app.exit(0);
@@ -429,6 +443,8 @@ fn status_expanded(
     reader: Option<bool>,
     glance: Option<bool>,
     compose: Option<bool>,
+    crown: Option<bool>,
+    drive: Option<bool>,
     state: State<'_, StatusWindowState>,
     reminders: State<'_, ReminderOverlayState>,
 ) -> Result<(), String> {
@@ -447,6 +463,8 @@ fn status_expanded(
         reader.unwrap_or(false),
         glance.unwrap_or(false),
         compose.unwrap_or(false),
+        crown.unwrap_or(false),
+        drive.unwrap_or(false),
         &state,
     )?;
     if compose.unwrap_or(false) {
@@ -469,6 +487,8 @@ fn resize_status(
     reader: bool,
     glance: bool,
     compose: bool,
+    crown: bool,
+    drive: bool,
     state: &StatusWindowState,
 ) -> Result<(), String> {
     let window = app
@@ -536,9 +556,21 @@ fn resize_status(
     }
     // The pill and the glance are also Let me drive's (no message then): its bot with Read,
     // and the steps it recorded. It used to fall through to the menu's size.
-    let (width, height) = if expanded && compose {
+    // An arriving alert is the crown: a wide, short bar at the top middle of the screen. A card
+    // opened from it drops down from the same place; folding goes back to the icon.
+    let mut crowned = state.crowned.lock().map_err(|_| "Alert position unavailable")?;
+    let from_top = expanded && (crown || *crowned);
+    *crowned = expanded && (crown || (*crowned && has_message));
+    drop(crowned);
+    let (width, height) = if expanded && crown {
+        (CROWN_WIDTH, CROWN_HEIGHT)
+    } else if expanded && compose {
         // Making an agent from the desktop: a short chat with Mavo, then its setup card.
         (380.0, 520.0)
+    } else if expanded && drive {
+        // Let me drive's card: one size from start to finish (the track, the clicks as they are
+        // recorded, the steps to save), so it never jumps while the person uses the browser.
+        (380.0, 320.0)
     } else if expanded && peek {
         (380.0, 72.0)
     } else if expanded && glance {
@@ -581,14 +613,21 @@ fn resize_status(
         .set_size(fitted)
         .map_err(|e| e.to_string())?;
     let actual = window.outer_size().map_err(|e| e.to_string())?;
-    let target = if expanded {
+    let area = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or(window.primary_monitor().map_err(|e| e.to_string())?)
+        .map(|monitor| *monitor.work_area());
+    let target = if let (true, true, Some(area)) = (expanded, drive, area) {
+        // Let me drive's bot sits in the bottom right corner of the screen, wherever the icon
+        // is: under a top-middle icon it covered the browser's tabs and address bar (always on
+        // top), so the person could not use the very window they were showing.
+        bottom_right(area, actual, (12.0 * scale).round() as i32)
+    } else if let (true, Some(area)) = (from_top, area) {
+        top_middle(area, actual, (10.0 * scale).round() as i32)
+    } else if expanded {
         // Grow away from the screen edges the icon sits by: up and left from the bottom right,
         // down and left under a top taskbar, up and right beside a left one.
-        let area = window
-            .current_monitor()
-            .map_err(|e| e.to_string())?
-            .or(window.primary_monitor().map_err(|e| e.to_string())?)
-            .map(|monitor| *monitor.work_area());
         grow_from(position, size, actual, area)
     } else {
         anchor.take().unwrap_or(position)
@@ -598,8 +637,40 @@ fn resize_status(
     Ok(())
 }
 
+/// The crown's window: the bar, with room around it for its shadow and its drop-in.
+const CROWN_WIDTH: f64 = 560.0;
+const CROWN_HEIGHT: f64 = 92.0;
+
+/// The bottom right corner of the work area (above a bottom taskbar).
+fn bottom_right(
+    area: tauri::PhysicalRect<i32, u32>,
+    actual: tauri::PhysicalSize<u32>,
+    margin: i32,
+) -> tauri::PhysicalPosition<i32> {
+    let right = area.position.x as i64 + area.size.width as i64;
+    let bottom = area.position.y as i64 + area.size.height as i64;
+    tauri::PhysicalPosition::new(
+        (right - actual.width as i64 - margin as i64).max(area.position.x as i64) as i32,
+        (bottom - actual.height as i64 - margin as i64).max(area.position.y as i64) as i32,
+    )
+}
+
+/// Centred at the top of the work area (under a top taskbar, below it).
+fn top_middle(
+    area: tauri::PhysicalRect<i32, u32>,
+    actual: tauri::PhysicalSize<u32>,
+    margin: i32,
+) -> tauri::PhysicalPosition<i32> {
+    let spare = area.size.width as i64 - actual.width as i64;
+    tauri::PhysicalPosition::new(
+        (area.position.x as i64 + spare.max(0) / 2) as i32,
+        area.position.y.saturating_add(margin),
+    )
+}
+
 #[derive(Default)]
 struct StatusWindowState {
+    crowned: Mutex<bool>,
     anchor: Mutex<Option<tauri::PhysicalPosition<i32>>>,
     reader_restore: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>>,
 }
@@ -626,25 +697,21 @@ fn grow_from(
     area: Option<tauri::PhysicalRect<i32, u32>>,
 ) -> tauri::PhysicalPosition<i32> {
     let (right, bottom) = area.map_or((true, true), |area| corner_of(position, size, area));
+    // An icon at the top middle (where it starts) opens straight down, centred under itself.
+    let centred = area.is_some_and(|area| {
+        let mid = position.x as i64 + size.width as i64 / 2;
+        (mid - (area.position.x as i64 + area.size.width as i64 / 2)).abs() <= size.width as i64
+    });
     tauri::PhysicalPosition::new(
-        if right { position.x + size.width as i32 - actual.width as i32 } else { position.x },
+        if centred {
+            position.x + size.width as i32 / 2 - actual.width as i32 / 2
+        } else if right {
+            position.x + size.width as i32 - actual.width as i32
+        } else {
+            position.x
+        },
         if bottom { position.y + size.height as i32 - actual.height as i32 } else { position.y },
     )
-}
-
-/// Where the icon first sits: by the clock, as Windows' own notifications do. That is the
-/// bottom right, except under a top taskbar (top right) and beside a left one (bottom left).
-fn dock_corner(
-    monitor: tauri::PhysicalRect<i32, u32>,
-    area: tauri::PhysicalRect<i32, u32>,
-) -> (bool, bool) {
-    if area.position.y > monitor.position.y {
-        (true, false)
-    } else if area.position.x > monitor.position.x {
-        (false, true)
-    } else {
-        (true, true)
-    }
 }
 
 fn fit_status_position(
@@ -721,20 +788,11 @@ fn fit_status_size(
 
 #[cfg(test)]
 mod status_position_tests {
-    use super::{dock_corner, fit_status_position, fit_status_size, grow_from};
+    use super::{bottom_right, fit_status_position, fit_status_size, grow_from, top_middle};
     use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
 
     fn rect(x: i32, y: i32, w: u32, h: u32) -> PhysicalRect<i32, u32> {
         PhysicalRect { position: PhysicalPosition::new(x, y), size: PhysicalSize::new(w, h) }
-    }
-
-    #[test]
-    fn the_icon_docks_by_the_clock_wherever_the_taskbar_is() {
-        let screen = rect(0, 0, 1920, 1080);
-        assert_eq!(dock_corner(screen, rect(0, 0, 1920, 1040)), (true, true)); // bottom
-        assert_eq!(dock_corner(screen, rect(0, 40, 1920, 1040)), (true, false)); // top
-        assert_eq!(dock_corner(screen, rect(60, 0, 1860, 1080)), (false, true)); // left
-        assert_eq!(dock_corner(screen, rect(0, 0, 1860, 1080)), (true, true)); // right
     }
 
     #[test]
@@ -748,6 +806,34 @@ mod status_position_tests {
         assert_eq!(grow_from(PhysicalPosition::new(1844, 16), icon, card, Some(area)), PhysicalPosition::new(1504, 16));
         // Bottom left (a left taskbar): up and to the right.
         assert_eq!(grow_from(PhysicalPosition::new(16, 964), icon, card, Some(area)), PhysicalPosition::new(16, 644));
+    }
+
+    #[test]
+    fn the_drive_bot_sits_in_the_bottom_right_corner_away_from_the_browser() {
+        let area = tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(0, 0),
+            size: tauri::PhysicalSize::new(1920, 1032),
+        };
+        let at = bottom_right(area, tauri::PhysicalSize::new(380, 236), 12);
+        assert_eq!((at.x, at.y), (1920 - 380 - 12, 1032 - 236 - 12));
+    }
+
+    #[test]
+    fn the_icon_at_the_top_middle_opens_its_menu_straight_down() {
+        let area = rect(0, 0, 1920, 1040);
+        let icon = PhysicalSize::new(60, 60);
+        let at = top_middle(area, icon, 10);
+        assert_eq!(at, PhysicalPosition::new(930, 10));
+        assert_eq!(grow_from(at, icon, PhysicalSize::new(248, 336), Some(area)), PhysicalPosition::new(836, 10));
+    }
+
+    #[test]
+    fn an_arriving_alert_sits_at_the_top_middle_like_a_crown() {
+        let crown = PhysicalSize::new(560, 92);
+        assert_eq!(top_middle(rect(0, 0, 1920, 1040), crown, 10), PhysicalPosition::new(680, 10));
+        // Under a top taskbar, and on a second screen to the left.
+        assert_eq!(top_middle(rect(0, 40, 1920, 1040), crown, 10), PhysicalPosition::new(680, 50));
+        assert_eq!(top_middle(rect(-1280, 0, 1280, 984), crown, 10), PhysicalPosition::new(-920, 10));
     }
 
     #[test]
@@ -839,17 +925,11 @@ fn create_status_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     // Resize after creation, then dock using the actual physical window size.
     window.set_size(tauri::LogicalSize::new(60.0, 60.0))?;
     if let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) {
+        // The icon starts at the top middle of the screen (under a top taskbar, below it), where
+        // an arriving alert opens as the crown. It can still be dragged anywhere.
         let scale = monitor.scale_factor();
-        let area = *monitor.work_area();
-        let screen = tauri::PhysicalRect { position: *monitor.position(), size: *monitor.size() };
-        let (right, bottom) = dock_corner(screen, area);
-        let (position, size) = (area.position, area.size);
         let actual = window.outer_size()?;
-        let gap = (16.0 * scale).round() as i32;
-        window.set_position(tauri::PhysicalPosition::new(
-            if right { position.x + size.width as i32 - actual.width as i32 - gap } else { position.x + gap },
-            if bottom { position.y + size.height as i32 - actual.height as i32 - gap } else { position.y + gap },
-        ))?;
+        window.set_position(top_middle(*monitor.work_area(), actual, (10.0 * scale).round() as i32))?;
     }
     keep_status_visible(&window)?;
     window.show()?;
@@ -1082,6 +1162,7 @@ pub fn run() {
             close_reminder_overlay,
             show_main,
             status_expanded,
+            focus_status,
             quit_mavo
         ])
         .setup(|app| {

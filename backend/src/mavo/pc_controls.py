@@ -40,7 +40,16 @@ class Speak(Args):
     text: str = Field(min_length=1, max_length=1000)
 
 
+class CleanTemp(Args):
+    """Delete the person's Windows temp files older than some days (and, if asked, empty the
+    Recycle Bin, which is permanent). Nothing else on the computer."""
+
+    older_than_days: int = Field(ge=1, le=365)
+    empty_recycle_bin: bool = False
+
+
 PC_MODELS = {
+    "windows.clean_temp": CleanTemp,
     "windows.lock": NoArgs,
     "windows.volume": Volume,
     "windows.media": Media,
@@ -120,8 +129,19 @@ def speak(text: str):
     return {"spoken": True, "characters": len(text)}
 
 
+def clean_temp(days: int, empty_bin: bool) -> dict:
+    from mavo.resources.device import clean_temp as clean
+    from mavo.resources.device import describe_cleanup, empty_recycle_bin
+
+    done = clean(days)
+    bin_gb = empty_recycle_bin() if empty_bin else None
+    return {**done, "summary": describe_cleanup(done, bin_gb)}
+
+
 def perform(operation, args):
     """Runs one control (blocking: speaking takes as long as the sentence)."""
+    if operation == "windows.clean_temp":
+        return clean_temp(args["older_than_days"], bool(args.get("empty_recycle_bin")))
     if operation == "windows.lock":
         return lock()
     if operation == "windows.volume":

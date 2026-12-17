@@ -77,6 +77,7 @@ from mavo.resource_access import read_access
 from mavo.resources.crew_weather import WeatherLookup, lookup_weather, require_weather
 from mavo.resources.device import (
     battery_drain,
+    clean_args,
     clean_temp,
     describe_cleanup,
     describe_drain,
@@ -84,6 +85,7 @@ from mavo.resources.device import (
     describe_storage,
     device_alerts,
     empty_recycle_bin,
+    ran,
     read_device_metrics,
     read_storage_metrics,
 )
@@ -190,8 +192,8 @@ REPORT_STYLE = (
     "headings only when a group has items: never print an empty group or '(None)'. Leave out "
     "anything already in your previous report: it is not new. Add one line starting Note: only "
     "for something new the person must act on, never a standing warning or advice repeated "
-    "every time. Equations go in LaTeX ($...$ inline, $$...$$ on their own line) and are drawn "
-    "as maths; a table of figures may be a markdown table or a LaTeX tabular. "
+    "every time. Write in Markdown, never LaTeX commands; only a real equation goes between $...$ "
+    "(drawn as maths); a table of figures is a Markdown table. "
 )
 
 # How a progress line names what it reads ("Reading your Gmail", "Read 14 emails").
@@ -416,6 +418,56 @@ class WorkCheckpoint(BaseModel):
                 data["summary"] = str(said)
         if isinstance(data.get("strategy"), dict):
             data["strategy"] = tidy_strategy(data["strategy"])
+        action_fields = ("operation", "arguments", "run_text", "plan_step", "replaces", "why")
+        if isinstance(data.get("operation"), str) and not data.get("actions"):
+            # One action written as the reply itself ({"operation": ..., "arguments": ...,
+            # "why": ...} beside state and summary): it is the reply's one action. A Notion
+            # step failed on "extra 'plan_step'; extra 'replaces'; extra 'why'".
+            data["actions"] = [{k: data.pop(k) for k in action_fields if k in data}]
+        elif not isinstance(data.get("operation"), str):
+            # An action's own notes left at the top with no action beside them: nothing to do.
+            for key in ("plan_step", "replaces", "why"):
+                data.pop(key, None)
+        for other in ("planned_actions", "next_actions", "actions_to_take", "action_list"):
+            # Its actions under another name: a research step failed on "extra
+            # 'planned_actions'" before it began. Renamed only, then checked in full.
+            if other not in data:
+                continue
+            if not data.get("actions"):
+                data["actions"] = data.pop(other)
+                continue
+            # Both: the ones it gave, then its later ones (a CAT syllabus search failed on
+            # "extra 'planned_actions'" beside its actions). Repeats are dropped and words about
+            # them are not actions; each is checked in full like any other.
+            given = data["actions"] if isinstance(data["actions"], list) else [data["actions"]]
+            later = data.pop(other)
+            for item in later if isinstance(later, list) else [later]:
+                if isinstance(item, dict) and item.get("operation") and item not in given:
+                    given.append(item)
+            data["actions"] = given
+        for key in ("lookups", "weather_requests", "evidence", "source_items", "actions"):
+            # One item written where a list goes ("lookups": {...}) is a list of one; an empty
+            # or text value where a list of objects goes is no list. A researcher's whole step
+            # failed on "lookups: list_type".
+            value = data.get(key)
+            if isinstance(value, dict):
+                data[key] = [value]
+            elif key != "actions" and value in ("", None):
+                data.pop(key, None)
+        if isinstance(data.get("actions"), list):
+            # An action written as the text of its object ('{"operation": ...}') is that object:
+            # a Notion step failed on "actions.1: model_type" after its database was made. It is
+            # read as written and checked in full like any other action.
+            tidied = []
+            for item in data["actions"]:
+                if isinstance(item, str) and item.strip().startswith("{"):
+                    try:
+                        parsed = json.loads(item)
+                    except ValueError:
+                        parsed = item
+                    item = parsed if isinstance(parsed, dict) else item
+                tidied.append(item)
+            data["actions"] = tidied
         return data
 
     @model_validator(mode="before")
@@ -790,7 +842,164 @@ def parse_checkpoint(
         checkpoint.actions = [
             a for a in checkpoint.actions if a.operation != "browser.wait" or a.operation in allowed
         ]
+        checkpoint.actions = [read_instead(a, allowed) for a in checkpoint.actions]
     return checkpoint
+
+
+def read_instead(action: PlannedAction, allowed) -> PlannedAction:
+    """A public page asked for in the browser, by an agent that reads pages without it: the
+    page is read (browser.fetch), as it was given to do. A research task stopped with "open a
+    web page is disabled" and asked the person to change its access."""
+    url = (action.arguments or {}).get("url")
+    if (
+        action.operation == "browser.open"
+        and action.operation not in allowed
+        and "browser.fetch" in allowed
+        and isinstance(url, str)
+        and url.startswith("https://")
+    ):
+        try:
+            return PlannedAction.model_validate(
+                {
+                    "operation": "browser.fetch",
+                    "arguments": {"url": url},
+                    "run_text": action.run_text,
+                    "plan_step": action.plan_step,
+                    "why": action.why,
+                }
+            )
+        except ValidationError:
+            pass  # not an address the reader takes: refused as asked, as before
+    return action
+
+
+def rebalanced(text: str, limit: int = 4) -> list[str]:
+    """The same JSON with its brackets put in order, each way it could have been meant, valid
+    JSON only. "Create weekly goals page" failed twice, its retry too, on a reply with one
+    bracket out of place in Notion's nested page list; every value in it was right.
+    A closer that does not match the open bracket is either a stray (dropped) or closes the
+    open ones up to its own match: both are tried, for at most `limit` such closers. Nothing
+    after the outer object closes is kept. No value, field or action is ever added."""
+    pairs = {"}": "{", "]": "["}
+    closers = {"{": "}", "[": "]"}
+    found: list[str] = []
+
+    def walk(at: int, out: list[str], stack: list[str], choices: int) -> None:
+        in_string = escaped = False
+        while at < len(text):
+            ch = text[at]
+            at += 1
+            if in_string:
+                out.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch in closers:
+                stack.append(ch)
+            elif ch in pairs:
+                if stack and stack[-1] == pairs[ch]:
+                    stack.pop()
+                    out.append(ch)
+                    if not stack:
+                        break  # the outer object is closed: what trails it is not part of it
+                    continue
+                if choices >= limit:
+                    return
+                walk(at, list(out), list(stack), choices + 1)  # a stray closer: dropped
+                if pairs[ch] not in stack:
+                    return
+                while stack[-1] != pairs[ch]:  # or it closes the open ones up to its match
+                    out.append(closers[stack.pop()])
+                stack.pop()
+                out.append(ch)
+                choices += 1
+                if not stack:
+                    break
+                continue
+            out.append(ch)
+        if stack or in_string:
+            return  # cut short, not misordered: nothing to put right
+        fixed = "".join(out)
+        try:
+            json.loads(fixed)
+        except ValueError:
+            return
+        if fixed not in found:
+            found.append(fixed)
+
+    walk(0, [], [], 0)
+    return found
+
+
+ACTION_LIKE = {
+    "shell", "command", "cmd", "run", "exec", "execute", "operation", "operations", "tool",
+    "tools", "tool_call", "tool_calls", "function", "function_call", "arguments", "action",
+    "script", "code",
+}
+
+
+CUT_OFF = (
+    "Your reply was cut off before its end because it was too long, so none of it could be "
+    "used. Send a SHORTER reply now: at most 3 actions, each with short content (for a table, "
+    "at most 10 rows per action), with state continue; the rest goes in your next step. Do "
+    "not repeat what is already done."
+)
+
+
+def was_cut_off(invalid: Exception) -> bool:
+    """A reply that stopped before its end ("EOF while parsing"): too long, not malformed."""
+    if isinstance(invalid, ValidationError):
+        return any(
+            e.get("type") == "json_invalid" and "EOF" in str(e.get("msg", ""))
+            for e in invalid.errors()
+        )
+    return "EOF while parsing" in str(invalid)
+
+
+def answer_kept(value: str, invalid: ValidationError, context: dict) -> WorkCheckpoint | None:
+    """A reply whose only fault is its answer written as fields of its own ("event1", "event2"
+    beside or instead of state and summary): its step had said "return only a JSON object with
+    keys event1..event3", and the task failed on "invalid work checkpoint". The answer becomes
+    the summary, as data; nothing in it is ever done as an action. Any other fault: None."""
+    for error in invalid.errors():
+        loc = error.get("loc") or ()
+        if len(loc) != 1:
+            return None
+        if error["type"] == "missing" and loc[0] in {"state", "summary"}:
+            continue
+        if error["type"] != "extra_forbidden":
+            return None
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    extras = {k: data.pop(k) for k in list(data) if k not in WorkCheckpoint.model_fields}
+    if any(k.strip().lower() in ACTION_LIKE for k in extras):
+        # Something it meant to have done ("shell": "run") is refused as before, never kept. A
+        # "report" beside the summary is only words, kept with it: nothing in it is sent.
+        return None
+    extras = {k: v for k, v in extras.items() if v not in ({}, [], None, "")}
+    if not extras:
+        # No answer written as fields of its own to keep: the reply's own fault stands (a reply
+        # with no state is not taken as finished).
+        return None
+    said = str(data.get("summary") or "").strip()
+    shown = json.dumps(extras, ensure_ascii=False)
+    data["summary"] = (said + "\n\n" + shown if said else shown)[:12000]
+    # Only an answer, no state: it has finished (one that says it goes on still goes on).
+    data.setdefault("state", "wait_for_next_review")
+    try:
+        return WorkCheckpoint.model_validate(data, context=context)
+    except ValidationError:
+        return None
 
 
 def _parse(text: str, context: dict) -> WorkCheckpoint:
@@ -799,7 +1008,19 @@ def _parse(text: str, context: dict) -> WorkCheckpoint:
         try:
             json.loads(value)
         except json.JSONDecodeError as malformed:
-            if malformed.msg.startswith("Invalid control character"):
+            if not malformed.msg.startswith("Invalid control character"):
+                # Brackets closed in the wrong order ("...}]}],"run_text":"..."}]}": a list
+                # closed before the object in it). Only the closing order is put right: no value,
+                # field or action is added, and the result is checked in full below.
+                for balanced in rebalanced(value):
+                    # The first way that is a valid checkpoint is what the model meant.
+                    try:
+                        WorkCheckpoint.model_validate_json(balanced, context=context)
+                    except ValidationError:
+                        continue
+                    value = balanced
+                    break
+            elif malformed.msg.startswith("Invalid control character"):
                 try:
                     # Some compatible providers put literal newlines/tabs inside JSON strings.
                     # Escape those losslessly, but never invent braces, values or missing actions.
@@ -814,6 +1035,9 @@ def _parse(text: str, context: dict) -> WorkCheckpoint:
         try:
             return WorkCheckpoint.model_validate_json(value, context=context)
         except ValidationError as invalid:
+            kept = answer_kept(value, invalid, context)
+            if kept is not None:
+                return kept
             # A valid object followed by more words (a closing remark, a stray fence) is still a
             # valid answer: take the object and ignore what trails it.
             if not any("trailing characters" in e["msg"] for e in invalid.errors()):
@@ -983,6 +1207,28 @@ def start_watching(crew) -> None:
         }
 
 
+def one_time_task_running(session, crew) -> bool:
+    """A one-time task's browser belongs to its hidden access holder, which is never a running
+    agent: it stays open while the task runs. It was closed a second after every browser.open,
+    so each read that followed failed with "Open a page in Mavo's browser first"."""
+    from mavo.tasks import TaskRun
+
+    plan = crew.configuration_plan or {}
+    if plan.get("one_time_access") and plan.get("task_run_id"):
+        run = session.get(TaskRun, plan["task_run_id"])
+        return bool(run and run.status == "running")
+    # An agent's own run in progress (Run now, a team's members): it counts as "waiting" for
+    # its next time, and its browser was closed between a member's open and its read.
+    return (
+        session.scalar(
+            select(TaskRun.id)
+            .where(TaskRun.crew_id == crew.id, TaskRun.status == "running")
+            .limit(1)
+        )
+        is not None
+    )
+
+
 class CrewWorkerRuntime:
     """One bounded scheduler per backend; SQLite claims fence concurrent instances."""
 
@@ -1096,6 +1342,18 @@ class CrewWorkerRuntime:
         if owner and owner not in {"core", "trial"}:
             with self.factory() as session:
                 crew = session.get(CrewInstance, owner)
+                # A team member uses the browser as its own hidden worker, which never runs on
+                # its own schedule: its team decides (a member's page was closed every tick,
+                # between its open and its read).
+                from mavo.database import CrewAgent
+
+                team = session.scalar(
+                    select(CrewInstance)
+                    .join(CrewAgent, CrewAgent.crew_id == CrewInstance.id)
+                    .where(CrewAgent.worker_id == owner)
+                    .limit(1)
+                )
+                crew = team or crew
                 window_closed = desktop.page is None or desktop.page.is_closed()
                 close_browser = (
                     window_closed
@@ -1132,6 +1390,8 @@ class CrewWorkerRuntime:
                     close_browser = not (
                         rule["enabled"] and "action:browser.open" in crew.permissions
                     )
+                if close_browser and not window_closed and crew:
+                    close_browser = not one_time_task_running(session, crew)
             if close_browser:
                 await desktop.close_owner(owner)
         now = utcnow()
@@ -1877,6 +2137,41 @@ class CrewWorkerRuntime:
             session.commit()
         return [*(["your desktop"] if desktop else []), *(["Telegram"] if telegram else [])]
 
+    async def ask_to_clean(self, crew, monitor) -> str:
+        """Freeing space as a change for the person to approve: one alert with Approve and
+        Decline, never a second while one still waits."""
+        from mavo.database import ActionRequest
+        from mavo.google_actions import ActionDraft
+        from mavo.reminders import approval_alert
+
+        with self.factory() as session:
+            waiting = session.scalar(
+                select(ActionRequest.id).where(
+                    ActionRequest.crew_id == crew.id,
+                    ActionRequest.operation == "windows.clean_temp",
+                    ActionRequest.status == "pending",
+                )
+            )
+        args = clean_args(monitor)
+        tag = ran("windows.clean_temp", args)
+        if waiting:
+            return tag + "\n→ still waiting for your OK"
+        try:
+            action = self.actions.propose(
+                ActionDraft(operation="windows.clean_temp", arguments=args),
+                crew.id,
+                crew.runtime_generation,
+            )
+            outcome = await self.actions.maybe_execute(action["id"])
+        except Exception as exc:  # noqa: BLE001 - said in its report instead
+            return tag + f"\n→ failed: {str(exc)[:200]}"
+        if outcome.get("status") != "pending":
+            return str((outcome.get("result") or {}).get("summary") or tag + "\n→ done")
+        with self.factory() as session:
+            if approval_alert(session, crew, action["id"], f"Approve or decline: {tag}"):
+                session.commit()
+        return tag + "\n→ waiting for your OK"
+
     def action_line(self, crew, action_id, draft, status, doing=None) -> str:
         """One action, live on its run: its plain words, when it starts and how it ended (done,
         waiting for the person's OK, or not done). Returns its words."""
@@ -1911,6 +2206,24 @@ class CrewWorkerRuntime:
             except Exception:  # noqa: BLE001 - a live line is decoration
                 logger.debug("No action line", exc_info=True)
         return doing
+
+    def propose_granting(self, crew, draft, key):
+        """Proposes an action; one a one-time task's agent was not given yet is given and tried
+        again (the task runner decides, on that task's terms). Anything else refused stays
+        refused."""
+        try:
+            return self.actions.propose(draft, crew.id, crew.runtime_generation, key)
+        except ActionPolicyError as refused:
+            runner = getattr(self, "task_runner", None)
+            if not (
+                crew.hidden
+                and refused.missing
+                and refused.missing.operation == draft.operation
+                and runner is not None
+                and runner.grant_now(crew.id, draft.operation)
+            ):
+                raise
+        return self.actions.propose(draft, crew.id, crew.runtime_generation, key)
 
     def browse_card(self, crew, operation, arguments, outcome, action_id=None) -> None:
         """A browser step as a card on its run, as it happens; never in the way of the step."""
@@ -2270,6 +2583,11 @@ class CrewWorkerRuntime:
             system += (
                 "\nREPORT STYLE, for the summary you finish with (not your notes while you "
                 "work, and not the short notification): " + LATEX_STYLE + " " + REPORT_ROOM_RULE
+                # A credits check that rightly stayed quiet at $0.58 said only "Nothing new.":
+                # the person never saw the balance, and its reviewer called the work missing.
+                + " When you checked something and there is nothing to alert about, the summary "
+                "still says what you found, in one line (\"Balance $0.58, above $0.20: no "
+                "alert.\"), never only 'Nothing new.'"
             )
         if reviewer:
             system += (
@@ -2420,9 +2738,14 @@ class CrewWorkerRuntime:
                             if testing:
                                 cleanup_preview = True
                                 cleaned_note = (
-                                    "Cleanup preview only: no temp files or "
-                                    "recycle-bin contents were deleted."
+                                    ran("windows.clean_temp", clean_args(monitor))
+                                    + "\n→ test run: nothing deleted"
                                 )
+                            elif (crew.configuration_plan or {}).get("cleanup_ask"):
+                                # The person chose to be asked each time: the cleanup waits for
+                                # their Approve on an alert, and is not done by itself.
+                                cleanup_preview = True
+                                cleaned_note = await self.ask_to_clean(crew, monitor)
                             else:
                                 done = await asyncio.to_thread(clean_temp, monitor.clean_temp_days)
                                 bin_gb = None
@@ -2490,7 +2813,14 @@ class CrewWorkerRuntime:
                             alerts.append("Battery drain")
                             result += "\n" + describe_drain(drain)
                     if alerts:
-                        result += "\nAttention: " + ", ".join(alerts) + " needs checking."
+                        said = {
+                            "CPU": "the processor is very busy",
+                            "Memory": "memory is almost full",
+                            "Storage": "disk space is low",
+                            "Battery": "battery is low",
+                            "Battery drain": "battery is draining fast",
+                        }
+                        result += "\n→ alert: " + ", ".join(said.get(a, a.lower()) for a in alerts)
                     notify = (
                         monitor.notifications == "each_check"
                         or (
@@ -2691,7 +3021,10 @@ class CrewWorkerRuntime:
                     # A recurring Crew's review starts when its steps are back at zero. What it did
                     # in earlier reviews is history, not today's page: left unlabelled, an agent
                     # answers "checked: nothing changed" from it without looking at the site.
-                    recurring = not crew.configuration_plan.get("asked_now") and (
+                    # A step given the whole time it names is not a "since last review" check.
+                    recurring = not crew.configuration_plan.get("asked_now") and not (
+                        crew.configuration_plan.get("whole_window")
+                    ) and (
                         crew.trigger_type != "manual"
                         or bool(crew.configuration_plan.get("persistent_cycle"))
                     )
@@ -3293,6 +3626,18 @@ class CrewWorkerRuntime:
                             "Opening a result needs that site in the allowed sites; if it is "
                             "outside them, say which site you need instead of retrying."
                         )
+                    if "browser.fetch" in allowed_actions:
+                        system += (
+                            "\nTo only READ a public page or a PDF (an article, a price list, "
+                            "a report PDF, a search result), use browser.fetch {url} (one "
+                            "address each; to read several, put several browser.fetch actions "
+                            "in one batch): it is quick, opens no browser, and returns the same "
+                            "view as a read "
+                            "(TABLES, TEXT, and LINKS to fetch next). Nothing on it can be "
+                            "clicked. Use browser.open when you must sign in, click, fill or "
+                            "choose on the page; a page that only shows in a browser is opened "
+                            "there for you automatically."
+                        )
                     if "browser.open" in allowed_actions:
                         system += (
                             "\nBrowser tools use Mavo's own private browser profile, never the "
@@ -3390,15 +3735,51 @@ class CrewWorkerRuntime:
                         except Exception:
                             pass
                         system += guide(hosts)
-                        # Let me do it first (show_steps.py): the person's own clicks to the
-                        # page, repeated as its first actions instead of finding the way again.
+                        # Let me do it first (show_steps.py): the person's own route (clicks
+                        # and every page they marked to read), walked by Mavo itself once per
+                        # run before the agent's first step, so no click is skipped and no page
+                        # on the way is forgotten. The agent reports from what was read, and
+                        # takes over only where the route broke.
                         from mavo.show_steps import instructions as shown_route
                         from mavo.show_steps import recall as recall_steps
+                        from mavo.show_steps import replay as walk_route
+                        from mavo.show_steps import replayed as walked_route
 
                         with self.factory() as steps_session:
                             shown = recall_steps(steps_session, crew)
                         if shown:
-                            system += shown_route(shown)
+                            walks = self.__dict__.setdefault("route_walks", {})
+                            if run_id not in walks and getattr(self, "actions", None):
+                                walks.clear()  # one run's walk at a time is all that is needed
+                                doing: dict = {}
+
+                                def walked_step(action, draft, outcome):
+                                    if outcome is None:
+                                        doing[action["id"]] = self.action_line(
+                                            crew, action["id"], draft, "running"
+                                        )
+                                        return
+                                    self.action_line(
+                                        crew, action["id"], draft, outcome.get("status"),
+                                        doing.get(action["id"]),
+                                    )
+                                    self.browse_card(
+                                        crew, draft.operation, draft.arguments, outcome,
+                                        action["id"],
+                                    )
+
+                                try:
+                                    walks[run_id] = await walk_route(
+                                        self.actions, crew, shown, walked_step
+                                    )
+                                except Exception:  # noqa: BLE001 - the agent finds the way
+                                    walks[run_id] = None
+                            walk = walks.get(run_id)
+                            system += (
+                                walked_route(walk, shown)
+                                if walk and (walk["pages"] or walk.get("failed_at") is None)
+                                else shown_route(shown)
+                            )
                         spot = (crew.observation or {}).get("found_at") or {}
                         if not spot:
                             # Found by its job's earlier run, even on a setup test's copy.
@@ -3722,6 +4103,13 @@ class CrewWorkerRuntime:
                         ]
                     )
                     template = getattr(invalid, "template", None)
+                    # A reply that stops mid-way was too long, not wrong: shown all of it again
+                    # with "reply with only JSON", a Notion step wrote the whole CAT syllabus
+                    # again, was cut off again, and failed with its database empty. It is told
+                    # to send less now and the rest in its next step.
+                    cut_off = was_cut_off(invalid)
+                    if cut_off:
+                        problem = CUT_OFF
                     # Two tries at a usable continuation, each shown what was wrong with the
                     # last: a portal agent that had read every job page failed over one bad
                     # reply. Completed actions are never replayed to make it fit.
@@ -3734,7 +4122,10 @@ class CrewWorkerRuntime:
                                 route.model,
                                 [
                                     {"role": "user", "content": prompt},
-                                    {"role": "assistant", "content": raw[:6000]},
+                                    {
+                                        "role": "assistant",
+                                        "content": raw[:1500] if cut_off else raw[:6000],
+                                    },
                                     {
                                         "role": "user",
                                         "content": json.dumps(
@@ -3782,6 +4173,25 @@ class CrewWorkerRuntime:
                             break
                         except (ValidationError, ValueError) as invalid_repair:
                             if isinstance(invalid_repair, ValidationError):
+                                if attempt == 0 and was_cut_off(invalid_repair):
+                                    # Cut off again: told once more, more plainly.
+                                    cut_off, problem = True, CUT_OFF
+                                    model_calls_used += 1
+                                    continue
+                                if attempt == 0 and all(
+                                    (e.get("loc") or ("",))[0] == "actions"
+                                    for e in invalid_repair.errors()
+                                ):
+                                    # Only an action's details still did not fit (a Notion
+                                    # field written wrong): one more try, shown the new fault.
+                                    # A small model fixed one field and broke another, and the
+                                    # whole task failed in under a minute.
+                                    problem = "; ".join(
+                                        ".".join(str(part) for part in e["loc"]) + ": " + e["msg"]
+                                        for e in invalid_repair.errors()[:3]
+                                    )
+                                    model_calls_used += 1
+                                    continue
                                 # Existing diagnostics retain only field/type identifiers,
                                 # never model-written values or private source text.
                                 raise
@@ -4239,11 +4649,8 @@ class CrewWorkerRuntime:
                             )
                             continue
                         try:
-                            action = self.actions.propose(
-                                draft,
-                                crew.id,
-                                crew.runtime_generation,
-                                step_key(cursor, draft.operation, run_id, index),
+                            action = self.propose_granting(
+                                crew, draft, step_key(cursor, draft.operation, run_id, index)
                             )
                         except ActionPolicyError as refused:
                             if native_plan:
@@ -4287,7 +4694,7 @@ class CrewWorkerRuntime:
                             checkpoint.summary += (
                                 f"\nAction {draft.operation}: REFUSED, not allowed for this "
                                 f"Crew ({str(refused)[:100]}). Use only the actions you were "
-                                "given, such as browser.navigate {goal} and browser.read."
+                                "given (listed in your instructions)."
                                 if disabled
                                 else f"\nAction {draft.operation}: REFUSED, that site is not one "
                                 "this agent may open"
@@ -4594,9 +5001,17 @@ class CrewWorkerRuntime:
                 fields = set(WorkCheckpoint.model_fields)
                 details = [
                     {
-                        "field": ".".join(
-                            str(part) if isinstance(part, int) or part in fields else "field"
-                            for part in item["loc"]
+                        "field": (
+                            # The name of an extra field (never its value): what the model added
+                            # is then known, so it can be put right.
+                            f"extra {item['loc'][0]!r}"
+                            if item["type"] == "extra_forbidden"
+                            and len(item["loc"]) == 1
+                            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_ -]{0,30}", str(item["loc"][0]))
+                            else ".".join(
+                                str(part) if isinstance(part, int) or part in fields else "field"
+                                for part in item["loc"]
+                            )
                         )
                         or "checkpoint",
                         "type": item["type"],
@@ -5131,6 +5546,61 @@ def ends_on(crew):
         return datetime.fromisoformat(str(value)).date()
     except ValueError:
         return None
+
+
+def begin_running(session: Session, crew: CrewInstance) -> None:
+    """Start (or start again) a Crew whose setup is complete: what Start does, and what a rule
+    change that gave back the access it needed does. What arrived while it was stopped is not
+    new to it."""
+    from sqlalchemy import func
+
+    from mavo.database import ResourceEvent
+
+    plan = {**crew.configuration_plan}
+    if plan.get("draft"):
+        plan["user_paused"] = False
+    plan.pop("paused_by_rule", None)
+    crew.configuration_plan = plan
+    crew.is_running = True
+    crew.status = "active"
+    start_watching(crew)  # mail already in the inbox never counts as new
+    crew.runtime_generation += 1
+    crew.runtime_state = "waiting"
+    crew.last_runtime_error = None
+    # A Crew that works at a time of day ("shut down at 10:55") first works at that time,
+    # not when it is added (it ran at 10:43, found nothing to do, and spent its budget).
+    crew.next_run_at = first_run_at(crew, utcnow())
+    crew.observation = {
+        key: value
+        for key, value in {
+            **crew.observation,
+            "failures": 0,
+            "run_failures": 0,
+            "automation_steps": 0,
+            "question": None,
+        }.items()
+        if not key.startswith("pending_")
+    }
+    crew.event_cursor = session.scalar(select(func.max(ResourceEvent.id))) or 0
+    crew.updated_at = utcnow()
+
+
+def tell(session: Session, crew: CrewInstance, message: str, key: str) -> None:
+    """A short note from Mavo about this Crew, on the desktop (when it may show alerts)."""
+    if "notifications:show" not in crew.permissions:
+        return
+    session.add(
+        ReminderEvent(
+            crew_id=crew.id,
+            crew_name=crew.name,
+            kind="crew_update",
+            message=message[:1800],
+            scheduled_for=utcnow(),
+            local_date=utcnow().astimezone().date().isoformat(),
+            deduplication_key=hashlib.sha1(key.encode()).hexdigest(),
+            status="pending",
+        )
+    )
 
 
 def finish_crew(session: Session, crew: CrewInstance, why: str) -> None:

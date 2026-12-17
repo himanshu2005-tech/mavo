@@ -9,10 +9,10 @@ const notion: ConnectorStatus = {
   actions: [{ operation: "notion.search", label: "Search Notion", read_only: true, available: false }, { operation: "notion.create_page", label: "Create a Notion page", read_only: false, available: false }],
 };
 
-it("shows each MCP connector with Connect, and its actions tagged Read or Changes", () => {
+it("shows each MCP connector with Connect, and its actions listed under Reads and Changes", () => {
   const html = renderToStaticMarkup(<McpConnectorCards initial={[notion]} />);
   expect(html).toContain("Connect Notion");
-  expect(html).toContain(">Read<"); expect(html).toContain("Search Notion");
+  expect(html).toContain(">Reads<"); expect(html).toContain("Search Notion");
   expect(html).toContain(">Changes<"); expect(html).toContain("Create a Notion page");
   expect(html).toContain("OAuth"); expect(html).toContain("never sees your password");
 });

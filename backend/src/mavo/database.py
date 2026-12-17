@@ -24,7 +24,18 @@ from sqlalchemy.orm import (
     mapped_column,
     relationship,
     sessionmaker,
+    validates,
 )
+
+
+def no_latex(text):
+    """What the person reads, saved without LaTeX: a model's "\\textbf{...} \\\\[0.5em]" showed
+    as raw code in the app. Turned into Markdown, which the app draws (report_style)."""
+    if not isinstance(text, str) or "\\" not in text:
+        return text
+    from mavo.report_style import to_markdown
+
+    return to_markdown(text)
 
 
 def utcnow() -> datetime:
@@ -56,6 +67,10 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
+
+    @validates("content")
+    def _readable(self, key, value):
+        return value if getattr(self, "role", None) == "user" else no_latex(value)
     mentioned_crew_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     mentioned_agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     model: Mapped[str | None] = mapped_column(String(160), nullable=True)
@@ -206,6 +221,10 @@ class ReminderEvent(Base):
     )
     crew_name: Mapped[str] = mapped_column(String(80))
     message: Mapped[str] = mapped_column(Text)
+
+    @validates("message")
+    def _readable(self, key, value):
+        return no_latex(value)
     scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     local_date: Mapped[str] = mapped_column(String(10))
     deduplication_key: Mapped[str] = mapped_column(String(64))
@@ -326,6 +345,10 @@ class TaskRun(Base):
     plan: Mapped[dict] = mapped_column(JSON)
     steps: Mapped[list] = mapped_column(JSON, default=list)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @validates("result")
+    def _readable(self, key, value):
+        return no_latex(value)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     budget_calls: Mapped[int] = mapped_column(Integer, default=12)
     used_calls: Mapped[int] = mapped_column(Integer, default=0)

@@ -5,6 +5,7 @@ Legacy prose is a string value, never parsed as an instruction or permission gra
 """
 
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -47,15 +48,38 @@ def text_reply(raw: str) -> TextReply:
     """Read the new contract, with an explicit legacy adapter for old cached/build replies."""
     if raw.lstrip().startswith("{"):
         try:
-            value = json.loads(raw, parse_constant=_invalid_constant)
+            value = loads_lenient(raw)
             if isinstance(value, dict) and "text" not in value and "version" not in value:
                 # Existing lead plans are themselves JSON domain artifacts. They are
                 # validated by the authoritative team planner after this adapter.
                 return TextReply(text=raw)
-            return TextReply.model_validate_json(raw)
+            return TextReply.model_validate(value)
         except ValueError as exc:
             raise AgentProtocolError("Build agent returned an invalid JSON reply") from exc
     return TextReply(text=raw)
+
+
+# A backslash JSON does not allow ("\'", "\ ", "\-" in a model's prose): dropped, as the
+# model meant only the character after it.
+_ESCAPE = re.compile(r'\\(.)', re.S)  # left to right, so an escaped backslash stays one pair
+
+
+def loads_lenient(raw: str, strict: bool = True):
+    """JSON, also when a model wrote a backslash JSON does not allow. "Summarise unread
+    emails" failed on "Invalid \\escape" and showed "Could not finish" before its retry worked."""
+    if "\\" in raw:
+        from mavo.crew_workers import LATEX_COMMAND
+
+        # A LaTeX command written with one backslash ("\textbf") is valid JSON for a tab and
+        # "extbf": an answer began "Events created: <tab>extbf{1}". Kept as the command.
+        raw = LATEX_COMMAND.sub(r"\\\\", raw)
+    try:
+        return json.loads(raw, parse_constant=_invalid_constant, strict=strict)
+    except json.JSONDecodeError as exc:
+        if "escape" not in exc.msg:
+            raise
+        fixed = _ESCAPE.sub(lambda m: m.group(0) if m.group(1) in '"\\/bfnrtu' else m.group(1), raw)
+        return json.loads(fixed, parse_constant=_invalid_constant, strict=strict)
 
 
 class AgentContent(BaseModel):

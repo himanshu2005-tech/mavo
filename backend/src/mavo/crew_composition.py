@@ -7,9 +7,21 @@ from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from mavo.database import CrewAgent, CrewInstance, ModelRoute, TaskRun, utcnow
+
+
+def read_capability(op: str) -> str | None:
+    """The access that offers a read action to an agent's loop: "" for a read every agent has,
+    None for a name that is not such a read."""
+    from mavo.google_lookups import LOOKUPS
+
+    if op in {"data.lookup", "user.remind"}:
+        return ""
+    if op in LOOKUPS or op in {"drive.list", "contacts.list", "youtube.list"}:
+        return f"google:{op.split('.')[0]}:read"
+    return {"weather.forecast": "weather:read"}.get(op)
 
 
 class AgentSpec(BaseModel):
@@ -80,6 +92,13 @@ class AgentSpec(BaseModel):
             "google:" + c if c not in known and "google:" + c in known else c
             for c in self.capabilities
         ]
+        # A read the loop offers by access ("calendar.search", "weather.forecast"): it is the
+        # source's read access, given as that, not refused as an unknown action.
+        reads = {op: read_capability(op) for op in self.actions if op not in CATALOG}
+        reads = {op: cap for op, cap in reads.items() if cap is not None}
+        if reads:
+            self.actions = [op for op in self.actions if op not in reads]
+            self.capabilities = sorted(set(self.capabilities) | {c for c in reads.values() if c})
         unknown_actions = sorted(set(self.actions) - set(CATALOG))
         if unknown_actions:
             raise ValueError(
@@ -186,7 +205,9 @@ class CrewComposition(BaseModel):
 
 
 UNTRUSTED_READS = ("google:gmail:", "google:calendar:read", "google:drive:read", "feeds:")
-UNTRUSTED_ACTIONS = {"browser.open", "browser.read", "browser.search", "browser.navigate"}
+UNTRUSTED_ACTIONS = {
+    "browser.open", "browser.read", "browser.search", "browser.navigate", "browser.fetch"
+}
 
 
 def next_cycle(crew, event_based: bool):
@@ -278,6 +299,41 @@ def with_outcome_specialist(composition: CrewComposition) -> CrewComposition:
                 "max_agents": max(2, composition.limits.max_agents),
             },
         }
+    )
+
+
+def as_one(composition: CrewComposition) -> CrewComposition:
+    """The team of an agent that runs in three stages, as the one agent it really is. Its run is
+    gather (code), a planner and a checker (one model), do (code under Action rules), so the
+    cards a model drew ("Slot Scout", "Conflict Guard", "Reply Checker") never ran on their own:
+    their instructions were one checklist for the planner and only the first card's model was
+    used. The person was surprised to learn it. What each card said stays, as its instructions."""
+    agents = working_agents(composition.agents) or composition.agents
+    if len(composition.agents) == 1:
+        return composition
+    last = agents[-1]
+    instructions = (
+        agents[0].instructions
+        if len(agents) == 1
+        else "\n".join(f"{a.name} ({a.role}): {a.instructions}" for a in agents)
+    )
+    one = AgentSpec(
+        key=agents[0].key,
+        name=agents[0].name if len(agents) == 1 else last.name,
+        role=agents[0].role if len(agents) == 1 else "Does the whole job",
+        instructions=instructions[:3000],
+        route_id=next((a.route_id for a in agents if a.route_id), None),
+        capabilities=list(dict.fromkeys(c for a in agents for c in a.capabilities))[:40],
+        actions=list(dict.fromkeys(op for a in agents for op in a.actions))[:10],
+        max_model_calls=max(a.max_model_calls for a in agents),
+        completion_criteria=last.completion_criteria,
+        verification=last.verification,
+        planning_mode="adaptive"
+        if any(a.planning_mode == "adaptive" for a in agents)
+        else "legacy",
+    )
+    return CrewComposition.model_validate(
+        {**composition.model_dump(), "agents": [one.model_dump()], "lead": None}
     )
 
 
@@ -662,9 +718,30 @@ def worker_for(session, parent, agent):
         agent.worker_id = None
         session.flush()
     worker = session.get(CrewInstance, agent.worker_id) if agent.worker_id else None
+    # Its own readable name, unique in its team: "Job Scout · Daily Job Scout", where it was
+    # "_agent_<id>" in the logs and on the screens that show who did something.
+    same = session.scalar(
+        select(func.count())
+        .select_from(CrewAgent)
+        .where(CrewAgent.crew_id == parent.id, CrewAgent.name == agent.name)
+    )
+    own = agent.name if (same or 0) <= 1 else f"{agent.name} ({agent.key})"
+    # Not "Credits Sentinel · Credits Sentinel" when it shares its team's name; never the
+    # team's name itself either: names are unique, and that one stopped every run of it.
+    readable = (f"{own} (agent)" if own == parent.name else f"{own} · {parent.name}")[:80]
+    with session.no_autoflush:
+        taken = session.scalar(
+            select(CrewInstance.id).where(
+                CrewInstance.name == readable, CrewInstance.id != (agent.worker_id or "")
+            )
+        )
+    if taken:
+        readable = f"{readable[:70]} ({agent.key})"[:80]
+    if worker and worker.name != readable:
+        worker.name = readable
     if not worker:
         worker = CrewInstance(
-            name="_agent_" + agent.id,
+            name=readable,
             template_id=parent.template_id,
             hidden=True,
             responsibilities=agent.instructions,
@@ -885,6 +962,11 @@ async def dispatch(runtime, crew_id):
                     },
                 }
             )
+            from mavo.action_loop import agent_loop_mode, as_agent_loop
+
+            if agent_loop_mode(session) and "test_notifications" not in crew.configuration_plan:
+                # Gather stays code; think and do are one loop of actions (action_loop.py).
+                plan = as_agent_loop(plan)
             request = crew.responsibilities + (
                 "\nFOR THIS RUN ONLY: " + direct["text"] if direct else ""
             )

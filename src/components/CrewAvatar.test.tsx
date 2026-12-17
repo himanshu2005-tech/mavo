@@ -8,11 +8,11 @@ const agent=(key:string):CrewAgent=>({ id:`db-${key}`, key, crew_id:'c', name:ke
 const crew=(count:number,over:Partial<CrewInstance>={}):CrewInstance=>({id:'c',name:'Research Desk',status:'active',is_running:true,runtime_state:'waiting',agents:Array.from({length:count},(_,i)=>agent(`role-${i}`)),...over} as CrewInstance);
 const html=(c:CrewInstance)=>renderToStaticMarkup(<CrewAvatar crew={c}/>);
 
-it('a Crew is a stable living sculpture composed of its real members',()=>{
+it('an agent is its initials, still, with its state for the frame around it',()=>{
   const output=html(crew(3));
-  expect(output).toContain('living-identity agent-bot crew-avatar');
+  expect(output).toContain('agent-bot crew-avatar crew-initials');
   expect(output).toContain('<title>Research Desk</title>');
-  expect(output).toContain('data-members="3"');
+  expect(output).toContain('>RD</text>');
   expect(output).not.toMatch(/<filter|<animate/);
   expect(html(crew(1,{is_running:false}))).toContain('data-state="stopped"');
   expect(html(crew(1,{question:'Choose a source'}))).toContain('data-state="needs"');
@@ -24,9 +24,6 @@ it('keeps identity through renaming, reordering and draft activation',()=>{
   const draft={...c,status:'draft',agents:[],configuration_plan:{draft:{composition:{agents:c.agents}}}} as unknown as CrewInstance;
   expect(identityMembers(draft).map(m=>m.seed)).toEqual(expected);
   expect(identityMembers(draft).every(m=>m.state==='idle')).toBe(true);
-  const paths=(value:CrewInstance)=>html(value).match(/ d="[^"]+"/g);
-  expect(paths({...c,name:'Renamed',agents:[...c.agents!].reverse()})).toEqual(paths(c));
-  expect(paths({...c,agents:c.agents!.slice(0,1)})).not.toEqual(paths(c));
 });
 
 it('real membership wins over an old proposed composition and excludes retired members',()=>{
@@ -85,10 +82,10 @@ it('is decorative by default and explicitly nameable',()=>{
   expect(renderToStaticMarkup(<CrewAvatar crew={crew(3)} label="Research team"/>)).toContain('aria-label="Research team"');
 });
 
-it('is one of eight plain shapes, fixed by its id',async()=>{
+it('keeps the shapes available, but shows initials as the avatar',async()=>{
   const { shapeOf, SHAPES } = await import('./LivingIdentity');
   expect(Object.keys(SHAPES)).toHaveLength(8);
   expect(shapeOf('crew:a')).toBe(shapeOf('crew:a'));
   expect(new Set(Array.from({length:40},(_,i)=>shapeOf(`crew:${i}`))).size).toBeGreaterThan(5);
-  expect(html(crew(1))).toContain(`data-shape="${shapeOf('crew:c')}"`);
+  expect(html(crew(1))).not.toContain('data-shape=');
 });

@@ -1,7 +1,7 @@
 import { Maximize2, MessageCircle, Minimize2, Send, X } from "lucide-react";
 import { AlertVoice } from "./AlertVoice";
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, reminderPicture } from "../lib/api";
 import type { TelegramStatus } from "../types";
 import type { Reminder } from "../types";
 import { localTimestamp, parseTime } from "../lib/time";
@@ -10,6 +10,7 @@ import { TaskAnswer } from "./TaskAnswer";
 import { AlertAnswer, actionOf, isAgentQuestion } from "./AlertAnswer";
 import { AlertChange } from "./WaitingChanges";
 import { Report, ReportGlance, glanceOf } from "./Report";
+import { ActionLog, isActionLog } from "./ActionLog";
 import { plainText } from "../lib/plainWords";
 import { PermissionRequestCard } from "./PermissionRequestCard";
 
@@ -38,6 +39,25 @@ export function isGlance(reminder: Reminder): boolean {
 
 /** What a Crew has to tell you, on the desktop: who, when, the news itself, and a way to ask
  *  about it without opening anything. */
+/** An alert's last line "Picture: <path>" names a picture shown with it (Mavo's own line): the
+ *  words without it, and whether there is one. */
+export function withoutPicture(message: string): [string, boolean] {
+  const lines = message.trimEnd().split(/\r?\n/);
+  if (!lines[lines.length - 1]?.startsWith("Picture: ")) return [message, false];
+  return [lines.slice(0, -1).join("\n").trimEnd(), true];
+}
+
+/** The picture itself (a payment QR code, a page), loaded from Mavo with its own token. */
+function AlertPicture({ id }: { id: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let made: string | null = null;
+    void reminderPicture(id).then(u => { made = u; setUrl(u); });
+    return () => { if (made) URL.revokeObjectURL(made); };
+  }, [id]);
+  return url ? <img className="alert-picture" src={url} alt="The picture Mavo sent with this update" /> : null;
+}
+
 export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, fullScreen = false, onToggleFullScreen, resizing = false, onSetupTelegram, onAskMavo }: {
   reminder: Reminder; busy: boolean; onDismiss: () => void; onOpen: () => void; onClose?: () => void;
   /** Older callers' read-aloud; the alert reads itself now (AlertVoice). */ onSpeak?: () => void;
@@ -45,6 +65,7 @@ export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, 
   /** Opens Telegram's setup in Mavo: offered on the alert while it is not set up. */ onSetupTelegram?: () => void;
   fullScreen?: boolean; onToggleFullScreen?: () => void; resizing?: boolean;
 }) {
+  const [shown, hasPicture] = withoutPicture(reminder.message);
   const update = reminder.kind === "crew_update" && !reminder.preview;
   const [asking, setAsking] = useState(false);
   // Its changes waiting for an OK, each a card with its own buttons; gone once answered.
@@ -55,7 +76,8 @@ export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, 
   // task's question goes to its step. An approval once showed the task box ("already answered").
   const permission = reminder.kind === 'permission' && reminder.task_step_id?.startsWith('permission:') ? reminder.task_step_id.slice(11) : null;
   const answerable = !!actionOf(reminder) || isAgentQuestion(reminder);
-  const question = !permission && !answerable && !!reminder.task_run_id && !!reminder.task_step_id;
+  // An alert carrying a change to approve is answered by that change's buttons, never by a reply box.
+  const question = !permission && !answerable && !(reminder.waiting?.length) && !!reminder.task_run_id && !!reminder.task_step_id;
   const fromTask = !!reminder.task_run_id;
   const canAsk = update && !!reminder.crew_id && !fromTask;
   const glance = !fullScreen && !!onToggleFullScreen && isGlance(reminder); // never without "Read all"
@@ -74,9 +96,10 @@ export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, 
     <div className="toast-body" role="region" aria-label="Notification contents" tabIndex={0}>
       {/* A question can carry its run's report too ("I found 4 events… Confirm these additions?"):
           drawn as a report, never as raw text. */}
-      {permission ? <PermissionRequestCard id={permission} onResolved={onDismiss} /> : glance ? <ReportGlance text={reminder.message} /> : update || isAgentQuestion(reminder) ? <Report compact={!fullScreen} truncate={false} text={reminder.message} /> : <p className="toast-text">{plainText(reminder.message)}</p>}
+      {permission ? <PermissionRequestCard id={permission} onResolved={onDismiss} /> : isActionLog(shown) ? <ActionLog text={shown} /> : glance ? <ReportGlance text={shown} /> : update || isAgentQuestion(reminder) ? <Report compact={!fullScreen} truncate={false} text={shown} /> : <p className="toast-text">{plainText(shown)}</p>}
+      {hasPicture && <AlertPicture id={reminder.id} />}
       {waiting.length > 0 && <div className="alert-changes" aria-label="Waiting for your OK">
-        <p className="alert-changes-head">Waiting for your OK</p>
+        {!reminder.message.startsWith("Approve or decline:") && <p className="alert-changes-head">Waiting for your OK</p>}
         {waiting.map(id => <AlertChange key={id} actionId={id} onAnswered={() => setAnswered(prev => [...prev, id])} />)}
       </div>}
       {canAsk && asking && (reminder.from_mavo
@@ -89,7 +112,7 @@ export function DesktopUpdateCard({ reminder, busy, onDismiss, onOpen, onClose, 
       {glance && onToggleFullScreen && <button className="toast-chip toast-read" disabled={resizing} onClick={onToggleFullScreen}>Read all</button>}
       {canAsk && !asking && <button className="toast-chip" onClick={() => setAsking(true)}><MessageCircle size={13} />Ask</button>}
       {!reminder.preview && reminder.crew_id && !fromTask && !reminder.from_mavo && <button className="toast-chip" disabled={busy} onClick={onOpen}>Open</button>}
-      <AlertVoice text={reminder.message} />
+      <AlertVoice text={shown} />
       {onSetupTelegram && !reminder.preview && <TelegramMark onSetup={onSetupTelegram} />}
       {/* Closing a question or a change is never an answer: "Later" only hides it. */}
       {answerable ? onClose && <button className="toast-chip" disabled={busy} onClick={onClose}>Later</button>

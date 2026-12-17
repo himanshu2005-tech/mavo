@@ -23,8 +23,8 @@ WRITE = (
     "Answer the request in the TASK from the INPUT only, as a short, plain answer: the answer "
     "first, then the key details. Cite what each point comes from as [1], [2] and list those "
     "sources (title and link) at the end. If the input does not answer it, say so plainly; "
-    "never fill a gap from memory. Equations in LaTeX ($...$, $$...$$); figures to compare in "
-    "a table."
+    "never fill a gap from memory. Markdown, never LaTeX commands; only a real equation goes "
+    "between $...$; figures to compare in a Markdown table."
 )
 
 

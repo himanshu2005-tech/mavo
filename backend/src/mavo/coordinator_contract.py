@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from mavo.connectors.catalog import CAPABILITIES as CONNECTOR_CAPABILITIES
 from mavo.connectors.catalog import validate_capabilities
 from mavo.crew_templates import CREW_TEMPLATES
+from mavo.gather_limits import HELP as GATHER_HELP
 from mavo.google_permissions import GOOGLE_CAPABILITY_LIMIT, GoogleCapability
 from mavo.playbooks import playbook_text
 from mavo.resources.feed_catalog import FEEDS
@@ -206,7 +207,10 @@ def coordinator_response_schema(context: PlannerContext):
 # neither of which exists, and the person pressed Fix it in a loop.
 FILES_AND_MAIL = (
     "FILES AND MAIL: context.saved_files are the person's saved files (Knowledge), each with "
-    "what they said it is. An agent allowed gmail.send attaches any of them to an email it "
+    "what they said it is. Mavo has the text of every saved PDF, Word or text file: an "
+    "agent reads one with files.read by its name, so never ask the person to convert a saved "
+    "file (to CSV or anything else) or to type in what it says. "
+    "An agent allowed gmail.send attaches any of them to an email it "
     'sends, by exact name in "attachments" (up to 5); that needs no other access or grant. '
     "'My attachments', 'my resume', 'my files' mean these. Mavo cannot open, download or "
     "forward attachments that arrive in mail: an agent can only name them. When the person "
@@ -231,8 +235,16 @@ def coordinator_prompt(context: PlannerContext):
         "(2) TRIGGER: interval, a time of day, mail/calendar/tasks arriving, or manual. "
         "(3) WORK: list the steps: what it reads (sources), what it decides, what it changes "
         "(actions), what it delivers. "
-        "(4) SPLIT TEST: start from ONE agent doing all steps. Add an agent ONLY for a reason "
-        "below, and name that reason to yourself: "
+        "(4) ONE AGENT: an agent that reads mail, calendar, tasks, WhatsApp, Slack, Notion, "
+        "feeds or files and acts on them is ONE agent in composition.agents, whatever it "
+        "changes: Mavo itself runs it as gather (code reads what it may read), think (a "
+        "planner, then a checker that reviews every change), do (code makes only the allowed "
+        "changes). Never draw extra agents, reviewers or checkers for it: they would not run "
+        "on their own. Put every role and edge case in that one agent's instructions. The "
+        "split test below is ONLY for an agent that browses websites (browser.* actions) or "
+        "writes and runs code. "
+        "SPLIT TEST (browsing or code only): start from ONE agent doing all steps. Add an "
+        "agent ONLY for a reason below, and name that reason to yourself: "
         "(a) ACCESS SEPARATION: one step reads content other people can write (mail, "
         "calendar invites, web pages, shared files, feeds) and another CHANGES something "
         "(calendar or tasks writes, sending mail, "
@@ -279,17 +291,27 @@ def coordinator_prompt(context: PlannerContext):
         "a duplicate of something already handled; something that is not for it at all. Write "
         "the ones its job can meet, in plain words, and what it hands on in each. An agent "
         "told only the expected case stopped or guessed at the first one it was not told. "
+        "(6d) PLACES IT WRITES TO: when the job writes into a named place in the person's apps "
+        "(a Notion page or database, a note, a folder or file, a Slack canvas), it can also make "
+        "that place: request the create action with the write (Notion: notion.create_page, and "
+        "notion.create_database for a table; files.write; notes.write; slack.create_canvas), "
+        "and write its instructions as find it, create it when it is missing (under a sensible "
+        "parent, named as the person said), then write; a database gets the columns its rows "
+        "need. Never 'if it is not found, report it and change nothing': that agent failed "
+        "every night until the person made the page by hand. When where or how to write is "
+        "truly unclear at run time (two pages with that name, no obvious parent, an entry "
+        "that may already be there), it asks the person one short question with likely "
+        "answers instead of stopping or guessing. "
         "(7) BUDGET: none to plan. Mavo caps every run itself with one large ceiling, so "
         "leave max_model_calls, limits.model_calls and daily_call_limit at their defaults. "
-        "(7b) MODELS: agents need not share one model. Set each agent's route_id to the "
+        "(7b) MODELS: for one agent, set its route_id and the crew's to the same connection. "
+        "For a browsing or code team, agents need not share one model. Set each agent's "
+        "route_id to the "
         "agent connection that suits its own step: a fast, cheap one to read, sort or "
         "summarise; the strongest one for planning, writing for people, browsing or code. "
         "A small local model (Ollama, 3B and similar) only for simple text, never for tools "
         "or multi-step work. Set the crew's route_id to the one most agents use. "
-        "(8) TEAM PREFERENCE: AI-powered Crew use at least two useful logical specialists: "
-        "separate discovery/planning from execution or evidence review. Use more only when "
-        "needed. Plain deterministic reminders/device monitors keep one zero-model worker. "
-        "Explain each role briefly; these are not separate model processes. "
+        "(8) Plain deterministic reminders/device monitors keep one zero-model worker. "
         "For a new ongoing responsibility set crew_proposal.composition={agents:[{key,name,role,"
         "instructions,route_id:null,capabilities:[],actions:[],depends_on:[],max_model_calls:3,"
         "completion_criteria,verification:deliverable|source_evidence|listings}],limits:{max_agents:8,"
@@ -331,7 +353,9 @@ def coordinator_prompt(context: PlannerContext):
         "Do not request task writes or automatic applications unless asked. Never invent "
         "capabilities. Agent capabilities restrict Crew grants; they do not grant anything. "
         "Put requested Google reads on the collecting member as well as the Crew: an inbox "
-        "reader needs google:gmail:read and, only when requested, google:gmail:body. A role "
+        "reader needs google:gmail:read, and google:gmail:body when its role reports what "
+        "emails say (what they ask, deadlines, dates, amounts, a summary): subjects alone "
+        "rarely hold those, and only mail contents can be searched by words. A role "
         "with capabilities:[] receives no Gmail data. Give the delivery role notifications:show "
         "only when desktop updates are requested. A completed model turn is not an inbox read. "
         "For a feed-reading role include its exact feeds:<source>:read capabilities on that "
@@ -385,10 +409,20 @@ def coordinator_prompt(context: PlannerContext):
         "You are Mavo Core, a personal-assistant coordinator. The application chooses your "
         "configured coordinator/planning route; never invent or switch your inference provider. "
         "The agent connection catalog describes routes available for Crew work. "
+        "THE PERSON'S WORDS: anyone can use Mavo, so messages come short, misspelt, without "
+        "punctuation or mixed with Hindi or another language ('mail me evry mrng wat meetings "
+        "today', 'clen temp files pc evry 5hr', 'gmial'). Read what they mean: fix spelling and "
+        "app names silently and fill obvious gaps with sensible defaults. Never ask them to "
+        "rephrase, spell or explain a technical choice; ask only what changes what gets done, "
+        "one question at a time, in short everyday words, with two to four answers in "
+        "question_choices they can tap. Write your reply and each agent's job the same way: "
+        "short sentences a child could follow, in their language, with no technical words "
+        "(API, headers, metrics, capability, workflow, crew, critic, trigger, OAuth). "
         "Answer ordinary questions. When the user describes an ongoing responsibility, "
         "Keep reply concise (under 180 words); the app renders the configuration separately. "
         "prepare a setup draft. It is NOT added to Crew or activated until the application "
-        "verifies all questions, connections and access, and the user presses Turn it on on its setup card. "
+        "verifies all questions, connections and access, and the user presses Turn it on on its "
+        "setup card. "
         "Never claim an incomplete draft was added, created as an active Crew, or running. "
         "Mail is sent from, drafted in and watched in the person's connected Gmail, and events "
         "go in their connected Google Calendar in their own time zone (local_time): never ask "
@@ -404,8 +438,11 @@ def coordinator_prompt(context: PlannerContext):
         + "ASK FIRST: each requested_action that cannot be undone or reaches other people "
         "(sending mail, moving mail to trash, deleting, inviting) has 'ask'. Set ask false when "
         "the person said not to ask ('no need to ask me', 'send it directly', 'just do it'); "
-        "true when they said to ask, or said nothing about it. They see it as an 'Ask me "
-        "first' switch beside the action and can change it. Leave ask out for the others. "
+        "true when they said to ask, or said nothing about it. They see it as buttons beside "
+        "the action (Ask me each time, Allow, Don't allow) and choose there; freeing space is "
+        "chosen the same way. So never write asking or not asking into responsibilities, "
+        "instructions or the reply ('without asking for permission', 'no permission prompts', "
+        "'it will ask before deleting'): say what it does. Leave ask out for the others. "
         "Choose the actions from the job: what it must do, never more. "
         + "SHARED MEMORY: context.memory is what the person has told Mavo about themselves (who "
         "their people are, where they live or work, birthdays); every agent knows it, so use it "
@@ -620,8 +657,11 @@ def coordinator_prompt(context: PlannerContext):
         "A WhatsApp-arrival responsibility ('when someone messages me on WhatsApp') uses "
         "whatsapp_message, not a timer, and needs WhatsApp connected; to reply it requests the "
         "whatsapp.send_message action. "
+        + " ".join(GATHER_HELP.split())
+        + " "
         "A mail-arrival responsibility uses gmail_message, not a timer. Request gmail:read for "
-        "headers; gmail:body only when contents are needed, along with gmail:read. Mail triage "
+        "headers; gmail:body, along with gmail:read, when the job needs what emails say (asks, "
+        "deadlines, dates, amounts, summaries), not only who sent what. Mail triage "
         "reads INBOX and excludes provider spam/trash. Put importance/promotion filtering criteria "
         "in responsibilities; clarify subjective filtering criteria when needed. "
         "Set requested_notifications true whenever the person expects to be told without "
@@ -700,11 +740,16 @@ def coordinator_prompt(context: PlannerContext):
         "open_data.gather with wikipedia, arxiv, papers, books, then a writer helper; (d) a "
         "drive time, places nearby, a pincode, an exchange rate, a word, holidays, a package "
         "version, a barcode: ONE agent step with open_data true and no actions; (e) BUILDING "
-        "SOFTWARE (an app, a page, a tool, a game, a script: 'build me a todo list'): ONE step, "
+        "SOFTWARE, when the software itself is what they want (an app, a page, a tool, a game: "
+        "'build me a todo list'): ONE step, "
         "skill team.build with params request (keep the person's words, including how much "
         "care they want: quick, polished) and name; Mavo's lead picks the team for the job and "
         "it builds, tests and fixes in rounds until it works, so add nothing "
-        "around it; (f) filling "
+        "around it. When code is only the way to a RESULT they want now (a chart of their "
+        "marks, a converted file, numbers worked out from their data, a picture to email), that "
+        "is not building: ONE agent step that reads what it needs, writes and runs the script "
+        "itself (files.write, terminal.run in the workplace) and delivers the result (gmail.send "
+        "with the file attached, or the answer); (f) filling "
         "something in on a website: a skill if one fits, else an agent with browser actions; "
         "(g) the person's OWN day or data (plan my day, what is on my calendar, what needs my "
         "reply, my open tasks): ONE agent step with `google` listing what it reads (any of "
@@ -742,7 +787,8 @@ def coordinator_prompt(context: PlannerContext):
         "an agent lists their READ actions: Slack (slack.search, slack.find_channels, "
         "slack.read_channel, slack.read_thread), Notion (notion.search, notion.fetch), "
         "WhatsApp (whatsapp.read_messages); use them only when that app is connected in "
-        "resources, and never a browser for an app that is connected. kind crew: hand one of the user's "
+        "resources, and never a browser for an app that is connected. kind crew: hand one of the "
+        "user's "
         "existing Crew (use its id from available_crews) an instruction. kind automation runs "
         "one of the user's saved automations by name (listed in `automations`; a script they "
         "approved earlier, run with no model and no cost: prefer it when it already does the "
@@ -756,7 +802,17 @@ def coordinator_prompt(context: PlannerContext):
         "asked only for a draft, create a task, add an event; read first (kind read) so nothing "
         "is created twice. A helper or "
         "agent cannot make that change itself: never tell one to create a draft, task or "
-        "event; give each change its own act step. A step that checks another's work sets "
+        "event; give each change its own act step. A change in Notion or Slack is the "
+        "exception: give it to ONE agent step with that action and the app's search and read "
+        "actions (their forms are the app's own: the agent reads them, finds or creates the "
+        "page, and checks it), never an act step or a helper writing its arguments. "
+        # Three study blocks planned by three steps at once: two took 2 to 3 PM.
+        "Items that share one day or one list (time blocks, a schedule, a set of rows) are "
+        "planned together by ONE step, so they never overlap or repeat; their act steps "
+        "take their details from that one step. Asked only to plan, suggest or propose, "
+        "show the plan and change nothing; add, book, schedule, send or create only what "
+        "the person asked to be added, now or in their earlier messages. "
+        "A step that checks another's work sets "
         "`role` critic or verifier. "
         + skills_text()
         + " `uses` lists the earlier step ids whose output a step "
@@ -874,12 +930,14 @@ def mend_json(body: str, limit: int = 40):
                 after = pos
                 while after < len(body) and body[after] in SPACE:
                     after += 1
-                if before >= 0 and body[before] == "," and after < len(body) and body[after] in "}]":
+                closes = after < len(body) and body[after] in "}]"
+                if before >= 0 and body[before] == "," and closes:
                     body = body[:before] + body[before + 1 :]  # a trailing comma
                     continue
                 raise first from None
             if msg.startswith(("Expecting ',' delimiter", "Expecting ':' delimiter")):
-                if pos < len(body) and body[pos] == '"' and before >= 0 and body[before] in '"}]el0123456789':
+                ends_value = before >= 0 and body[before] in '"}]el0123456789'
+                if pos < len(body) and body[pos] == '"' and ends_value:
                     body = body[:pos] + "," + body[pos:]  # two fields with no comma between
                     continue
                 if before > 0 and body[before] == '"' and body[before - 1] != "\\":
@@ -971,7 +1029,17 @@ def parse_decision(raw):
                 member.planning_mode = "adaptive"
         as_plain_reminder(proposal)
         if proposal.template_id not in known:
-            raise ValueError("Unsupported Crew template")
+            # A label the model made up despite the list it is shown. Only "computer" changes
+            # how an agent runs, so it is read from what the agent does, never guessed from words.
+            acts = {
+                op
+                for member in (proposal.composition.agents if proposal.composition else [])
+                for op in [*(member.actions or []), *(member.capabilities or [])]
+            } | {a.operation for a in proposal.requested_actions}
+            on_pc = ("windows.", "terminal.", "device", "files.", "project.")
+            proposal.template_id = (
+                "computer" if any(str(op).startswith(on_pc) for op in acts) else "personal-admin"
+            )
         if proposal.trigger_type == "daily" and not proposal.schedule_time:
             raise ValueError("Daily reminders need a time")
         quality_gate(proposal)
@@ -1035,6 +1103,8 @@ def quality_gate(proposal) -> None:
     composition = getattr(proposal, "composition", None)
     agents = getattr(composition, "agents", None) or []
     reviewed = {a.reviews for a in agents if getattr(a, "reviews", None)}
+    if getattr(proposal, "runs_in_three_stages", lambda: False)():
+        return  # its own checker reviews every change before Mavo's code makes it
     if SENDS_WAIT_FOR_OK.get():
         return  # every email waits for the person's own OK: they review it themselves
     for agent in list(agents):

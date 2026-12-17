@@ -77,12 +77,15 @@ export function McpConnectorCards({ initial }: { initial?: ConnectorStatus[] }) 
         </div>}
         {wa && !c.configured && c.setup_needed && <p className="mcp-error" role="alert">{c.setup_needed}</p>}
         {c.error && !c.connected && !soon && !(wa && c.qr) && <p className="mcp-error" role="alert">{c.error}</p>}
-        {!soon && <ul className="mcp-actions" aria-label={`${c.name} actions`}>
-          {[...(c.actions ?? [])].sort((x, y) => Number(y.read_only) - Number(x.read_only)).map(a => <li key={a.operation} data-off={(c.connected && !a.available) || undefined}
-            title={c.connected && !a.available ? `${c.name} doesn't offer this to your account` : undefined}>
-            <span className="mcp-tag" data-kind={a.read_only ? "read" : "change"}>{a.read_only ? "Read" : "Changes"}</span><span className="mcp-what">{a.label}{a.description && <small>{a.description}</small>}</span>
-          </li>)}
-        </ul>}
+        {/* What it can do, in two quiet lists: what it only reads, and what it changes. Each
+            action's one-line description is on hover; Action rules shows it in full. */}
+        {!soon && !!c.actions?.length && <div className="mcp-actions" aria-label={`${c.name} actions`}>
+          {([["Reads", c.actions.filter(a => a.read_only)], ["Changes", c.actions.filter(a => !a.read_only)]] as const).map(([heading, list]) => list.length > 0 && <div className="mcp-col" key={heading}>
+            <p className="mcp-col-head">{heading}<span>{list.length}</span></p>
+            <ul>{list.map(a => <li key={a.operation} data-off={(c.connected && !a.available) || undefined}
+              title={c.connected && !a.available ? `${c.name} doesn't offer this to your account` : a.description}>{a.label}</li>)}</ul>
+          </div>)}
+        </div>}
         {!c.connected && !soon && !wa && <p className="mcp-note">Signs in with {c.name} in your browser (OAuth). Mavo never sees your password. {c.needs}</p>}
         {wa && !c.connected && c.risk && <p className="mcp-note mcp-risk">Links this computer like WhatsApp Web. {c.risk}</p>}
         {c.takes_client_id && <details className="mcp-advanced">

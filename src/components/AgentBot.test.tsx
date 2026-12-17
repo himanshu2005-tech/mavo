@@ -8,14 +8,11 @@ it("an agent always gets the same bot, and agents rarely look alike", () => {
   expect(looks.size).toBeGreaterThan(30);
 });
 
-it("an agent is a plain shape, with its actual runtime state", () => {
+it("an agent is its initials, still, with its actual runtime state", () => {
   const working = renderToStaticMarkup(<AgentBot seed="Inbox Summary" state="working" />);
   expect(working).toContain('data-state="working"');
-  expect(working).toContain("living-identity");
-  expect(working).toContain("identity-shape");
-  expect(working).toContain("identity-orbit"); // turns only while really working
-  expect(renderToStaticMarkup(<AgentBot seed="Inbox Summary" state="ready" />)).not.toContain("identity-orbit");
-  expect(working).not.toMatch(/Gradient|<filter/);
+  expect(working).toContain(">IS</text>");
+  expect(working).not.toMatch(/Gradient|<filter|<animate/);
   expect(renderToStaticMarkup(<AgentBot seed="Inbox Summary" state="ready" />)).toContain('data-state="ready"');
   expect(renderToStaticMarkup(<AgentBot seed="member:c1:planner" />)).toContain("<title>planner</title>");
 });

@@ -51,3 +51,8 @@ it("a team shows who leads and who works for it, and the lead's question gets ye
   const card = renderToStaticMarkup(<HandoverCard crew={asking} />);
   for (const text of ["Channel Lead asks you", "Publish today&#x27;s video as public?", "Yes, go on", "No"]) expect(card).toContain(text);
 });
+
+it("an agent woken by WhatsApp says so instead of 'its own schedule'", () => {
+  const relay = crew("r", "Pulse Relay", {}, { trigger_type: "whatsapp_message" });
+  expect(renderToStaticMarkup(<LineSettings crew={relay} crews={[relay]} />)).toContain("Nobody: it starts when a WhatsApp message arrives");
+});

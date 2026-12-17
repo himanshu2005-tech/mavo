@@ -11,6 +11,12 @@ from mavo.telegram_commands import COMMANDS, help_text, pages
 from tests.test_telegram import add_crew, linked, message
 
 
+async def say_reply(bridge, text, to):
+    await bridge.handle(message(text, reply_to=to))
+    if bridge.jobs:
+        await asyncio.gather(*list(bridge.jobs))
+
+
 async def say(bridge, text, *, chat=None):
     update = message(text, **({"chat": chat} if chat else {}))
     await bridge.handle(update)
@@ -57,7 +63,7 @@ def test_cancel_expiry_strangers_and_help_do_not_save_accidental_facts(client, a
     asyncio.run(say(bridge, "/help"))
     for name, _, _ in COMMANDS:
         assert "/" + name in tg["sent"][-1]["text"]
-    assert "<message>" not in help_text() and "&lt;message&gt;" in help_text()
+    assert "<agent>" not in help_text() and "&lt;agent&gt;" in help_text()
     asyncio.run(say(bridge, "/cancel"))
     asyncio.run(say(bridge, "hello"))
     assert runtime.planner.turn.call_count == 1
@@ -169,3 +175,43 @@ def test_long_replies_are_complete_pages_and_buttons_only_go_on_the_last_page(cl
     sent = tg["sent"][before:]
     assert all("reply_markup" not in p for p in sent[:-1])
     assert sent[-1]["reply_markup"]["force_reply"]
+
+
+def test_each_task_gets_its_own_chat_and_a_reply_carries_on_the_old_one(client, auth):
+    """Every Telegram request went into one endless chat. /new or a quiet half hour starts
+    another, named by its first message; replying to an answer carries on that answer's chat."""
+    from mavo.database import Conversation
+
+    runtime, bridge, tg = linked(client, auth)
+    runtime.planner.turn = AsyncMock(return_value={"reply": "On it."})
+    asyncio.run(say(bridge, "install zoom on my laptop"))
+    asyncio.run(say(bridge, "the 64-bit one"))
+    with bridge.factory() as session:  # the id Telegram gave Mavo's last answer
+        answer = int(list(bridge.state(session)["threads"])[-1])
+    asyncio.run(say(bridge, "/new mail me my marks"))
+    with bridge.factory() as session:  # an hour passes
+        value = bridge.state(session)
+        value["core_at"] = (utcnow() - timedelta(hours=1)).isoformat()
+        bridge.save(session, value)
+    asyncio.run(say(bridge, "whats the weather tmrw"))
+    asyncio.run(say_reply(bridge, "and remove the old one too", answer))
+    chats = [call.args[0].conversation_id for call in runtime.planner.turn.call_args_list]
+    assert chats[0] == chats[1] == chats[4]  # the follow-up, and the reply to its answer
+    assert len({chats[0], chats[2], chats[3]}) == 3  # /new, then the quiet hour
+    with bridge.factory() as session:
+        titles = [session.get(Conversation, c).title for c in chats[:4]]
+    assert titles[0] == "install zoom on my laptop" and titles[2] == "mail me my marks"
+
+
+def test_the_menu_is_short_and_old_commands_still_work(client, auth):
+    runtime, bridge, tg = linked(client, auth)
+    add_crew(runtime, name="Inbox Watch")
+    assert [name for name, _, _ in COMMANDS] == [
+        "new", "agents", "pending", "run", "stop", "remember", "help"
+    ]
+    asyncio.run(bridge.sync_commands())
+    with bridge.factory() as session:
+        menu = [c["command"] for c in bridge.state(session)["commands"]]
+    assert menu == [name for name, _, _ in COMMANDS]  # no line per agent
+    asyncio.run(say(bridge, "/core"))
+    assert "Talking to Mavo" in tg["sent"][-1]["text"]

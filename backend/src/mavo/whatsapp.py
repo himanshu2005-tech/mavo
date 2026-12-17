@@ -63,7 +63,8 @@ class WhatsAppUncertain(WhatsAppError):
 
 
 class ReadMessages(BaseModel):
-    """Messages that arrived lately (newest first), optionally from one chat or person."""
+    """Messages lately, newest first, with each one's id: what arrived and what the person sent
+    (marked "You"), optionally in one chat."""
 
     operation: ClassVar[str] = "whatsapp.read_messages"
     model_config = ConfigDict(extra="forbid")
@@ -75,38 +76,123 @@ class ReadMessages(BaseModel):
     limit: int = Field(default=20, ge=1, le=50)
 
 
+class ListChats(BaseModel):
+    """The chats with messages lately, newest first: who, the chat id and the last message."""
+
+    operation: ClassVar[str] = "whatsapp.list_chats"
+    model_config = ConfigDict(extra="forbid")
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class FindContact(BaseModel):
+    """Find a person or group by name or number in the person's WhatsApp: the names they saved
+    on their phone, the names people gave themselves, and group names. Gives each one's number
+    and chat id, to send to."""
+
+    operation: ClassVar[str] = "whatsapp.find_contact"
+    model_config = ConfigDict(extra="forbid")
+    words: str = Field(min_length=1, max_length=120, description="A name, part of one, or a number")
+
+
+class CheckNumber(BaseModel):
+    """Whether a phone number is on WhatsApp, and its chat id."""
+
+    operation: ClassVar[str] = "whatsapp.check_number"
+    model_config = ConfigDict(extra="forbid")
+    phone: str = Field(min_length=7, max_length=40, description="With its country code")
+
+
+TO = Field(
+    min_length=1,
+    max_length=120,
+    description="A phone number with country code (919876543210), a chat id (from a message "
+    "or whatsapp.find_contact), or a contact's name as saved (used when exactly one matches).",
+)
+
+
+def _to(value: str) -> str:
+    value = value.strip()
+    if "@" in value:
+        if not re.fullmatch(r"[\w.:-]+@(s\.whatsapp\.net|g\.us|lid)", value):
+            raise ValueError("Use a phone number, a contact's name or a chat id")
+        return value
+    digits = re.sub(r"[\s()+.-]", "", value)
+    if digits.isdigit():
+        if not 7 <= len(digits) <= 15:
+            raise ValueError("Give a phone number with its country code, like 919876543210")
+        return digits
+    return value  # a name: found among their contacts when it is sent
+
+
 class SendMessage(BaseModel):
-    """A text message, sent as the person."""
+    """A text message, sent as the person; optionally as a reply to one message."""
 
     operation: ClassVar[str] = "whatsapp.send_message"
     model_config = ConfigDict(extra="forbid")
-    to: str = Field(
-        min_length=3,
-        max_length=120,
-        description="Phone number with country code (919876543210), or the chat id of a message "
-        "that arrived (its 'chat' field) to reply in that chat.",
-    )
+    to: str = TO
     text: str = Field(min_length=1, max_length=4000)
+    reply_to: str = Field(
+        default="",
+        max_length=120,
+        description="Optional: the id of a message (from whatsapp.read_messages) to answer, "
+        "quoted above this one.",
+    )
 
     @field_validator("to")
     @classmethod
-    def a_number_or_chat(cls, value):
-        value = value.strip()
-        if "@" in value:
-            if not re.fullmatch(r"[\w.:-]+@(s\.whatsapp\.net|g\.us|lid)", value):
-                raise ValueError("Use a phone number or a chat id from a message that arrived")
-            return value
-        digits = re.sub(r"[\s()+.-]", "", value)
-        if not digits.isdigit() or not 7 <= len(digits) <= 15:
-            raise ValueError("Give a phone number with its country code, like 919876543210")
-        return digits
+    def a_number_name_or_chat(cls, value):
+        return _to(value)
+
+
+class SendFile(BaseModel):
+    """Send a file as the person: a photo goes as a photo, anything else as a document."""
+
+    operation: ClassVar[str] = "whatsapp.send_file"
+    model_config = ConfigDict(extra="forbid")
+    to: str = TO
+    file: str = Field(
+        min_length=1,
+        max_length=300,
+        description="One of the person's saved files by its name, or a file in the workplace "
+        "folder by its path there (such as a chart a script saved).",
+    )
+    caption: str = Field(default="", max_length=1000)
+
+    @field_validator("to")
+    @classmethod
+    def a_number_name_or_chat(cls, value):
+        return _to(value)
+
+
+class React(BaseModel):
+    """React to a message with an emoji (an empty emoji takes the reaction back)."""
+
+    operation: ClassVar[str] = "whatsapp.react"
+    model_config = ConfigDict(extra="forbid")
+    message_id: str = Field(min_length=1, max_length=120, description="From read_messages")
+    emoji: str = Field(default="👍", max_length=16)
 
 
 OPERATIONS = {
     "whatsapp.read_messages": ("Read messages", True),
+    "whatsapp.list_chats": ("List chats", True),
+    "whatsapp.find_contact": ("Find a contact", True),
+    "whatsapp.check_number": ("Check a number", True),
     "whatsapp.send_message": ("Send message", False),
+    "whatsapp.send_file": ("Send a file", False),
+    "whatsapp.react": ("React to a message", False),
 }
-MODELS = {"whatsapp.read_messages": ReadMessages, "whatsapp.send_message": SendMessage}
+MODELS = {
+    "whatsapp.read_messages": ReadMessages,
+    "whatsapp.list_chats": ListChats,
+    "whatsapp.find_contact": FindContact,
+    "whatsapp.check_number": CheckNumber,
+    "whatsapp.send_message": SendMessage,
+    "whatsapp.send_file": SendFile,
+    "whatsapp.react": React,
+}
+SENT = "whatsapp-sent"  # what the person sent: read with the rest, never wakes an agent
+FILE_LIMIT = 64 * 1024 * 1024
 
 
 def bridge_script() -> Path:
@@ -211,7 +297,11 @@ class WhatsApp:
         """Starts the bridge: a QR code to scan if not linked yet, else it reconnects."""
         async with self.lock:
             if self.process and self.process.returncode is None:
-                return
+                if self.linked() or self.state in {"starting", "qr"}:
+                    return
+                # Running, but Mavo no longer knows whose WhatsApp it is (its record was deleted,
+                # by Start over): an open link never says so again, so it starts afresh below.
+                await self._stop_locked()
             problem = self.ready()
             if problem:
                 self.error = problem
@@ -233,6 +323,9 @@ class WhatsApp:
             asyncio.create_task(self._log(self.process), name="mavo-whatsapp-log")
 
     async def stop(self) -> None:
+        await self._stop_locked()
+
+    async def _stop_locked(self) -> None:
         process = self.process
         self.process = None
         if process and process.returncode is None:
@@ -333,12 +426,15 @@ class WhatsApp:
             "chat_name": str(event.get("chat_name") or "")[:120],
             "text": str(event.get("text") or "")[:8000],
             "at": int(event.get("at") or 0),
+            "from_me": bool(event.get("from_me")),
         }
         with self.factory() as session:
             session.add(
                 ResourceEvent(
                     account_subject=f"whatsapp:{me}",
-                    resource=RESOURCE,
+                    # What the person sent is read with the rest, but never wakes an agent
+                    # set to run when a message arrives.
+                    resource=SENT if payload["from_me"] else RESOURCE,
                     deduplication_key=f"whatsapp:{me}:{payload['chat']}:{payload['id']}"[:300],
                     payload=payload,
                 )
@@ -381,11 +477,11 @@ class WhatsApp:
             rows = session.scalars(
                 select(ResourceEvent)
                 .where(
-                    ResourceEvent.resource == RESOURCE,
+                    ResourceEvent.resource.in_((RESOURCE, SENT)),
                     ResourceEvent.account_subject == f"whatsapp:{me}",
                 )
                 .order_by(ResourceEvent.id.desc())
-                .limit(500)
+                .limit(2000)
             ).all()
         wanted = chat.strip().casefold()
         digits = re.sub(r"\D", "", chat)
@@ -404,31 +500,233 @@ class WhatsApp:
                 break
         return out
 
+    # ---- contacts ------------------------------------------------------------------------
+
+    def contacts(self) -> list[dict]:
+        """Everyone the person's WhatsApp knows by name: names saved on their phone, the names
+        people gave themselves, groups, and anyone who wrote lately."""
+        try:
+            book = json.loads((self.folder / "mavo-contacts.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            book = {}
+        people = {}
+        for jid, c in (book if isinstance(book, dict) else {}).items():
+            phone_jid = c.get("phone") or (jid if jid.endswith("@s.whatsapp.net") else "")
+            chat = phone_jid or jid
+            people[chat] = {
+                "name": c.get("name") or "",
+                "whatsapp_name": c.get("notify") or "",
+                "phone": _phone(phone_jid) if phone_jid else "",
+                "chat": chat,
+                "group": jid.endswith("@g.us"),
+            }
+        for m in self.recent(limit=2000):
+            chat = m.get("chat") or ""
+            if not chat or m.get("from_me"):
+                continue
+            known = people.setdefault(
+                chat,
+                {"name": "", "whatsapp_name": "", "phone": m.get("phone") or "", "chat": chat,
+                 "group": bool(m.get("group"))},
+            )
+            if m.get("group"):
+                known["name"] = known["name"] or m.get("chat_name") or ""
+            else:
+                known["whatsapp_name"] = known["whatsapp_name"] or m.get("name") or ""
+        return [p for p in people.values() if p["name"] or p["whatsapp_name"] or p["phone"]]
+
+    def find(self, words: str) -> list[dict]:
+        wanted = [w for w in words.casefold().split() if w]
+        digits = re.sub(r"\D", "", words)
+        found = []
+        for p in self.contacts():
+            names = f"{p['name']} {p['whatsapp_name']}".casefold()
+            if (len(digits) >= 7 and digits in re.sub(r"\D", "", p["phone"])) or (
+                wanted and all(w in names for w in wanted)
+            ):
+                found.append(p)
+        # A name as saved first, and exact names before partial ones.
+        exact = words.strip().casefold()
+        found.sort(key=lambda p: (p["name"].casefold() != exact, not p["name"], p["group"]))
+        return found
+
+    def chat_for(self, to: str) -> str:
+        """A number or chat id as it is; a name, the one contact it matches."""
+        if "@" in to or to.isdigit():
+            return to
+        found = self.find(to)
+        exact = [p for p in found if to.strip().casefold() in
+                 {p["name"].casefold(), p["whatsapp_name"].casefold()}]
+        pick = exact if len(exact) == 1 else found
+        if len(pick) == 1:
+            return pick[0]["chat"]
+        if not pick:
+            raise WhatsAppError(
+                f'No WhatsApp contact matches "{to}". Find them with whatsapp.find_contact '
+                "(other words, or part of the name) or by phone number in Google contacts.list, "
+                "or ask the person for the number. Nothing was sent."
+            )
+        raise WhatsAppError(
+            f'"{to}" matches more than one contact: '
+            + "; ".join(f"{p['name'] or p['whatsapp_name']} {p['phone']} ({p['chat']})"
+                        for p in pick[:6])
+            + ". Send to the right one's chat id. Nothing was sent."
+        )
+
+    def message(self, message_id: str) -> dict | None:
+        for m in self.recent(limit=2000):
+            if m.get("id") == message_id:
+                return m
+        return None
+
+    def file_for(self, name: str):
+        import mavo.knowledge_files as knowledge_files
+        from mavo.google_actions import in_workplace
+        from mavo.workplace import current
+
+        folder = knowledge_files.ACTIVE
+        found = knowledge_files.find(folder, name) if folder else None
+        if found is not None:
+            item, path = found
+            return path, item["name"]
+        with self.factory() as session:
+            place = in_workplace(current(session), name)
+        if place is None or not place.is_file():
+            raise WhatsAppError(
+                f'"{name}" is not one of the saved files or a file in the workplace folder. '
+                "Nothing was sent."
+            )
+        return place, place.name
+
+    def _sent(self, chat: str, sent_id: str, text: str) -> None:
+        """What Mavo sent, kept like what the person sends, so a later read shows it."""
+        self._store({"id": sent_id, "chat": chat, "sender": "me", "name": "You", "text": text,
+                     "at": int(datetime.now().timestamp() * 1000), "from_me": True,
+                     "group": chat.endswith("@g.us")})
+
+    # ---- what agents do ------------------------------------------------------------------
+
     async def perform(self, operation: str, arguments: dict) -> dict:
         if not self.linked():
             raise WhatsAppError("Connect WhatsApp first.")
         if operation == "whatsapp.read_messages":
             args = ReadMessages(**arguments)
-            messages = self.recent(args.chat, args.limit)
+            chat = args.chat
+            if chat and "@" not in chat and not re.sub(r"\D", "", chat):
+                try:
+                    chat = self.chat_for(chat)  # "Mummy": her chat, sent and received
+                except WhatsAppError:
+                    pass
+            messages = self.recent(chat, args.limit)
             return {
                 "messages": messages,
                 "text": "\n".join(
                     f"{m['when']} {m['name'] or m['phone']}"
                     + (f" in {m['chat_name']}" if m["group"] else "")
-                    + f" ({m['chat']}): {m['text']}"
+                    + f" (chat {m['chat']}, id {m['id']}): {m['text']}"
                     for m in messages
                 )
-                or "No WhatsApp messages yet.",
+                or "No WhatsApp messages yet (Mavo sees what arrived or was sent since it was "
+                "linked).",
                 "untrusted": True,
             }
-        if operation == "whatsapp.send_message":
-            args = SendMessage(**arguments)
+        if operation == "whatsapp.list_chats":
+            args = ListChats(**arguments)
+            chats: dict[str, dict] = {}
+            for m in self.recent(limit=2000):
+                chats.setdefault(m["chat"], m)
+                if len(chats) >= args.limit:
+                    break
+            names = {p["chat"]: p for p in self.contacts()}
+            lines = []
+            for chat, m in chats.items():
+                who = names.get(chat, {})
+                title = (m.get("chat_name") if m.get("group") else "") or who.get("name") or (
+                    who.get("whatsapp_name") or m.get("phone") or chat)
+                lines.append(f"{m['when']} {title} (chat {chat}): {m['name']}: {m['text'][:200]}")
+            return {"chats": list(chats), "text": "\n".join(lines) or "No chats yet.",
+                    "untrusted": True}
+        if operation == "whatsapp.find_contact":
+            args = FindContact(**arguments)
+            found = self.find(args.words)[:15]
+            return {
+                "contacts": found,
+                "text": "\n".join(
+                    f"{p['name'] or p['whatsapp_name']}"
+                    + (f" (on WhatsApp: {p['whatsapp_name']})"
+                       if p["name"] and p["whatsapp_name"] and p["name"] != p["whatsapp_name"]
+                       else "")
+                    + (" [group]" if p["group"] else "")
+                    + f" {p['phone']} chat {p['chat']}"
+                    for p in found
+                )
+                or f'No WhatsApp contact matches "{args.words}". Try part of the name, or the '
+                "Google contacts (contacts.list) for their number.",
+            }
+        if operation == "whatsapp.check_number":
+            args = CheckNumber(**arguments)
             if self.state != "open":
                 await self.start()
-            result = await self._ask({"cmd": "send", "to": args.to, "text": args.text})
+            try:
+                result = await self._ask({"cmd": "check", "phone": args.phone})
+            except WhatsAppError as exc:
+                return {"on_whatsapp": False, "text": str(exc)}
+            return {"on_whatsapp": True, "chat": result.get("jid"),
+                    "text": f"{args.phone} is on WhatsApp: chat {result.get('jid')}"}
+        if operation in {"whatsapp.send_message", "whatsapp.send_file", "whatsapp.react"}:
+            if self.state != "open":
+                await self.start()
+        if operation == "whatsapp.send_message":
+            args = SendMessage(**arguments)
+            command = {"cmd": "send", "to": self.chat_for(args.to), "text": args.text}
+            if args.reply_to:
+                quoted = self.message(args.reply_to)
+                if quoted is None:
+                    raise WhatsAppError(
+                        "That message id isn't one Mavo has seen: read the chat for its id. "
+                        "Nothing was sent."
+                    )
+                command["quote"] = {
+                    "id": quoted["id"], "from_me": bool(quoted.get("from_me")),
+                    "participant": quoted.get("sender") if quoted.get("group") else None,
+                    "text": quoted.get("text") or "",
+                }
+            result = await self._ask(command)
             if not result.get("id"):
                 raise WhatsAppError("WhatsApp returned no message id.")
+            self._sent(result.get("to") or command["to"], result["id"], args.text)
             return {"id": result["id"], "to": result.get("to"), "sent": True}
+        if operation == "whatsapp.send_file":
+            import mimetypes
+
+            args = SendFile(**arguments)
+            path, name = self.file_for(args.file)
+            if path.stat().st_size > FILE_LIMIT:
+                raise WhatsAppError("That file is over 64 MB. Nothing was sent.")
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            to = self.chat_for(args.to)
+            result = await self._ask(
+                {"cmd": "send_file", "to": to, "path": str(path), "name": name, "mime": mime,
+                 "caption": args.caption},
+                timeout=120,
+            )
+            if not result.get("id"):
+                raise WhatsAppError("WhatsApp returned no message id.")
+            self._sent(result.get("to") or to, result["id"], f"[file: {name}] {args.caption}")
+            return {"id": result["id"], "to": result.get("to"), "file": name, "sent": True}
+        if operation == "whatsapp.react":
+            args = React(**arguments)
+            target = self.message(args.message_id)
+            if target is None:
+                raise WhatsAppError("That message id isn't one Mavo has seen: read the chat "
+                                    "for its id.")
+            result = await self._ask({
+                "cmd": "react", "chat": target["chat"], "id": target["id"],
+                "from_me": bool(target.get("from_me")),
+                "participant": target.get("sender") if target.get("group") else None,
+                "emoji": args.emoji,
+            })
+            return {"id": result.get("id") or args.message_id, "reacted": args.emoji}
         raise WhatsAppError("Unsupported WhatsApp action")
 
 

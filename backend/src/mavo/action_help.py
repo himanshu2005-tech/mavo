@@ -54,12 +54,19 @@ ACTIONS = {
     "github.create_issue": "Open a new issue in one of your chosen repositories.",
     "github.comment": "Comment on an issue or pull request.",
     # WhatsApp
-    "whatsapp.read_messages": "Read messages you received since WhatsApp was connected.",
+    "whatsapp.read_messages": "Read your WhatsApp messages, received and sent, since it was "
+    "connected.",
+    "whatsapp.list_chats": "See your WhatsApp chats with messages lately.",
+    "whatsapp.find_contact": "Find someone in your WhatsApp by name or number.",
+    "whatsapp.check_number": "Check whether a phone number is on WhatsApp.",
     "whatsapp.send_message": "Send a text to a person or group, as you.",
+    "whatsapp.send_file": "Send a photo or file to a person or group, as you.",
+    "whatsapp.react": "React to a WhatsApp message with an emoji, as you.",
     # Terminal
     "terminal.run": "Run a command in a terminal on this computer, after a safety check.",
     # Browser
     "browser.open": "Open a website in Mavo's browser.",
+    "browser.fetch": "Read a public page or PDF quickly, without opening the browser.",
     "browser.search": "Search the web and get a list of results.",
     "browser.navigate": "Find a page on a site by its name (\"the pricing page\") and go there.",
     "browser.read": "Read what's on the open page.",
@@ -73,6 +80,7 @@ ACTIONS = {
     "browser.press": "Press a key on the page, like Enter.",
     "browser.scroll": "Scroll the page to see more.",
     "browser.wait": "Wait for the page to finish loading.",
+    "browser.screenshot": "Take a picture of the page, or of one thing on it, to send you.",
     "browser.close": "Close Mavo's browser.",
     # Windows
     "windows.list": "See which apps and windows are open.",
@@ -82,6 +90,9 @@ ACTIONS = {
     "windows.key": "Press a key or shortcut in the app in front (like Ctrl+S).",
     "windows.sleep": "Put the computer to sleep.",
     "windows.shutdown": "Shut down the computer, after a 60-second warning you can cancel.",
+    "windows.clean_temp": (
+        "Delete your Windows temp files older than some days (and empty the Recycle Bin if chosen)."
+    ),
     "windows.lock": "Lock the computer (your apps stay open).",
     "windows.volume": "Change or mute the volume.",
     "windows.media": "Play, pause or skip whatever music or video is playing.",

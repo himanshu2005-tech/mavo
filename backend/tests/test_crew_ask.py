@@ -9,7 +9,7 @@ from mavo.crew_templates import CREW_TEMPLATES_BY_ID
 from mavo.database import Conversation, CrewInstance, utcnow
 from tests.test_planner import planning, turn  # noqa: F401
 from tests.test_scenarios import decide
-from tests.test_tasks import plan, scripted, step, wait
+from tests.test_tasks import plan, scripted, step, step_plans, wait
 
 REPORT = (
     "- What are the changes in the Agniveer scheme, and why? — The Hindu\n"
@@ -91,6 +91,7 @@ def test_when_the_assistant_starts_a_task_its_result_becomes_the_answer(planning
     client, auth, runtime, _ = planning
     crew = news_crew(client, auth, runtime)
     scripted(runtime, helper={"writer": "The age limit rose from 21 to 23."})
+    step_plans(runtime)
     decide(
         planning,
         reply="Looking it up; the answer will appear here.",

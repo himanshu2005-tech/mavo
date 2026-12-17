@@ -1,3 +1,4 @@
+import { agentWords, oneLine } from "../lib/oneLine";
 import { EmptyNote } from "../components/EmptyNote";
 import { clockTime, parseTime } from "../lib/time";
 import { LoaderCircle, RefreshCw } from "lucide-react";
@@ -82,7 +83,7 @@ export function TimelineView() {
         <h2 className="group-title">Recent</h2>
         <div className="list-card">{data.recent.slice(0, 12).map(e => <div key={e.at + e.title + e.crew_name} className="list-row">
           <time className="w-36 shrink-0 text-[12px] tabular-nums text-zinc-500" dateTime={e.at}>{dayHeading(e.at)}, {timeOf(e.at)}</time>
-          <div className="min-w-0 flex-1"><p className="truncate text-[14px] text-zinc-200">{e.title}</p><p className="mt-0.5 text-[12px] text-zinc-500">{e.crew_name}</p></div>
+          <div className="min-w-0 flex-1"><p className="truncate text-[14px] text-zinc-200">{oneLine(e.title)}</p><p className="mt-0.5 text-[12px] text-zinc-500">{agentWords(e.crew_name)}</p></div>
           {e.status && <span className="text-[12px] capitalize text-zinc-500">{e.status}</span>}
         </div>)}</div>
       </section>}

@@ -65,14 +65,14 @@ describe("Mavo dark presentation", () => {
     const card=renderToStaticMarkup(<CrewSetupCard crew={draft}/>);
     if(answered) {
       expect(card).toContain("Add a model");
-      expect(card).toContain("What it can read");
-      expect(card).toContain("Read inbox headers");
+      expect(card).toContain(">Access</p>");
+      expect(card).toContain("See who emailed you and the subject");
       expect(card).toContain("Turn it on");
       expect(card).not.toContain("Show important updates");
     } else {
       expect(card).toContain("What is the portal URL?");
       expect(card).not.toContain("Connections and permissions come next.");
-      expect(card).not.toMatch(/Add a model|What it can read|Read inbox headers|Add Crew|Show important updates|browser/);
+      expect(card).not.toMatch(/Add a model|What it can read|See who emailed you and the subject|Add Crew|Show important updates|browser/);
     }
   });
   it("offers explicit deletion and cancellation even for a running Crew", () => {

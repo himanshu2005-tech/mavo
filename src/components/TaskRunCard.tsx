@@ -1,6 +1,7 @@
 import type { Thought } from "../types";
 import { ThoughtCard, isCard } from "./ThoughtCard";
-import { Bot, Check, CircleAlert, Copy, ExternalLink, Folder, LoaderCircle, RotateCcw, Sparkles, Trash2, Users, X } from "lucide-react";
+import { ActionTrail, trailRows, waitsForOk } from "./ActionTrail";
+import { Bot, Check, CircleAlert, Copy, ExternalLink, Folder, LoaderCircle, RotateCcw, Sparkles, Square, Trash2, Users, X } from "lucide-react";
 import { Report, withoutThinking } from "./Report";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
@@ -10,6 +11,15 @@ import type { TaskRun, TaskStepView } from "../types";
 
 const KIND: Record<TaskStepView["kind"], string> = { helper: "Helper", agent: "Agent", crew: "Your Crew", automation: "Automation", skill: "Built-in", read: "Read", act: "Action" };
 const WORD: Record<TaskRun["status"], string> = { running: "Working", done: "Done", needs_you: "Needs you", failed: "Could not finish", stopped: "Stopped" };
+
+/** How long it has run (or ran): "47s", "2m 10s". Ticks while it works. */
+function useElapsed(from: string, to: string | null, live: boolean): string {
+  const at = (s: string) => Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : s + "Z");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { if (!live) return; const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t); }, [live]);
+  const s = Math.max(0, Math.round(((to ? at(to) : now) - at(from)) / 1000));
+  return Number.isFinite(s) ? (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`) : "";
+}
 
 function StepIcon({ step }: { step: TaskStepView }) {
   if (step.status === "running") return <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />;
@@ -77,6 +87,9 @@ export function TaskRunCard({ run, onDeleted, details = false }: { run: TaskRun;
   const waiting = run.steps.find(s => s.status === "blocked");
   const asking = run.status === "running" ? run.steps.find(s => s.ask) : undefined;
   const sent = !!asking && answeredAt === (asking.asked_at ?? asking.ask);
+  // A change it made waits for the person's OK (on its alert): said, not "Working".
+  const okWait = run.status === "running" && run.steps.some(s => s.status === "running" && waitsForOk(s.thinking));
+  const elapsed = useElapsed(run.created_at, run.finished_at, run.status === "running");
   const canRetry = (run.status === "needs_you" || run.status === "failed" || run.status === "stopped") && !retried;
   useEffect(()=>{if(run.status==='running'){setRetried(false);setNote(null);}},[run.status]);
   async function copy() { try { await navigator.clipboard.writeText(withoutThinking(run.result ?? "").trim()); setCopied(true); window.setTimeout(() => setCopied(false), 1800); } catch { setError("Could not copy."); } }
@@ -99,10 +112,17 @@ export function TaskRunCard({ run, onDeleted, details = false }: { run: TaskRun;
   async function again() { setError(null); try { await api.retryTask(run.id); setRetried(true); setNote("Resuming this task. Completed steps are retained."); } catch (e) { setError(e instanceof Error ? e.message : "Could not resume this task."); } }
   if (deleted) return null;
   return <section className={"task-card" + (details ? " task-details" : " surface")} aria-label={"Task: " + run.title} data-status={run.status}>
-    {details ? <p className="text-xs text-zinc-500">{run.used_calls} of {run.budget_calls} model calls</p> : <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0"><span className="once-tag" title="Runs once for this request, then ends. It is not a standing agent.">One time</span><h3 className="text-[15px] font-semibold tracking-[-0.01em]">{run.title}</h3><p className="mt-0.5 text-xs text-zinc-500">{run.used_calls} of {run.budget_calls} model calls</p></div>
-      <span className="chip" data-tone={run.status === "done" ? "on" : asking ? "limit" : run.status === "running" ? "info" : run.status === "needs_you" ? "limit" : "warn"}><i />{asking ? "Asks you" : WORD[run.status]}</span>
-    </div>}
+    {details ? <p className="text-xs text-zinc-500">{run.used_calls} of {run.budget_calls} model calls</p> : <header className="trc-head">
+      {/* Its name, then one quiet line: how it is going, that it runs once, how long. */}
+      <div className="min-w-0 flex-1">
+        <h3 className="trc-title">{run.title.replace(/^build:\s*/i, "")}</h3>
+        <p className="trc-sub"><span className="trc-dot" data-tone={run.status === "done" ? "done" : asking || okWait || run.status === "needs_you" ? "you" : run.status === "running" ? "live" : "off"} aria-hidden="true" />
+          <span>{asking ? "Asks you" : okWait ? "Waiting for your OK" : WORD[run.status]}</span><span className="trc-sep">·</span><span title="Runs once for this request, then ends. It is not a standing agent.">One-time task</span>
+          {elapsed && <><span className="trc-sep">·</span><span className="trc-clock">{elapsed}</span></>}</p>
+      </div>
+      {(run.status === "running" || run.status === "needs_you") && <button type="button" className="trc-stop" onClick={() => void stop()} aria-label="Stop this task" title="Stop"><Square size={10} fill="currentColor" /></button>}
+    </header>}
+    {!details && run.status === "running" && <div className="trc-progress" aria-hidden="true" />}
     {asking && asking.choices?.length ? <form className="grid gap-2" aria-label="Your call" onSubmit={e => { e.preventDefault(); void reply(); }}>
       <p role="status" className="notice">{asking.ask}</p>
       <div className="flex flex-wrap items-center gap-2">{asking.choices.map((choice, i) =>
@@ -123,29 +143,31 @@ export function TaskRunCard({ run, onDeleted, details = false }: { run: TaskRun;
     </form>}
     {!details && run.status === "done" && run.result && (parseBuild(run.result)
       ? <BuildResult build={parseBuild(run.result)!} />
-      : <div className="task-result"><div className="min-w-0 flex-1 break-words" aria-label="Result"><Report text={run.result} /></div><button className="btn-quiet !py-1" onClick={() => void copy()}><Copy size={12} />{copied ? "Copied" : "Copy"}</button></div>)}
+      : <div className="task-result trc-result"><div className="min-w-0 flex-1 break-words" aria-label="Result"><Report text={run.result} /></div><button className="trc-copy" onClick={() => void copy()} aria-label="Copy" title={copied ? "Copied" : "Copy"}>{copied ? <Check size={13} /> : <Copy size={13} />}</button></div>)}
     {run.status === "needs_you" && <p role="status" className="notice">{waiting?.question ?? run.error}</p>}
     {(run.status === "failed" || run.status === "stopped") && run.error && <p role="status" className="notice error-notice">{plainError(run.error)}</p>}
     {!!run.traces?.length && run.status !== "running" && <ReplayButton runId={run.id} steps={run.traces} />}
-    <ol className="task-steps" aria-label="Steps">{run.steps.map(step => <li key={step.id} data-status={step.status} className="!block">
+    <ol className="task-steps" aria-label="Steps">{run.steps.map(step => { const acts = trailRows(step.thinking).length > 0; const alone = acts && run.steps.length === 1; return <li key={step.id} data-status={step.status} className="!block">
       {/* What it did, in plain words; how (its kind, its model) only on hover. Its working notes
           and the JSON between steps are never shown: only what it did that a person cares about
-          (a page it read, "Read 14 emails"). */}
-      <div className="flex min-w-0 items-center gap-2.5"><span className="task-mark"><StepIcon step={step} /></span><span className="min-w-0 flex-1 truncate" title={`${KIND[step.kind]}${step.model ? ` · ${step.model}` : ""}`}>{step.run_text || step.title}</span></div>
+          (a page it read, "Read 14 emails"). A task that is one loop of actions shows only its
+          actions: its one step's name said "Working on it" after it was done. */}
+      {!alone && <div className="flex min-w-0 items-center gap-2.5"><span className="task-mark"><StepIcon step={step} /></span><span className="min-w-0 flex-1 truncate" title={`${KIND[step.kind]}${step.model ? ` · ${step.model}` : ""}`}>{step.run_text || step.title}</span></div>}
+      {acts && <ActionTrail thinking={step.thinking} running={step.status === "running"} />}
       {step.team?.length ? <div className="task-team" aria-label="The team">{step.team.map(name => <span key={name}>{name}</span>)}</div> : null}
       {shownThoughts(step.thinking).length ? <ol className="task-did" aria-label={"What " + (step.run_text || step.title) + " did"}>
         {shownThoughts(step.thinking).map((t, i) => isCard(t) ? <li key={i}><ThoughtCard thought={t} /></li> : <li key={i} className="task-did-line">{t.text}</li>)}
       </ol> : null}
-    </li>)}</ol>
+    </li>; })}</ol>
     {run.steps.filter(s=>s.interrupted).map(step=><InterruptedCheckpoint key={step.id} runId={run.id} stepId={step.id} title={step.title}/>)}
-    {(run.status === "running"||run.status==='needs_you') && <div><button className="btn-quiet !py-1" onClick={() => void stop()}>Stop</button></div>}
+    {details && (run.status === "running"||run.status==='needs_you') && <div><button className="btn-quiet !py-1" onClick={() => void stop()}>Stop</button></div>}
     {canRetry && <div className="flex flex-wrap items-center gap-2">
       {run.status === "needs_you" && run.sign_in_url && <button className="btn-secondary !py-1" onClick={() => void signIn()}><ExternalLink size={12} />Sign in</button>}
       <button className="btn-quiet !py-1" title="Resume unfinished work; completed steps are retained" disabled={run.steps.some(s=>s.interrupted)} onClick={() => void again()}><RotateCcw size={12} />Try again</button>
       {canDelete && <button className="btn-quiet !py-1" onClick={() => void remove()}><Trash2 size={12} />Delete</button>}
       {run.status === "needs_you" && run.sign_in_url && <span className="text-xs text-zinc-500">{run.sign_in_url}</span>}
     </div>}
-    {canDelete && !canRetry && <div><button className="btn-quiet !py-1" onClick={() => void remove()}><Trash2 size={12} />Delete</button></div>}
+    {canDelete && !canRetry && <div className="trc-foot"><span>{run.used_calls} model {run.used_calls === 1 ? "call" : "calls"}</span><button className="btn-quiet !py-1" onClick={() => void remove()}><Trash2 size={12} />Delete</button></div>}
     {note && <p role="status" className="text-xs leading-6 text-zinc-400">{note}</p>}
     {error && <p role="alert" className="notice error-notice">{error}</p>}
   </section>;

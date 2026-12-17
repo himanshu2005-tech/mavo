@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import policy from "./content/privacy.md?raw";
+import policy from "../content/privacy.md?raw";
 
 function inline(text: string): ReactNode[] {
   return text.split(/(\[[^\]]+\]\(https:\/\/[^\s)]+\)|\*\*[^*]+\*\*)/g).map((part, i) => {
@@ -10,7 +10,7 @@ function inline(text: string): ReactNode[] {
   });
 }
 export function Privacy() {
-  return <main id="main" className="policy-page content"><a className="back-link" href="#">← Back to Mavo</a>
+  return <main id="main" className="policy-page content"><a className="back-link" href="/">← Back to Mavo</a>
     <div className="policy-intro"><span className="eyebrow">YOUR INFORMATION</span><h1>Privacy, in plain sight.</h1><p>This download site has no analytics, advertising, account forms or connection to your local Mavo workspace. The hosting provider can process network and access information. GitHub handles downloads under its own policies.</p><p>The desktop app’s full privacy notice is below. You can also <a href="/privacy.md">read the Markdown document</a>.</p></div>
     <article className="policy-document">{policy.trim().split(/\r?\n\s*\r?\n/).map((block, i) => {
       const text = block.replace(/\r?\n(?!- )/g, " ");

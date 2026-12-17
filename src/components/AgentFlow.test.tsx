@@ -56,3 +56,13 @@ it("an agent that only reads has a planner and no checker, and news is one Mavo 
   expect((html.match(/class="td-edge"/g) ?? []).length + (html.match(/data-active="true"/g) ?? []).length).toBeGreaterThan(1);
   expect(html).toContain("Planner is deciding");
 });
+
+it("looks into Notion are gathered first; only its changes are under Do", () => {
+  const poet = { ...crew, permissions: ["model:invoke", "notion:read", "notion:write"], configuration_plan: { pipeline: "three_stage", draft: { requested_actions: [{ operation: "notion.search" }, { operation: "notion.fetch" }, { operation: "notion.update_page" }] } } } as unknown as CrewInstance;
+  const html = renderToStaticMarkup(<AgentFlow crew={poet} />);
+  const doing = html.slice(html.indexOf(">Do<"));
+  expect(html.slice(0, html.indexOf("Think"))).toContain("The page its job names, found and read");
+  expect(doing).toContain("Edit a Notion page");
+  expect(doing).not.toContain("Search Notion");
+  expect(doing).not.toContain("Read a Notion page");
+});

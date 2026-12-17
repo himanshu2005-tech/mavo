@@ -16,6 +16,7 @@ import socket
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -27,6 +28,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from mavo.browser_proxy import PublicBrowserProxy, same_site
 from mavo.projects import Projects
 from mavo.session_keeper import free_port, keep_session_cookies
+
+# A currency sign drawn apart from its number ("$" above "0.58" in a big balance figure) read
+# as two lines, and the credits agent reported the purchases table instead of the balance.
+_SPLIT_AMOUNT = re.compile(r"(^|\n)[ \t]*([$₹€£¥])[ \t]*\n[ \t]*(\d[\d,]*(?:\.\d+)?)(?=[ \t]*(?:\n|$))")
+
+
+def joined_amounts(text: str) -> str:
+    """Page text with each split amount put back together: "$\\n0.58" is "$0.58"."""
+    return _SPLIT_AMOUNT.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}", text or "")
 
 
 def kill_tree(pid: int) -> None:
@@ -94,6 +104,12 @@ def sequence_script(steps: list[str]) -> str:
     return "\n".join(lines)
 
 
+READY_CHECKS = {
+    "git.status", "git.diff", "git.log", "git.branches", "python.version", "node.version",
+    "system.info",
+}
+
+
 class TerminalArgs(ToolArgs):
     # A ready-made read-only check, or any command line (`shell`). A shell command is checked by
     # a separate safety reviewer first; anything risky waits for the person (terminal_safety).
@@ -108,13 +124,35 @@ class TerminalArgs(ToolArgs):
             "system.info",
         ]
         | None
-    ) = None
+    ) = Field(
+        default=None,
+        description="Only one of these ready-made checks; any other command goes in `shell`.",
+    )
     shell: str | None = Field(
         default=None,
         min_length=1,
         max_length=4000,
-        description="Any PowerShell command line, run in `folder`. Non-interactive: no prompts, "
-        "no editors, no servers that never exit. Checked by a safety reviewer before it runs.",
+        description="Any PowerShell command line, the usual way to run a command, check "
+        "something or install an app (winget search <name>, then winget install --id <id> -e "
+        "--silent --accept-package-agreements --accept-source-agreements). Run in `folder`. "
+        "An app winget does not have: download its installer from the app's own site with the "
+        "browser (it is saved in the workplace's Downloads folder), then run it here with "
+        "Start-Process -Wait, adding its silent switch when it has one (/S, /quiet or /silent). "
+        "Non-interactive: no prompts, "
+        "no editors, no servers that never exit. Checked by a safety reviewer before it runs. "
+        "To check an app is installed, look it up where Windows lists installed apps, not in "
+        "Program Files only (most installers put an app in the user's own AppData): "
+        "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+        "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+        "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' "
+        "| Where-Object DisplayName -like '*Name*' | Select-Object DisplayName, InstallLocation "
+        "(match names loosely, with wildcards: spaces, capitals and word order vary). "
+        "To remove an app: winget uninstall --id <id> -e --silent, or for an app winget lists "
+        "by name only, its UninstallString from that list (msiexec /x {...} /qn, or the "
+        "uninstaller with its silent switch). An app installed for all users needs Windows' "
+        "admin prompt: winget shows it; a hidden msiexec fails without one and says nothing. "
+        "Never trust 'started' or exit code 0 alone: after any install or removal, look the app "
+        "up again and report each one by what that check shows.",
     )
     steps: list[str] | None = Field(
         default=None,
@@ -124,7 +162,12 @@ class TerminalArgs(ToolArgs):
         "of `shell`), each its own step: it stops at the first that fails, and the output says "
         "which step said what. The whole sequence is checked by the safety reviewer first.",
     )
-    folder: str = Field(min_length=1, max_length=1024)
+    folder: str = Field(
+        min_length=1,
+        max_length=1024,
+        description="The folder it runs in (in a task, leave it out for Mavo's workplace "
+        "folder).",
+    )
     timeout_seconds: int = Field(default=120, ge=5, le=900)
 
     @model_validator(mode="before")
@@ -132,6 +175,14 @@ class TerminalArgs(ToolArgs):
     def sequence(cls, data):
         """Steps become one script, run in order and stopped at the first failure, so it is
         reviewed, approved and run as the whole it is."""
+        if isinstance(data, dict) and not data.get("shell"):
+            # A command line written under "command" or "cmd" is a shell command: a model wrote
+            # {"command": "winget install ..."}, was refused twice and gave up on the terminal.
+            for key in ("command", "cmd"):
+                said = data.get(key)
+                if isinstance(said, str) and said.strip() and said not in READY_CHECKS:
+                    data = {k: v for k, v in data.items() if k != key} | {"shell": said}
+                    break
         if isinstance(data, dict) and data.get("steps") and not data.get("shell"):
             steps = [str(s).strip() for s in data["steps"] if str(s).strip()]
             if steps:
@@ -161,6 +212,10 @@ class BrowserOpen(ToolArgs):
         ):
             raise ValueError("Use a public HTTPS URL without credentials")
         return value
+
+
+class BrowserFetch(BrowserOpen):
+    """Read one public page or PDF without the browser (web_fetch.py)."""
 
 
 # Labels Mavo will never click while finding a page, whatever the Crew asks.
@@ -193,6 +248,10 @@ NAV_SYNONYMS = {
     "usage": {"activity", "logs", "analytics"},
     "keys": {"api", "tokens", "credentials"},
 }
+# Pages about a thing (docs, guides, the blog), not the thing in the person's account.
+DOCS_PATH = re.compile(r"/(?:docs?|documentation|blog|guides?|help|changelog|faq)(?:/|$|#)", re.I)
+DOCS_WORDS = {"doc", "docs", "documentation", "blog", "guide", "guides", "help", "changelog",
+              "faq", "article", "tutorial"}
 OPENER = re.compile(r"\b(?:profile|account|menu|user|avatar|settings|more|options|me)\b", re.I)
 # A link that starts another program (mailto:, tel:, an app's own scheme), never a page of the
 # site. The browser hands these to the operating system, which opens the person's mail app.
@@ -200,6 +259,8 @@ APP_LINK = re.compile(r"^\s*(?!https?:|javascript:)[a-z][a-z0-9+.-]*:", re.I)
 EMAIL_LABEL = re.compile(r"^\S+@\S+\.\S+$")
 
 SEARCH_HOST = "html.duckduckgo.com"
+# Looking at the page, never acting on it: allowed on Mavo's own search results page.
+READ_ONLY_PAGE = {"browser.read", "browser.scroll", "browser.wait", "browser.screenshot"}
 # What a click pressed: a plain link to a page, or a button / form control that may change things.
 PRESSED = """el => {
   const a = el.closest('a[href]');
@@ -234,6 +295,10 @@ class BrowserSearch(ToolArgs):
         if any(ord(ch) < 32 for ch in value):
             raise ValueError("Search with plain words")
         return " ".join(value.split())
+
+
+SITE_FILTER = re.compile(r"\s*\bsite:\S+", re.I)
+FILLER_WORDS = frozenset("a an the of for in on to and or with by at from about is are".split())
 
 
 def plain_query(query: str) -> str:
@@ -387,6 +452,25 @@ class BrowserWait(ToolArgs):
     idle: bool = False
 
 
+class BrowserScreenshot(ToolArgs):
+    """A picture of the page as it is now, saved as a PNG in the workplace's Screenshots folder:
+    the visible part, the `whole` page, one picture on it by what it shows (`of`: "UPI QR code"),
+    or one element by `ref` from the latest browser.read. Send it on with user.remind
+    {"picture"}, whatsapp.send_file or an email."""
+
+    name: str | None = Field(
+        default=None, max_length=60, description="A short file name, such as 'upi-qr'."
+    )
+    of: str | None = Field(
+        default=None,
+        max_length=120,
+        description="Words for one picture on the page (its alt text, label or the words beside "
+        "it), such as 'QR code'. With none matching, the page's largest picture is taken.",
+    )
+    ref: str | None = Field(default=None, pattern=REF_PATTERN)
+    whole: bool = Field(default=False, description="The whole page, not only what is in view.")
+
+
 class WindowTarget(ToolArgs):
     window_id: int = Field(gt=0)
     process_id: int = Field(gt=0)
@@ -404,6 +488,7 @@ class WindowKey(WindowTarget):
 DESKTOP_MODELS = {
     "terminal.run": TerminalArgs,
     "browser.open": BrowserOpen,
+    "browser.fetch": BrowserFetch,
     "browser.search": BrowserSearch,
     "browser.navigate": BrowserNavigate,
     "browser.read": BrowserRead,
@@ -417,6 +502,7 @@ DESKTOP_MODELS = {
     "browser.press": BrowserPress,
     "browser.scroll": BrowserScroll,
     "browser.wait": BrowserWait,
+    "browser.screenshot": BrowserScreenshot,
     "browser.close": ToolArgs,
     "windows.list": ToolArgs,
     "windows.focus": WindowTarget,
@@ -523,6 +609,16 @@ def host_allowed(url, domains):
         and not parsed.username
         and not parsed.password
     )
+
+
+def page_allowed(operation, url, domains, unrestricted=False):
+    """May this step be taken on the page the browser is on? Mavo's own search results may
+    always be looked at: reaching them took an allowed search, and reading them is how the agent
+    picks a listing. A Job Scout allowed to search, and to read seven job sites, was refused its
+    own results page every run ("The current page is outside the approved scope")."""
+    if unrestricted or host_allowed(url, domains):
+        return True
+    return operation in READ_ONLY_PAGE and host_allowed(url, [SEARCH_HOST])
 
 
 # Some sites cannot be used without the hosts they hand the browser to. Microsoft Forms, for one,
@@ -693,6 +789,10 @@ PAGE_CAPTIONED = {
     "browser.wait",
     "browser.navigate",
 }
+# A download saves in the background for up to DOWNLOAD_LIMIT seconds; an action's result waits
+# for it only DOWNLOAD_WAIT seconds (within the action's own ceiling), and a larger file is
+# reported by the next action's result.
+DOWNLOAD_LIMIT, DOWNLOAD_WAIT = 900, 45
 BROWSER_LIMITS = {"browser.open": 130, "browser.search": 130, "browser.navigate": 170}
 SESSION_ENDED = re.compile(
     r"\b(?:session|login|log-?in|sign-?in)\b[^.\n]{0,40}\b(?:timed out|time out|expired|no longer valid)\b"
@@ -767,6 +867,8 @@ class DesktopActions:
         self.engine = None
         self.user_window_flag = False
         self.dialogs = []
+        self.downloads = []  # files pages downloaded since the last action's result
+        self.saving = set()  # downloads still being saved
         self.open_redirected = False
         self.session_hint = "unknown"  # "in", "out" or "unknown": what the last page said
         self.user_window_port = None  # the sign-in window's debug port while it is open
@@ -982,7 +1084,7 @@ class DesktopActions:
                 pass
         if not results and query:
             try:
-                text = await self.page.locator("body").inner_text(timeout=4000)
+                text = await self.body_text()
             except Exception:  # noqa: BLE001
                 text = ""
             self.search_page = " ".join(text.split())[:600]
@@ -1167,6 +1269,16 @@ class DesktopActions:
             )
         words = set(re.findall(r"[a-z0-9]+", text))
         goal_words = [w for w in re.findall(r"[a-z0-9]+", goal.lower()) if len(w) > 2]
+        about = DOCS_PATH.search(item["href"]) or (
+            # A question ("Do credits expire?", an FAQ) or a jump within the page
+            # ("#insufficient-credits") is never the page asked for.
+            item["label"].strip().endswith("?") or item["href"].startswith("#")
+        )
+        if about and not DOCS_WORDS.intersection(goal_words):
+            # "credits" found the article "Insufficient credits is a 402" in the docs, and the
+            # credits check read that instead of the account's balance. An article about a
+            # thing is not the thing: the account menu is looked through instead.
+            return 0
         synonyms = (
             set().union(*(NAV_SYNONYMS.get(w, set()) for w in goal_words)) if goal_words else set()
         )
@@ -1573,7 +1685,7 @@ class DesktopActions:
             if item.get("frame"):
                 bits.append('in frame "' + item["frame"] + '"')
             lines.append("  " + " ".join(bits))
-        lines.append("TEXT: " + text[:7000])
+        lines.append("TEXT: " + joined_amounts(text)[:7000])
         return "\n".join(lines)
 
     async def snapshot(self):
@@ -1922,6 +2034,7 @@ class DesktopActions:
             "browser.drag": f"Dragging{quoted}",
             "browser.press": f"Pressing {args.get('key', 'a key')}",
             "browser.scroll": f"Scrolling {args.get('direction', 'down')}",
+            "browser.screenshot": "Taking a screenshot",
             "browser.read": "Looking for “" + str(args["find"])[:40] + "”"
             if args.get("find")
             else "Reading the page",
@@ -2215,6 +2328,8 @@ class DesktopActions:
                 return
             except Exception as exc:
                 self.check()
+                if "Download is starting" in str(exc):
+                    return  # a link straight to a file: saved by save_download
                 timed_out = "Timeout" in type(exc).__name__
                 network = "net::ERR_" in str(exc)
                 if (timed_out or network) and not attempt:
@@ -2256,6 +2371,154 @@ class DesktopActions:
                 await dialog.accept()
 
         page.on("dialog", lambda d: asyncio.create_task(on_dialog(d)))
+        page.on("download", self.save_download)
+
+    def download_folder(self) -> Path:
+        """Where a page's downloads go: Downloads in Mavo's workplace folder, where a command
+        (terminal.run runs there by default) can open or install what was saved."""
+        place = getattr(getattr(self, "projects", None), "default_root", None)
+        folder = (Path(place) if place else Path(self.root)) / "Downloads"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    async def screenshot(self, args) -> dict:
+        """The page now, as a PNG in the workplace's Screenshots folder (beside Downloads), so it
+        can be sent on: a payment QR code a site shows only on screen reaches the person's phone.
+        """
+        stem = " ".join(re.sub(r"[^\w\- ]+", " ", str(args.get("name") or "")).split())[:60]
+        folder = self.download_folder().parent / "Screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{stem or 'screenshot'} {datetime.now():%Y-%m-%d %H%M%S}.png"
+        how = None
+        if args.get("ref"):
+            element = await self.element_for(args, "pictured", "element")
+        elif args.get("of"):
+            element, how = await self.picture_on_page(str(args["of"]))
+        if args.get("ref") or args.get("of"):
+            await element.scroll_into_view_if_needed(timeout=5000)
+            await element.screenshot(path=str(target), timeout=15000)
+        else:
+            await self.page.screenshot(
+                path=str(target), full_page=bool(args.get("whole")), timeout=20000
+            )
+        return {
+            "screenshot": str(target),
+            "size_kb": round(target.stat().st_size / 1024),
+            **({"found_by": how} if how else {}),
+            "to_send": 'user.remind {"message": ..., "picture": "<this path>"} shows it to the '
+            "person (and on their phone, if Telegram is linked); whatsapp.send_file or an "
+            "email's attachment sends it.",
+        }
+
+    async def picture_on_page(self, words: str):
+        """One picture (an image, canvas or drawing) by what it shows: its alt text, label or
+        title, else the visible text nearest it; with none, the largest picture on the page.
+        Pictures get no ref in a page read (only what can be clicked or typed in does), so a QR
+        code could not be pointed at. Returns the element and how it was found."""
+        pictures = self.page.locator("img, canvas, svg, [role=img]")
+        found = await self.page.evaluate(
+            """([selector, words]) => {
+              const want = words.toLowerCase().split(/\W+/).filter(w => w.length > 1);
+              const all = [...document.querySelectorAll(selector)];
+              const seen = all.map((el, i) => {
+                const r = el.getBoundingClientRect();
+                const cs = getComputedStyle(el);
+                const shown = r.width >= 24 && r.height >= 24 && cs.visibility !== 'hidden'
+                  && cs.display !== 'none';
+                const own = [el.getAttribute('alt'), el.getAttribute('aria-label'),
+                  el.getAttribute('title'), el.id, el.getAttribute('class'),
+                  el.querySelector && el.querySelector('title')?.textContent]
+                  .filter(Boolean).join(' ').toLowerCase();
+                const near = (el.closest('figure,section,div,form')?.innerText || '')
+                  .slice(0, 400).toLowerCase();
+                const score = want.filter(w => own.includes(w)).length * 3
+                  + want.filter(w => near.includes(w)).length;
+                return {i, shown, score, area: r.width * r.height, own: !!want.filter(w => own.includes(w)).length};
+              }).filter(p => p.shown);
+              if (!seen.length) return null;
+              const best = [...seen].sort((a, b) => b.score - a.score || b.area - a.area)[0];
+              if (best.score > 0) return {i: best.i, how: best.own ? 'its own label' : 'the words beside it'};
+              const largest = [...seen].sort((a, b) => b.area - a.area)[0];
+              return {i: largest.i, how: 'largest picture on the page (nothing matched the words)'};
+            }""",
+            ["img, canvas, svg, [role=img]", words],
+        )
+        if not found:
+            raise ValueError("There is no picture on this page to take: read the page, or take "
+                            "the page itself (leave out 'of').")
+        return pictures.nth(found["i"]), found["how"]
+
+    def save_download(self, download):
+        """A file a page downloads (an installer behind a site's Download button) is saved, and
+        the next result says where: apps with no package to install by command are installed
+        from their own site's download."""
+
+        async def save():
+            name = Path(download.suggested_filename or "download").name or "download"
+            folder = self.download_folder()
+            target = folder / name
+            stem, suffix, n = target.stem, target.suffix, 1
+            while target.exists():
+                n += 1
+                target = folder / f"{stem} ({n}){suffix}"
+            try:
+                async with asyncio.timeout(DOWNLOAD_LIMIT):
+                    await download.save_as(str(target))
+                self.downloads.append(
+                    {"file": str(target), "size_mb": round(target.stat().st_size / 1e6, 1),
+                     "from": download.url[:300]}
+                )
+            except Exception as exc:  # noqa: BLE001 - told to the model, never raised
+                with contextlib.suppress(Exception):
+                    await download.cancel()
+                self.downloads.append(
+                    {"file": name, "failed": str(exc).splitlines()[0][:160] if str(exc) else
+                     type(exc).__name__, "from": download.url[:300]}
+                )
+
+        task = asyncio.create_task(save())
+        self.saving.add(task)
+        task.add_done_callback(self.saving.discard)
+
+    async def take_downloads(self) -> dict:
+        """Downloads saved since the last result; one still saving is said to be."""
+        await asyncio.sleep(0)
+        if self.saving:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(DOWNLOAD_WAIT):
+                    await asyncio.gather(*list(self.saving), return_exceptions=True)
+        found, self.downloads = self.downloads, []
+        out = {"downloaded": found} if found else {}
+        if self.saving:
+            out["still_downloading"] = (
+                f"{len(self.saving)} file(s) still downloading into {self.download_folder()}: "
+                "browser.wait, then any browser action's result lists it when it is saved."
+            )
+        return out
+
+    async def find_in_frames(self, words: str) -> dict:
+        """Matches on the page and in its frames: a page built of frames had its download link in
+        one, and find said it was "not on this page" though the full read showed it."""
+        found = await self.page.evaluate(self.FIND, words)
+        for frame in getattr(self, "frames", [])[1:]:
+            if len(found["matches"]) >= 12:
+                break
+            try:
+                if frame.is_detached():
+                    continue
+                more = await frame.evaluate(self.FIND, words)
+            except Exception:  # noqa: BLE001, S112 - a frame that cannot be searched is skipped
+                continue
+            found["count"] += more.get("count", 0)
+            found["matches"] += more.get("matches", [])
+        return found
+
+    async def body_text(self) -> str:
+        """The page's text, without waiting for a <body>: a page built of frames (<frameset>) has
+        none, and every read of it timed out waiting (its frames are read with the rest)."""
+        return await self.page.evaluate(
+            "() => (document.body && document.body.innerText) || ''"
+        )
 
     def take_dialogs(self):
         found, self.dialogs = self.dialogs, []
@@ -2291,6 +2554,11 @@ class DesktopActions:
                 except Exception:  # noqa: S110 - judged by where it is, loaded or not
                     pass
                 if tab.is_closed():
+                    continue
+                if not tab.url.startswith(("http://", "https://")):
+                    # The browser's own pages (its downloads list opens when a file downloads)
+                    # are never the page to work on: the download is in the result.
+                    await tab.close()
                     continue
                 if not (self.active_unrestricted or host_allowed(tab.url, self.active_domains)):
                     await tab.close()
@@ -2486,6 +2754,33 @@ class DesktopActions:
             timer = threading.Timer(delay, self.bring_on_screen)
             timer.daemon = True
             timer.start()
+
+    async def show_window(self):
+        """Put the agent's own browser window on the screen, normal-sized and in front (it runs
+        off-screen for scheduled work). Never fails the action: at worst it stays where it was."""
+        if not self.context or not self.page or self.page.is_closed():
+            return
+        x, y, width, height = default_window(work_area())
+        try:
+            cdp = await self.context.new_cdp_session(self.page)
+            try:
+                window = await cdp.send("Browser.getWindowForTarget")
+                await cdp.send(
+                    "Browser.setWindowBounds",
+                    {"windowId": window["windowId"], "bounds": {"windowState": "normal"}},
+                )
+                await cdp.send(
+                    "Browser.setWindowBounds",
+                    {
+                        "windowId": window["windowId"],
+                        "bounds": {"left": x, "top": y, "width": width, "height": height},
+                    },
+                )
+            finally:
+                await cdp.detach()
+            await self.page.bring_to_front()
+        except Exception:  # noqa: BLE001, S110 - a window that cannot be moved is still usable
+            pass
 
     def bring_on_screen(self):
         """Move any visible window of Mavo's own browser that is out of reach onto the screen.
@@ -2998,7 +3293,8 @@ class DesktopActions:
                             None if self.active_unrestricted else self.active_domains, proxy_guard
                         )
                         proxy_settings = await self.proxy.start()
-                        # Default browser's engine, Mavo's own profile; no download.
+                        # Default browser's engine, Mavo's own profile. A file a page downloads
+                        # is saved in the workplace's Downloads folder (see save_download).
                         self.context = await self.playwright.chromium.launch_persistent_context(
                             self.profile_dir(),
                             chromium_sandbox=True,
@@ -3026,7 +3322,7 @@ class DesktopActions:
                             # open windows on the person's screen.
                             headless=os.environ.get("MAVO_BROWSER_HIDDEN") == "1",
                             ignore_default_args=["--enable-automation"],
-                            accept_downloads=False,
+                            accept_downloads=True,
                             service_workers="block",
                             no_viewport=True,
                             args=[
@@ -3119,6 +3415,11 @@ class DesktopActions:
                             self.proxy = None
                         raise
                 self.blocked_hosts = []
+                if self.interactive_owner and self.interactive_owner == owner:
+                    # Let me drive and sign-in hand this browser to the person: it was started
+                    # off-screen for scheduled work, so it showed in the taskbar but nowhere on
+                    # the screen. Brought onto the screen, in front, before the page loads.
+                    await self.show_window()
                 await self.goto(args["url"])
                 await self.settle(12)
                 asked, landed = urlsplit(args["url"]).path, urlsplit(self.page.url).path
@@ -3143,8 +3444,8 @@ class DesktopActions:
                         raise ValueError(
                             "The approved browser element changed. Nothing was clicked. Read the page again and confirm a fresh action."
                         )
-                if not self.active_unrestricted and not host_allowed(
-                    self.page.url, self.active_domains
+                if not page_allowed(
+                    operation, self.page.url, self.active_domains, self.active_unrestricted
                 ):
                     raise ValueError(
                         self.blocked_message()
@@ -3290,6 +3591,8 @@ class DesktopActions:
                     await asyncio.sleep(1)
                 elif operation == "browser.wait":
                     waited_for = await self.wait_for(args)
+                elif operation == "browser.screenshot":
+                    waited_for = await self.screenshot(args)
             opened_tab = await self.follow_new_tab()
             await self.wait_out_redirects()
             self.check()
@@ -3343,6 +3646,7 @@ class DesktopActions:
                         else {}
                     ),
                     **self.take_dialogs(),
+                    **(await self.take_downloads()),
                     **({"sign_in_required": wall} if (wall := await self.sign_in_wall()) else {}),
                     "session": self.session_hint,
                     **(
@@ -3353,7 +3657,7 @@ class DesktopActions:
                 }
             waited = await self.settle(10, quiet=1.0)
             for _ in range(2):
-                body = await self.page.locator("body").inner_text()
+                body = await self.body_text()
                 if len(body) > 600 or not SITE_ERROR.search(body):
                     break
                 await asyncio.sleep(2)
@@ -3362,7 +3666,7 @@ class DesktopActions:
             if args.get("scroll"):
                 await self.autoscroll()
                 waited += await self.settle(4)
-            page_text = await self.page.locator("body").inner_text()
+            page_text = await self.body_text()
             if args.get("format") == "html":
                 from mavo.page_projection import HTML_FRAGMENT
 
@@ -3405,7 +3709,7 @@ class DesktopActions:
             if args.get("find"):
                 # Only the matches, each with its surroundings and what to click: a 2,000-item
                 # results page answered in a few lines instead of 12,000 characters.
-                found = await self.page.evaluate(self.FIND, args["find"])
+                found = await self.find_in_frames(args["find"])
                 misses = self.find_misses
                 if found["matches"]:
                     misses.update(url=url, count=0)
@@ -3470,6 +3774,7 @@ class DesktopActions:
                 "elements": self.shortlist(snapshot),
                 "elements_total": len(snapshot["elements"]),
                 **self.take_dialogs(),
+                **(await self.take_downloads()),
                 **({"sign_in_required": wall} if (wall := await self.sign_in_wall()) else {}),
             }
 
@@ -3616,6 +3921,214 @@ class DesktopActions:
             raise ValueError("Input could not be delivered safely to the approved window")
         return {"input_sent": True, **target}
 
+    async def fetch(self, args, rule, owner, scope_guard=None):
+        """Read a public page or PDF without opening the browser. A page that only the browser
+        can show (a sign-in, a page built by scripts) is opened and read there instead, with the
+        same rules, so the agent still gets the page."""
+        import httpx
+
+        from mavo.web_fetch import fetch_page
+
+        if scope_guard:
+            scope_guard()
+        rule = rule or {"mode": "restricted", "domains": []}
+        url = args["url"]
+        try:
+            result = await fetch_page(
+                url, with_companions(rule.get("domains") or []), rule.get("mode") == "unrestricted"
+            )
+        except (httpx.HTTPError, OSError) as exc:
+            from mavo.google_actions import unreachable_words
+
+            if "certificate" in str(exc).lower():
+                # The site's own security certificate is broken (gate.iitkgp.ac.in): Windows and
+                # browsers refuse it too, so Mavo does not read it either.
+                raise ValueError(
+                    "That site's security certificate is not valid, so Mavo did not read it. "
+                    "Find the same document on another official or well-known site."
+                ) from None
+            raise ValueError(unreachable_words(exc)) from None
+        if "needs_browser" not in result:
+            return {**result, "untrusted": True, "verification": "local_tool_result"}
+        why = result["needs_browser"]
+        await self.browser("browser.open", {"url": result.get("url") or url}, rule, owner,
+                           scope_guard)
+        read = await self.browser("browser.read", {}, rule, owner, scope_guard)
+        return {**read, "read_with": f"the browser, because {why}"}
+
+    SEARCHES_BEFORE_READING = 6
+    # Searches one agent makes in an hour. A research agent read 203 pages through 71 searches,
+    # most the same words reordered ("GATE CS syllabus official IIT Madras PDF" six ways), and
+    # never wrote its answer. Past this it is told to answer from what it has read.
+    SEARCHES_PER_HOUR = 20
+    SAME_SEARCH = 0.8  # share of words in common that makes two searches the same one
+
+    @staticmethod
+    def search_words(args) -> frozenset:
+        query = SITE_FILTER.sub(" ", str(args.get("query", ""))).lower()
+        return frozenset(
+            # "reviews" and "review" are one word; "the", "for" and "of" change no search.
+            word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss")
+            else word
+            for word in re.findall(r"[a-z0-9]+", query)
+            if word not in FILLER_WORDS
+        )
+
+    def searched_before(self, owner, args) -> dict | None:
+        """A search this agent already made (the same words in any order, or nearly the same
+        words), or one too many: a task's agents made 449 searches in 50 minutes and read no
+        page; another read 203 pages and never answered."""
+        self.__dict__.setdefault("searches_unread", {})
+        done = self.__dict__.setdefault("searches_done", {}).setdefault(owner, {})
+        words = self.search_words(args)
+        for (earlier, recent), result in reversed(done.items()):
+            if recent != args.get("recent") or not words or not earlier:
+                continue
+            if len(words & earlier) / len(words | earlier) >= self.SAME_SEARCH:
+                return {
+                    **result,
+                    "repeated": "You already made this search (or one with nearly the same "
+                    "words): these are its results. Read the ones that fit with browser.fetch, "
+                    "search for something different, or write your answer.",
+                }
+        if self.searches_unread.get(owner, 0) >= self.SEARCHES_BEFORE_READING:
+            raise ValueError(
+                f"You have made {self.SEARCHES_BEFORE_READING} searches without reading a page. "
+                "Read the results that fit with browser.fetch first; search again after that."
+            )
+        now = time.monotonic()
+        times = self.__dict__.setdefault("search_times", {}).setdefault(owner, [])
+        times[:] = [t for t in times if now - t < 3600]
+        if len(times) >= self.SEARCHES_PER_HOUR:
+            raise ValueError(
+                f"You have searched {len(times)} times in this hour: that is enough. Stop "
+                "searching and write your answer now from the pages you have read, marking "
+                "estimates as estimates and naming your sources."
+            )
+        times.append(now)
+        self.searches_unread[owner] = self.searches_unread.get(owner, 0) + 1
+        return None
+
+    def remember_search(self, owner, args, result) -> None:
+        done = self.__dict__.setdefault("searches_done", {}).setdefault(owner, {})
+        done[(self.search_words(args), args.get("recent"))] = result
+        while len(done) > 60:
+            done.pop(next(iter(done)))
+
+    READ_WITH_SEARCH = 3  # results Mavo reads for the agent with each search
+    PAGE_ROOM = 5000  # of each page's view
+
+    async def read_results(self, results, rule) -> list[dict]:
+        """The top results of a search, read for the agent (one per site, the same rules as
+        reading a page). Small models searched 23 times and never read a page; now every
+        search comes back with what the best results say."""
+        from mavo.web_fetch import fetch_page
+
+        rule = rule or {"mode": "restricted", "domains": []}
+        unrestricted = rule.get("mode") == "unrestricted"
+        domains = with_companions(rule.get("domains") or [])
+        picked, hosts = [], set()
+        for item in results:
+            host = without_www(urlsplit(item["url"]).hostname or "")
+            if not item["url"].startswith("https://") or host in hosts:
+                continue
+            if not unrestricted and not host_allowed(item["url"], domains):
+                continue
+            hosts.add(host)
+            picked.append(item)
+            if len(picked) >= self.READ_WITH_SEARCH:
+                break
+
+        async def one(item):
+            try:
+                async with asyncio.timeout(25):
+                    page = await fetch_page(item["url"], domains, unrestricted)
+            except Exception:  # noqa: BLE001 - a page that cannot be read is left out
+                return None
+            if "needs_browser" in page:
+                return None
+            return {
+                "url": page["url"],
+                "title": page.get("title") or item["title"],
+                "view": page["view"][: self.PAGE_ROOM],
+            }
+
+        read = await asyncio.gather(*(one(item) for item in picked))
+        return [page for page in read if page]
+
+    async def search_plainly(self, args, rule=None, *, read_pages=True) -> dict | None:
+        """The search, read without the browser; None when only the browser can do it (a check
+        page, an error, no results), and the browser searches instead."""
+        import httpx
+
+        from mavo.web_fetch import search_web
+
+        query, recent = args["query"], args.get("recent")
+        try:
+            result = await search_web(query, recent)
+            plain = plain_query(query)
+            if "needs_browser" in result and plain and plain != query:
+                result = await search_web(plain, recent)
+                if "results" in result:
+                    result["searched_as"] = plain
+        except (httpx.HTTPError, OSError, ValueError):
+            return None
+        if result.get("throttled"):
+            # The first engine asked for a rest: the second one searches instead.
+            from mavo.web_fetch import search_backup
+
+            reader = getattr(self, "search_key", None)
+            try:
+                key = reader() if reader else None
+            except Exception:  # noqa: BLE001 - an unreadable key means the keyless engine
+                key = None
+            backup = await search_backup(query, key)
+            if backup and backup["results"]:
+                result = backup
+        if result.get("throttled"):
+            raise ValueError(
+                "The search engine asked Mavo to slow down, so searching rests for a minute. "
+                "Meanwhile read the results you already have with browser.fetch, and pages you "
+                "know the address of (a well-known reference or official site's page) with "
+                "browser.fetch directly; then write your answer from what you read.",
+            )
+        if "needs_browser" in result:
+            return None
+        if not result["results"] and SITE_FILTER.search(query):
+            # Agents name sites that do not exist ("site:gate.npt.ac.in"): the same words
+            # without the site find the real ones.
+            wider = SITE_FILTER.sub(" ", query).strip()
+            if wider:
+                again = await search_web(wider, recent)
+                if again.get("results"):
+                    result = {**again, "searched_as": wider}
+        if not result["results"]:
+            return {
+                **result,
+                "untrusted": True,
+                "verification": "local_tool_result",
+                "next": "No results. Search again with other, simpler words (no site: filter).",
+            }
+        pages = await self.read_results(result["results"], rule) if read_pages else []
+        if result.get("engine") == "Wikipedia":
+            result["note"] = (
+                "The main search engine is resting, so these results are from Wikipedia only. "
+                "For other sites, fetch pages you know the address of with browser.fetch."
+            )
+        return {
+            **result,
+            **({"pages": pages} if pages else {}),
+            "untrusted": True,
+            "verification": "local_tool_result",
+            "next": (
+                "Mavo read the top results for you (pages). Answer from what they say; read "
+                "more results or their LINKS with browser.fetch if they do not cover the task."
+                if pages
+                else "Fetch the results that fit the task with browser.fetch, several in one "
+                "batch, and answer from what those pages say, not from these snippets."
+            ),
+        }
+
     async def perform(self, action, rule, scope_guard=None):
         self.check()
         task = asyncio.current_task()
@@ -3625,6 +4138,22 @@ class DesktopActions:
                 return await self.terminal(action.arguments)
             if action.operation.startswith("project."):
                 return await self.projects.perform(action, rule, scope_guard)
+            owner = action.crew_id or "core"
+            if action.operation in {"browser.fetch", "browser.read"}:
+                self.__dict__.setdefault("searches_unread", {}).pop(owner, None)
+            if action.operation == "browser.fetch":
+                return await self.fetch(action.arguments, rule, owner, scope_guard)
+            if action.operation == "browser.search":
+                if earlier := self.searched_before(owner, action.arguments):
+                    return earlier
+            if action.operation == "browser.search" and not self.context:
+                # Search without the browser (it opens only for the person's own accounts).
+                # With the browser already open for this agent, it searches there as before.
+                if found := await self.search_plainly(action.arguments, rule):
+                    self.remember_search(owner, action.arguments, found)
+                    if found.get("pages"):
+                        self.__dict__.setdefault("searches_unread", {}).pop(owner, None)
+                    return found
             if action.operation.startswith("browser."):
                 return await self.browser(
                     action.operation, action.arguments, rule, action.crew_id or "core", scope_guard
@@ -3641,6 +4170,7 @@ class DesktopActions:
                     local_files.perform, action.operation, action.arguments, rule
                 )
             if action.operation in {
+                "windows.clean_temp",
                 "windows.lock",
                 "windows.volume",
                 "windows.media",

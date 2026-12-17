@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 import secrets
@@ -21,7 +22,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from mavo.database import ActionRequest, CrewInstance, ReminderEvent, WorkspaceSetting, utcnow
+from mavo.database import (
+    ActionRequest,
+    CrewInstance,
+    ReminderEvent,
+    TaskRun,
+    WorkspaceSetting,
+    utcnow,
+)
 from mavo.telegram_commands import COMMANDS, RESERVED, help_text, pages
 
 logger = logging.getLogger(__name__)
@@ -60,6 +68,40 @@ def command_of(name: str) -> str:
     """An agent's name as a Telegram command: "Mail Day Desk" -> "mail_day_desk"."""
     command = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:32].strip("_")
     return command if command[:1].isalpha() else ("a_" + command)[:32] if command else ""
+
+
+OK_ALERT = "Approve or decline: "  # a task's change waiting for the person (action_loop.ok_words)
+
+
+def ok_buttons(changes: list[tuple[str, list[dict] | None, str]]) -> list[list[dict]]:
+    """Answer buttons for each waiting change: the answers it expects, or Approve and Deny; a
+    command only Deny (it is approved in the app). With several waiting, each button says
+    which one ("1. Approve")."""
+    rows = []
+    for number, (change, given, _command) in enumerate(changes, 1):
+        mark = f"{number}. " if len(changes) > 1 else ""
+        if given is None:
+            rows.append([{"text": mark + "Deny", "callback_data": f"p:{change}:n"}])
+            continue
+        rows += [
+            [{"text": (mark + c["say"])[:60], "callback_data": f"p:{change}:{n}"}]
+            for n, c in enumerate(given[:6])
+        ] or [
+            [
+                {"text": mark + "Approve", "callback_data": f"p:{change}:y"},
+                {"text": mark + "Deny", "callback_data": f"p:{change}:n"},
+            ]
+        ]
+    return rows
+
+
+CHAT_GAP = timedelta(minutes=30)  # quiet this long, the next message starts a new chat
+
+
+def chat_title(asked: str) -> str:
+    """A Telegram chat's name in the app: its first message, short."""
+    first = " ".join(asked.split())
+    return (first[:57] + "…") if len(first) > 60 else (first or "Telegram")
 
 
 def plain(text: str) -> str:
@@ -164,6 +206,44 @@ class Telegram:
                 raise TelegramError("Another app is reading this bot's messages. Stop it first.")
             raise TelegramError("Telegram refused the request. Try again in a minute.")
         return data.get("result")
+
+    async def upload(self, method: str, fields: dict, files: dict) -> dict:
+        """A call with a file in it (multipart), with the same errors as call()."""
+        token = self.credentials.get(TOKEN_KEY)
+        if not token:
+            raise TelegramError("Connect your Telegram bot first.")
+        try:
+            async with httpx.AsyncClient(transport=self.transport, timeout=60) as client:
+                reply = await client.post(f"{API}/bot{token}/{method}", data=fields, files=files)
+            data = reply.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise TelegramError("Mavo could not reach Telegram. Check your connection.") from exc
+        if not data.get("ok"):
+            raise TelegramError("Telegram refused the picture.")
+        return data.get("result")
+
+    async def send_photo(self, path, caption: str, **extra) -> dict | None:
+        """A picture with its alert as the caption (a payment QR code, to scan from this phone).
+        A caption past Telegram's 1024 characters follows as its own message."""
+        chat = self.chat()
+        if not chat:
+            return None
+        short = caption if len(caption) <= 1000 else ""
+        markup = (
+            {"reply_markup": json.dumps(extra["reply_markup"])} if "reply_markup" in extra else {}
+        )
+        try:
+            sent = await self.upload(
+                "sendPhoto",
+                {"chat_id": str(chat), "caption": short, "parse_mode": "HTML", **markup},
+                {"photo": (path.name, path.read_bytes())},
+            )
+        except Exception:  # noqa: BLE001 - the words still arrive
+            logger.warning("Telegram could not send a picture", exc_info=True)
+            return await self.send(caption, **extra)
+        if not short:
+            await self.send(caption, **extra)
+        return sent
 
     async def send(self, text: str, **extra) -> dict | None:
         with self.factory() as session:
@@ -321,10 +401,9 @@ class Telegram:
                 }
                 self.save(session, value)
             await self.send(
-                "Linked. Your Mavo alerts come here now.\n\nType <b>/</b> to pick an agent, or "
-                "start with its name: <b>@" + html.escape(self.example_name()) + "</b> your "
-                "message.\n/fact tells Mavo something about you, a file or photo you send is "
-                "saved in Knowledge, and /new makes a new agent."
+                "Linked. Your Mavo alerts come here now.\n\nJust type to ask Mavo. /new starts "
+                "a fresh chat, and <b>@" + html.escape(self.example_name()) + "</b> talks to "
+                "one agent. /help shows the rest."
             )
             return
         if chat != value["chat_id"]:
@@ -332,6 +411,11 @@ class Telegram:
         reply_to = (message.get("reply_to_message") or {}).get("message_id")
         if reply_to and str(reply_to) in (value.get("questions") or {}):
             await self.answer_question(value["questions"][str(reply_to)], text)
+            return
+        if reply_to and str(reply_to) in (value.get("threads") or {}) and not text.startswith("/"):
+            # A reply to one of Mavo's answers carries on that chat, however old.
+            self.set_input(None, selected=None)
+            self.queue_core(text, update.get("update_id"), thread=value["threads"][str(reply_to)])
             return
         word = text.split()[0].lower().split("@")[0]
         rest = text[len(text.split()[0]) :].strip()
@@ -367,7 +451,7 @@ class Telegram:
                 await self.send(
                     {
                         "fact": "What should I remember? Send the fact in your next message.",
-                        "new": "What should Mavo do? Send the description in your next message.",
+                        "new": "New chat. What should Mavo do?",
                         "ask": "What would you like to ask? Send your next message.",
                     }[kind]
                     + " /cancel to stop.",
@@ -376,7 +460,7 @@ class Telegram:
             elif kind == "fact":
                 await self.add_fact(rest)
             else:
-                self.queue_core(rest, update.get("update_id"), setup=kind == "new")
+                self.queue_core(rest, update.get("update_id"), fresh=kind == "new")
             return
         if word in {"/facts", "/forget", "/pending", "/alerts", "/status"}:
             await self.inspect_command(word, rest)
@@ -406,7 +490,7 @@ class Telegram:
                 elif kind == "delete":
                     await self.confirm_delete(text)
                 else:
-                    self.queue_core(text, update.get("update_id"), setup=kind == "new")
+                    self.queue_core(text, update.get("update_id"), fresh=kind == "new")
                 return
             with self.factory() as session:
                 selected = self.state(session).get("selected_crew")
@@ -482,7 +566,7 @@ class Telegram:
             for c in crews
         }
 
-    def queue_core(self, asked, update_id=None, *, setup=False):
+    def queue_core(self, asked, update_id=None, *, setup=False, fresh=False, thread=None):
         from uuid import NAMESPACE_URL, uuid4, uuid5
 
         with self.factory() as session:
@@ -508,7 +592,9 @@ class Telegram:
                     (current.get("bot") or {}).get("id"),
                 ):
                     return
-                await self.new_agent(asked, request_id=request_id, setup=setup)
+                await self.new_agent(
+                    asked, request_id=request_id, setup=setup, fresh=fresh, thread=thread
+                )
 
         job = asyncio.get_running_loop().create_task(
             work()
@@ -723,22 +809,15 @@ class Telegram:
         return best, rest.strip(" ,:-\n")
 
     async def sync_commands(self) -> None:
-        """Typing "/" in the chat lists every agent (Telegram has no list for "@" in a bot's
-        chat): one command each, kept to the agents there are now."""
+        """The "/" menu: Mavo's everyday commands (telegram_commands.COMMANDS)."""
         chat = self.chat()
         if not chat:
             return
+        # The menu stays the few everyday commands: with one entry per agent it ran long.
+        # Agents' shortcuts still work typed, and /agents lists them.
         commands = [
             {"command": name, "description": description} for name, description, _ in COMMANDS
         ]
-        seen = {c["command"] for c in commands}
-        aliases = self.agent_aliases()
-        for crew in self.crews():
-            command = aliases[crew.id]
-            if command and command not in seen:
-                seen.add(command)
-                commands.append({"command": command, "description": f"Talk to {crew.name}"[:256]})
-        commands = commands[:100]
         with self.factory() as session:
             value = self.state(session)
             if value.get("commands") == commands and value.get("commands_scope") == chat:
@@ -811,7 +890,9 @@ class Telegram:
             "it now." + ("" if caption else " Add a caption next time to say what it is.")
         )
 
-    async def new_agent(self, asked: str, *, request_id=None, setup=True) -> None:
+    async def new_agent(
+        self, asked: str, *, request_id=None, setup=True, fresh=False, thread=None
+    ) -> None:
         """ "/new watch my inbox and ...": Mavo Core designs the agent, as in the app's chat; its
         setup waits in the app, where its switches are checked and it is turned on."""
         from uuid import uuid4
@@ -829,22 +910,27 @@ class Telegram:
 
             with self.factory() as session:
                 value = self.state(session)
-                thread = (
-                    session.get(CoordinatorSession, value.get("core_session"))
-                    if value.get("core_session")
-                    else None
+                # Which chat: the one replied to, else the current one while the person keeps
+                # talking; /new or a quiet half hour starts another. Every request went into
+                # one endless "Telegram" chat, mixing unrelated tasks.
+                last = value.get("core_at")
+                quiet = not last or utcnow() - datetime.fromisoformat(last) > CHAT_GAP
+                chosen = thread or (
+                    None if fresh or quiet else value.get("core_session")
                 )
-                if thread is None or not session.get(Conversation, thread.conversation_id):
-                    conversation = Conversation(title="Telegram")
+                current = session.get(CoordinatorSession, chosen) if chosen else None
+                if current is None or not session.get(Conversation, current.conversation_id):
+                    conversation = Conversation(title=chat_title(asked))
                     session.add(conversation)
                     session.flush()
-                    thread = CoordinatorSession(
+                    current = CoordinatorSession(
                         id=str(uuid4()), conversation_id=conversation.id, messages=[]
                     )
-                    session.add(thread)
-                    value["core_session"] = thread.id
-                    self.save(session, value)
-                session_id, conversation_id = thread.id, thread.conversation_id
+                    session.add(current)
+                value["core_session"] = current.id
+                value["core_at"] = utcnow().isoformat()
+                self.save(session, value)
+                session_id, conversation_id = current.id, current.conversation_id
             result = await planner.turn(
                 CoordinatorRequest(
                     message=asked[:8000],
@@ -864,7 +950,14 @@ class Telegram:
             await self.send("<b>Mavo</b>\n" + html.escape(str(detail)[:300]))
             return
         reply = str((result or {}).get("reply") or "").strip()
-        await self.send("<b>Mavo</b>\n" + plain(reply or "I've started setting that up."))
+        said = await self.send("<b>Mavo</b>\n" + plain(reply or "I've started setting that up."))
+        if said and said.get("message_id"):
+            with self.factory() as session:
+                value = self.state(session)
+                threads = dict(value.get("threads") or {})
+                threads[str(said["message_id"])] = session_id
+                value["threads"] = dict(list(threads.items())[-200:])
+                self.save(session, value)
         draft = (result or {}).get("draft_id") or ((result or {}).get("draft") or {}).get("id")
         if draft:
             await self.setup_card(draft)
@@ -970,7 +1063,26 @@ class Telegram:
             ][:10]
             choices = {}
             permissions = {}
+            asking: dict[str, list[tuple[str, list[dict]]]] = {}
             for event in due:
+                if event.kind == "crew_update" and event.message.startswith(OK_ALERT):
+                    # A task's change waiting for the person's OK. Its alert names no change, so
+                    # the run says which still wait, as on the desktop card; one already
+                    # answered is not sent at all.
+                    from mavo.google_actions import NEEDS_APPROVAL, choices_for
+                    from mavo.tasks import waiting_of
+
+                    run = session.get(TaskRun, event.task_run_id or "")
+                    asking[event.id] = []
+                    for change in waiting_of(session, run):
+                        row = session.get(ActionRequest, change)
+                        if row.operation == "terminal.run" or row.operation in NEEDS_APPROVAL:
+                            # Approved in the app, where its exact text is read: here it shows,
+                            # and can be denied.
+                            said = str((row.arguments or {}).get("shell") or "")[:600]
+                            asking[event.id].append((change, None, said))
+                        else:
+                            asking[event.id].append((change, choices_for(session, row), ""))
                 if event.kind == "permission":
                     from mavo.database import ConversationEvent
 
@@ -997,7 +1109,15 @@ class Telegram:
         for event in due:
             if event.kind == "permission" and event.id not in permissions:
                 continue
-            text = f"<b>{html.escape(event.crew_name)}</b>\n{plain(event.message)}"
+            if event.id in asking and not asking[event.id]:
+                await self.skip(event.id)  # answered already, here or on the desktop
+                continue
+            from mavo.reminders import log_in_words
+
+            said = log_in_words(event.message)  # an agent's step log, in words
+            text = f"<b>{html.escape(event.crew_name)}</b>\n" + (
+                html.escape(said) if said is not None else plain(event.message)
+            )
             extra = {}
             if event.kind == "permission":
                 request_id, revision, cap = permissions[event.id]
@@ -1052,7 +1172,27 @@ class Telegram:
                     ]
                 ]
                 extra["reply_markup"] = {"inline_keyboard": rows}
-            sent_message = await self.send(text, **extra)
+            for _change, _given, command in asking.get(event.id, []):
+                if command:
+                    text += f"\n\n<code>{html.escape(command)}</code>"
+                text += (
+                    "\n<i>Approve commands in the Mavo app, where the whole command shows.</i>"
+                    if _given is None
+                    else ""
+                )
+            if asking.get(event.id):
+                extra["reply_markup"] = {"inline_keyboard": ok_buttons(asking[event.id])}
+            with self.factory() as session:
+                from mavo.reminders import picture_of
+
+                picture = picture_of(session, event.message)
+            sent_message = (
+                await self.send_photo(
+                    picture, re.sub(r"\n*Picture: [^\n]*\s*$", "", text), **extra
+                )
+                if picture
+                else await self.send(text, **extra)
+            )
             with self.factory() as session:
                 value = self.state(session)
                 value["sent"] = [*value.get("sent", []), event.id][-KEEP_SENT:]
@@ -1061,6 +1201,12 @@ class Telegram:
                     questions[str(sent_message.get("message_id"))] = event.id
                     value["questions"] = dict(list(questions.items())[-50:])
                 self.save(session, value)
+
+    async def skip(self, event_id: str) -> None:
+        with self.factory() as session:
+            value = self.state(session)
+            value["sent"] = [*value.get("sent", []), event_id][-KEEP_SENT:]
+            self.save(session, value)
 
     async def choice(self, query: dict) -> None:
         data = str(query.get("data") or "")

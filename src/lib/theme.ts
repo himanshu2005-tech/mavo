@@ -1,13 +1,14 @@
 export type ThemeChoice = "auto" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
-/** The look: Swiss (grid, rules, one red) or Calm (soft and minimal, violet). */
-export type StyleChoice = "swiss" | "calm";
+/** The look. There is one now (the same as mavo's website); kept as a type so a second look
+ *  could be added without touching every caller. */
+export type StyleChoice = "mavo";
 /** One existing violet accent over neutral black/white surfaces. No alternate theme store. */
 export type AccentChoice = "violet";
 
 export const THEME_KEY = "mavo-theme";
 export const STYLE_KEY = "mavo-style";
-export const DEFAULT_STYLE: StyleChoice = "swiss";
+export const DEFAULT_STYLE: StyleChoice = "mavo";
 
 function read(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -22,8 +23,7 @@ export function storedTheme(): ThemeChoice {
 }
 
 export function storedStyle(): StyleChoice {
-  const value = read(STYLE_KEY);
-  return value === "calm" || value === "swiss" ? value : DEFAULT_STYLE;
+  return DEFAULT_STYLE;
 }
 
 /** What "auto" means right now: Windows' own light or dark. */

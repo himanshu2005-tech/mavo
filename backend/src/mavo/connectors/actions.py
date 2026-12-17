@@ -51,11 +51,30 @@ async def perform(hub, action, guard):
 
     if action.operation in OPERATIONS:
         # Notion, Slack (MCP): the server's tool, under the same permission and audit path.
+        from mavo.connectors.hub import ConnectorRejected
+        from mavo.mcp_connectors import McpError, McpRefused
+
         guard()
-        result = await hub.mcp.call(action.operation, dict(action.arguments or {}))
+        try:
+            result = await hub.mcp.call(action.operation, dict(action.arguments or {}))
+        except McpRefused as exc:
+            raise ConnectorRejected(str(exc)) from exc  # not done, and why
+        except McpError as exc:
+            raise ConnectorError(str(exc)) from exc  # may have gone: said as uncertain
         guard()
         # As the server reported it: its own id when it gave one, else the tool that ran.
         data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if not data:
+            # Notion answers in its text: {"pages": [{"id": ..., "url": ...}]}.
+            import json
+
+            try:
+                said = json.loads(result.get("text") or "")
+            except ValueError:
+                said = None
+            if isinstance(said, dict):
+                made = next((v for v in said.values() if isinstance(v, list) and v), [None])[0]
+                data = made if isinstance(made, dict) else said
         found = data.get("id") or data.get("url") or result.get("tool") or action.operation
         return {**result, "id": str(found), "verification": "adapter_reported"}
     if action.operation.startswith("whatsapp."):

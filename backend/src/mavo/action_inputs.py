@@ -30,7 +30,12 @@ class SendMail(Arguments):
     )
     # The person's saved files (Knowledge) by name, or a file or folder in their workplace by
     # its path there (a folder is sent zipped): nothing outside those can be attached.
-    attachments: list[str] = Field(default_factory=list, max_length=5)
+    attachments: list[str] = Field(
+        default_factory=list,
+        max_length=5,
+        description="Files to attach: a saved file by its name, or a file in the workplace "
+        "folder by its path there (for example a chart a script you ran saved).",
+    )
 
     @field_validator("attachments")
     @classmethod

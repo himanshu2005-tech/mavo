@@ -18,7 +18,7 @@ export function finishedSince(runs: CrewRun[], since: number): CrewRun | null {
 
 /** What an agent that works on arrival found when there was nothing to work on. */
 export const EVENT_WORDS: Record<string, string> = {
-  gmail_message: "no new mail", calendar_changed: "no calendar changes", tasks_changed: "no task changes",
+  gmail_message: "no new mail", calendar_changed: "no calendar changes", tasks_changed: "no task changes", whatsapp_message: "no new WhatsApp messages",
 };
 
 /** After "Run now" or "Check now": says it is running, then how the run ended ("checked:

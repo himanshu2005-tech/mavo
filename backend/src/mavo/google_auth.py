@@ -25,6 +25,7 @@ from mavo.database import (
 from mavo.google_errors import GoogleSignInError
 from mavo.google_permissions import BASE, CAPABILITIES, granted_capabilities
 from mavo.google_token_errors import token_error
+from mavo.sign_in_page import CSP, sign_in_page
 
 logger = logging.getLogger("mavo.google")
 
@@ -299,15 +300,14 @@ class GoogleAuth:
         except (TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, UnicodeError):
             pass
         finally:
-            body = (
-                "<!doctype html><meta charset=utf-8><title>Mavo</title><p>" + message + "</p>"
-            ).encode()
+            ok = status.startswith("200")
+            body = sign_in_page(ok, "Google", None if ok else message).encode()
             writer.write(
                 (
                     f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
                     f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
                     "Referrer-Policy: no-referrer\r\n"
-                    "Content-Security-Policy: default-src 'none'\r\n"
+                    f"Content-Security-Policy: {CSP}\r\n"
                     "Connection: close\r\n\r\n"
                 ).encode()
                 + body

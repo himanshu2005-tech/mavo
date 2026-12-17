@@ -8,30 +8,35 @@ it("finds the site an agent's job names", () => {
   expect(siteOf("Summarise my mail")).toBe("");
 });
 
-it("waits for a page, then offers Read on exactly that page", () => {
+it("starts on Record, with Just read it once a page is open", () => {
   const waiting = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "AirRouter Credit Monitor", page: null }} onDone={() => {}} />);
-  expect(waiting).toContain("Go to the page you want read");
-  expect(waiting).toMatch(/<button[^>]*class="drive-read"[^>]*disabled/);
+  expect(waiting).toContain("Start recording");
+  expect(waiting).toContain('data-stage="1"');
+  expect(waiting).toContain("Open the page in Mavo&#x27;s browser");
+  expect(waiting).toMatch(/title="Open a page first"[^>]*>Just read it/);
   const ready = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "AirRouter Credit Monitor", page: { url: "https://www.airouter.in/settings/credits", title: "Credits · AIRouter" } }} onDone={() => {}} />);
   expect(ready).toContain("You&#x27;re on: Credits · AIRouter");
-  expect(ready).toContain('title="Read airouter.in"');
-  expect(ready).not.toMatch(/class="drive-read"[^>]*disabled/);
+  expect(ready).toContain('title="Read airouter.in without recording"');
 });
 
-it("offers to record the steps, and says so while recording", () => {
-  const off = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "Credit Monitor", page: null }} onDone={() => {}} />);
-  expect(off).toMatch(/role="switch" aria-checked="false" aria-label="Record your clicks"/);
-  expect(off).toContain("Never passwords");
-  const on = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "Credit Monitor", page: { url: "https://www.airouter.in/settings", title: "Settings" }, recording: true, steps: 2 }} onDone={() => {}} />);
-  expect(on).toContain("Recording · 2 steps so far");
-  expect(on).toMatch(/aria-checked="true"/);
+it("while recording, shows each click and page to read as it is made, with Read this page and Finish", () => {
+  const on = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "Credit Monitor", page: { url: "https://www.airouter.in/settings", title: "Settings" }, recording: true, steps: 2, reads: 1, recent: ["Click “Settings”", "Read this page: Usage", "Click “Credits”"] }} onDone={() => {}} />);
+  expect(on).toContain('data-stage="2"');
+  expect(on).toContain("2 clicks · 1 page to read");
+  expect(on).toMatch(/<li[^>]*data-read="true"[^>]*>.*Read this page: Usage<\/li>/);
+  expect(on).toContain('title="Read airouter.in on the way, then keep going"');
+  expect(on).toContain(">Finish<");
+  const none = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "Credit Monitor", page: null, recording: true, steps: 0 }} onDone={() => {}} />);
+  expect(none).toContain("Never passwords");
+  expect(none).toMatch(/<button[^>]*class="drive-read"[^>]*disabled/);
 });
 
 it("shows the recorded steps back to save or not, with what saving allows", () => {
   const html = renderToStaticMarkup(<DriveBot driving={{ crew_id: "c", name: "Credit Monitor", page: { url: "https://www.airouter.in/settings/credits", title: "Credits" } }} onDone={() => {}}
     initial={{ steps: ["Open airouter.in", "Click “Settings”", "Click “Credits”", "Read this page: Credits"], needs: ["browser.click"] }} />);
   expect(html).toContain("will repeat these steps on every run");
-  expect(html).toContain("<li>Click “Credits”</li>");
+  expect(html).toMatch(/<li[^>]*>Click “Credits”<\/li>/);
+  expect(html).toContain('data-stage="3"');
   expect(html).toContain("Save steps");
   expect(html).toContain("Don’t save");
   expect(html).toContain("Saving lets it click on airouter.in, only where you did.");

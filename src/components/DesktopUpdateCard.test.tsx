@@ -57,6 +57,14 @@ it("offers full screen and a clear restore control without removing dismissal", 
   expect(large).toContain("Done");
 });
 
+it("a task's change waiting for the OK shows only its own buttons, said once", () => {
+  // It also showed the task's reply box ("Retry loading question") and "Waiting for your OK" three times.
+  const view = html({ ...base, message: "Approve or decline: Sending the marks", task_run_id: "run", task_step_id: "work", waiting: ["a1"] });
+  expect(view).not.toContain("Loading question");
+  expect(view).not.toContain("alert-changes-head");
+  expect(view).toContain("Sending the marks");
+});
+
 it("a change waiting for the OK is approved or denied on the alert, never just closed", () => {
   // It showed the task answer box ("Already answered, or the task has ended") and only Done.
   const view = html({ ...base, kind: "approval", message: "Waiting for your OK: Create event.", task_run_id: "run", task_step_id: "action:a1" });
@@ -80,4 +88,14 @@ it("an alert that waits for an answer is marked so nothing replaces it while it 
   expect(html({ ...base, kind: "approval", task_step_id: "action:a1" })).toContain('data-answerable="true"');
   expect(html({ ...base, task_run_id: "run", task_step_id: "ask3" })).toContain('data-answerable="true"');  // a task's question
   expect(html({ ...base, crew_name: "News Watch", message: "Three new stories." })).not.toContain("data-answerable");
+});
+
+it("shows a picture sent with an update without its file path", async () => {
+  const { withoutPicture } = await import("./DesktopUpdateCard");
+  const message = "Scan this UPI code to pay (test).\n\nPicture: C:\\Users\\me\\Desktop\\Mavo\\Screenshots\\upi-qr.png";
+  expect(withoutPicture(message)).toEqual(["Scan this UPI code to pay (test).", true]);
+  expect(withoutPicture("No picture here.")).toEqual(["No picture here.", false]);
+  const view = html({ ...base, crew_name: "Mavo", message });
+  expect(view).toContain("Scan this UPI code to pay");
+  expect(view).not.toContain("Screenshots");
 });

@@ -16,6 +16,7 @@ describe("Crew cards", () => {
     expect(triggerLine(crew({ trigger_type: "interval", review_interval_minutes: 30 }))).toBe("Every 30 min");
     expect(triggerLine(crew({ trigger_type: "interval", review_interval_minutes: 120 }))).toBe("Every 2 hours");
     expect(triggerLine(crew({ trigger_type: "gmail_message" }))).toBe("When mail arrives");
+    expect(triggerLine(crew({ trigger_type: "whatsapp_message" }))).toBe("When a WhatsApp message arrives");
     expect(triggerLine(crew({ trigger_type: "manual" }))).toBe("When you ask");
   });
   it("draws every kind of Crew and falls back for unknown ones", () => {

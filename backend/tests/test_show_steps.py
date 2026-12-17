@@ -86,6 +86,70 @@ def test_steps_become_a_route_in_plain_words_and_first_actions():
     assert told.rstrip().endswith("so the person can show you again.")
 
 
+def test_pages_marked_on_the_way_stay_in_their_place_among_the_clicks():
+    """Click, read, click, read: each page marked to read keeps its place in the route, so a page
+    in the middle is never lost, and the last page is not read twice."""
+    show_steps.RECORDING["c"] = {"steps": [], "visited": [], "marks": [], "started": 0}
+    try:
+        recording = show_steps.RECORDING["c"]
+        recording["steps"].append({"do": "click", "selector": 'role=link[name="Usage"]', "label": "Usage", "url": "https://airouter.in/", "at": 1})
+        show_steps.mark("c", {"url": "https://airouter.in/usage", "title": "Usage"})
+        show_steps.mark("c", {"url": "https://airouter.in/usage", "title": "Usage"})  # pressed twice
+        recording["steps"].append({"do": "click", "selector": 'role=link[name="Credits"]', "label": "Credits", "url": "https://airouter.in/usage", "at": 9e15})
+        recording["marks"].append({"do": "read", "url": "https://airouter.in/credits", "label": "Credits", "at": 9.1e15})
+        state = show_steps.state("c")
+        assert state["count"] == 2 and state["reads"] == 2
+        assert state["recent"] == ["Read this page: Usage", "Click “Credits”", "Read this page: Credits"]
+        steps = show_steps.route(recording, "https://airouter.in/", {"url": "https://airouter.in/credits", "title": "Credits"})
+        assert [show_steps.plain(s) for s in steps] == [
+            "Open airouter.in", "Click “Usage”", "Read this page: Usage",
+            "Click “Credits”", "Read this page: Credits",
+        ]
+    finally:
+        show_steps.RECORDING.pop("c", None)
+
+
+def test_mavo_walks_the_shown_route_itself_and_keeps_every_page_read():
+    """The route is walked in code, each step an ordinary browser action under the rules: every
+    marked page's text is kept for the agent, and a broken step stops the walk and says where."""
+    import asyncio
+    from types import SimpleNamespace
+
+    steps = [
+        {"do": "open", "url": "https://airouter.in/"},
+        {"do": "read", "url": "https://airouter.in/", "label": "Home"},
+        {"do": "click", "selector": 'role=link[name="Credits"]', "label": "Credits"},
+        {"do": "read", "url": "https://airouter.in/credits", "label": "Credits"},
+    ]
+
+    class Actions:
+        def __init__(self, fail_at=None):
+            self.done, self.fail_at = [], fail_at
+
+        def propose(self, draft, crew_id, generation):
+            self.done.append(draft.operation)
+            return {"id": str(len(self.done))}
+
+        async def maybe_execute(self, action_id):
+            if self.fail_at == int(action_id):
+                return {"status": "failed", "error": "No such element"}
+            n = int(action_id)
+            return {"status": "completed", "result": {"url": f"https://airouter.in/{n}", "title": f"Page {n}", "view": f"Balance {n}"}}
+
+    crew = SimpleNamespace(id="c", runtime_generation=1)
+    actions = Actions()
+    walked = asyncio.run(show_steps.replay(actions, crew, steps))
+    assert actions.done == ["browser.open", "browser.read", "browser.click", "browser.read"]
+    assert walked["failed_at"] is None and [p["text"] for p in walked["pages"]] == ["Balance 2", "Balance 4"]
+    told = show_steps.replayed(walked, steps)
+    assert "2 of 2 page(s)" in told and "Report from ALL of these pages" in told and "Balance 4" in told
+
+    broken = asyncio.run(show_steps.replay(Actions(fail_at=3), crew, steps))
+    assert broken["failed_at"] == 3 and broken["step"] == "Click “Credits”" and len(broken["pages"]) == 1
+    told = show_steps.replayed(broken, steps)
+    assert "THE SHOWN WAY BROKE at step 3" in told and "Balance 2" in told
+
+
 def test_saving_the_steps_allows_only_those_clicks_on_that_site_for_its_browsing_member(client, auth, monkeypatch):
     from mavo import action_rules
     from mavo.database import CrewAgent, CrewInstance

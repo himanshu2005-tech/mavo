@@ -83,7 +83,7 @@ def test_a_one_time_agent_writes_out_what_to_add_instead_of_stalling():
         }
     )
     assert saver.actions == ["notes.write"]
-    assert "list exactly what they should add" in saver.instructions
+    assert "list exactly each item to add" in saver.instructions
     only_tasks = TaskStep.model_validate(
         {
             "id": "s5",

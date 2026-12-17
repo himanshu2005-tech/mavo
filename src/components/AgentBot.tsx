@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { LivingIdentity } from "./LivingIdentity";
+import { initialsOf } from "./Monogram";
 
 export type BotState = "idle" | "ready" | "working" | "needs" | "stopped" | "done";
 function hash(seed: string): number {
@@ -25,5 +25,9 @@ export function orbHues(seed: string) {
 export function AgentBot({ seed, state = "idle", label, className }: { seed: string; state?: BotState; label?: string; className?: string }) {
   // Initials, not a glyph: a member's seed ends in its key ("member:<crew>:planner").
   const name = seed.startsWith("member:") ? seed.split(":").pop() ?? seed : seed;
-  return <LivingIdentity seed={seed} name={name} state={state} label={label} className={"agent-bot " + (className ?? "")} />;
+  return <svg className={"agent-bot crew-initials " + (className ?? "")} viewBox="0 0 32 32" data-state={state} role={label ? "img" : undefined}
+    aria-label={label} aria-hidden={label ? undefined : true} focusable="false">
+    <title>{name}</title>
+    <text x="16" y="20.6" textAnchor="middle">{initialsOf(name)}</text>
+  </svg>;
 }

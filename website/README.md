@@ -16,6 +16,16 @@ No PowerShell script, Rust, Python, desktop backend or account configuration is 
 The root `npm start` launches this download website, not the Windows desktop app;
 the desktop's existing `npm run dev` and Tauri commands are unchanged.
 
+## Pages
+
+One HTML file per page (`index.html`, `tour/`, `connections/`, `download/`, `privacy/`), so
+every address works on a plain static host. Each sets `<body data-page>`; `src/App.tsx` maps it
+to a page in `src/pages/`. The app pictures (`src/screens.tsx`, `src/screens.css`) are the
+desktop app redrawn in HTML at 1180px and scaled to fit; every name in them is made up, and
+each is captioned as an illustration. The action list on *What it can do* (`src/data.ts`)
+mirrors `backend/src/mavo/action_help.py`: update both together. Fonts (Bricolage Grotesque,
+Geist, Geist Mono) are bundled from Fontsource, so the site makes no third-party requests.
+
 Open `http://127.0.0.1:1434`. For checks, use `npm run check --prefix website`;
 `npm run preview --prefix website` serves the production output on port 1435.
 Production CSP is embedded at build time. `_headers` supplies additional headers on

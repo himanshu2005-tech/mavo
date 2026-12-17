@@ -1,11 +1,15 @@
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/bricolage-grotesque";
 import ReactDOM from "react-dom/client";
 import { VoiceChoice } from "./components/VoiceChoice";
 import { DesktopUpdateCard } from "./components/DesktopUpdateCard";
 import { api } from "./lib/api";
 import { applyTheme } from "./lib/theme";
 import "./styles.css";
-import "./glass.css";
 import "./assistant.css";
+import "./theme.css";
+import "./shell.css";
 const state = { level: "natural", voice: "af_heart", volume: 1.2, speed: 1, auto: true, status: "ready", progress: 100, error: null,
   levels: [{ id: "natural", size_mb: 115 }, { id: "best", size_mb: 337 }],
   voices: [{ id: "af_heart", name: "Heart", sound: "Warm, American" }, { id: "af_bella", name: "Bella", sound: "Bright, American" }, { id: "am_michael", name: "Michael", sound: "Calm, American" }, { id: "bf_emma", name: "Emma", sound: "Clear, British" }, { id: "bm_george", name: "George", sound: "Deep, British" }] };

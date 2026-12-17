@@ -53,10 +53,11 @@ def test_only_old_temp_files_go_and_nothing_behind_a_link(tmp_path):
     assert (outside / "thesis.docx").exists()  # never through the junction
     if linked.returncode == 0:
         assert (temp / "jump").exists()
-    assert describe_cleanup(done, 0.5).startswith(
-        "Cleared 0.00 GB of temp files (2 older than a day)."
+    # What ran, by its action tag, then what it returned: nothing else.
+    assert describe_cleanup(done, 0.5) == (
+        'windows.clean_temp {"older_than_days": 1, "empty_recycle_bin": true}\n'
+        "→ deleted 2 files · freed 0.00 GB · recycle bin emptied 0.50 GB"
     )
-    assert "Emptied the Recycle Bin (0.50 GB)." in describe_cleanup(done, 0.5)
     with pytest.raises(OSError):
         clean_temp(1, root=tmp_path / "missing")
 
@@ -173,9 +174,115 @@ def test_the_cleaner_frees_space_only_once_allowed(client, auth, monkeypatch):
     assert calls == [("temp", 1), ("bin",)] and error is None
     assert any(
         m.startswith(
-            "Cleared 1.25 GB of temp files (840 older than a day), leaving "
-            "12 in use. Emptied the Recycle Bin (0.50 GB)."
+            'windows.clean_temp {"older_than_days": 1, "empty_recycle_bin": true}\n'
+            "→ deleted 840 files · freed 1.25 GB · skipped 12 in use · recycle bin emptied 0.50 GB"
+            '\ndevice.storage {"drive": "C:"}\n→ 35.36 GB free of 230.9 GB · 85% used'
         )
-        and "Read-only check" not in m
         for m in shown
     ), shown
+
+
+def test_a_cleaner_set_to_ask_deletes_nothing_until_the_person_approves(
+    client, auth, monkeypatch
+):
+    """Temp Cleaner deleted 15.6 GB without a word: freeing space could not ask. Chosen "Ask me
+    each time", each run's cleanup is an alert with Approve and Decline, and nothing is deleted
+    before Approve; a second run does not ask again while one still waits."""
+    import mavo.crew_workers as workers
+    import mavo.resources.device as device
+    from mavo.crew_planner import cleanup_asks
+    from mavo.database import ActionRequest, CrewInstance, ReminderEvent, utcnow
+    from tests.test_tasks import setup
+
+    runtime = setup(client, auth)
+    calls = []
+
+    def fake_clean(days):
+        calls.append(("temp", days))
+        return {"freed_gb": 1.25, "deleted": 840, "skipped": 12, "days": days}
+
+    monkeypatch.setattr(workers, "clean_temp", fake_clean)
+    monkeypatch.setattr(device, "clean_temp", fake_clean)
+    monkeypatch.setattr(workers, "empty_recycle_bin", lambda: calls.append(("bin",)) or 0.5)
+    monkeypatch.setattr(device, "empty_recycle_bin", lambda: calls.append(("bin",)) or 0.5)
+    monkeypatch.setattr(
+        workers,
+        "read_storage_metrics",
+        lambda drive: {
+            "drive": "C:\\",
+            "storage_percent": 85.0,
+            "storage_free_gb": 35.36,
+            "storage_total_gb": 230.9,
+        },
+    )
+    with runtime.factory() as session:
+        route = runtime.planner.agent_routes(session)[0]
+        crew = CrewInstance(
+            template_id="computer",
+            name="Temp Cleaner",
+            responsibilities=ASKED,
+            autonomy_mode="reactive",
+            status="active",
+            provider=route.provider,
+            model=route.model,
+            route_id=route.id,
+            max_model_calls=4,
+            review_interval_minutes=180,
+            daily_call_limit=24,
+            reminder_text="",
+            trigger_type="interval",
+            resources=[],
+            triggers=[],
+            configuration_plan={
+                "device_monitor": {"kind": "storage", "drive": "C:", "notifications": "each_check"},
+                "cleanup_ask": True,
+            },
+            permissions=["model:invoke", "device:read", "notifications:show", "device:clean_temp"],
+            is_running=True,
+            runtime_state="waiting",
+            next_run_at=utcnow(),
+        )
+        session.add(crew)
+        session.flush()
+        cleanup_asks(runtime.actions.rules, session, crew)
+        session.commit()
+        crew_id = crew.id
+
+    def check():
+        with runtime.factory() as session:
+            c = session.get(CrewInstance, crew_id)
+            c.runtime_state, c.next_run_at = "waiting", utcnow() - timedelta(seconds=5)
+            session.commit()
+        asyncio.run(runtime.work(crew_id))
+
+    check()
+    assert calls == []  # nothing deleted before the person says yes
+    with runtime.factory() as session:
+        [waiting] = (
+            session.query(ActionRequest)
+            .filter(ActionRequest.crew_id == crew_id, ActionRequest.status == "pending")
+            .all()
+        )
+        assert waiting.operation == "windows.clean_temp"
+        assert waiting.arguments == {"older_than_days": 1, "empty_recycle_bin": True}
+        [alert] = (
+            session.query(ReminderEvent)
+            .filter(ReminderEvent.crew_id == crew_id, ReminderEvent.kind == "approval")
+            .all()
+        )
+        assert alert.message == (
+            'Approve or decline: windows.clean_temp {"older_than_days": 1, '
+            '"empty_recycle_bin": true}'
+        )
+        assert alert.task_step_id == f"action:{waiting.id}"  # its buttons answer this change
+        action_id = waiting.id
+    check()  # the next run does not ask a second time
+    with runtime.factory() as session:
+        assert (
+            session.query(ActionRequest)
+            .filter(ActionRequest.crew_id == crew_id, ActionRequest.status == "pending")
+            .count()
+            == 1
+        )
+    client.post(f"/api/v1/actions/{action_id}/approve", headers=auth).raise_for_status()
+    assert calls == [("temp", 1), ("bin",)]
